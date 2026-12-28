@@ -1,0 +1,125 @@
+import { list, put, remove } from '../data/storage.ts';
+import { portraitOf, tungGodPortrait } from '../data/portraits.ts';
+import { clockText, newCharacter, newConfig, newId, newOutsider } from '../data/types.ts';
+import type { Config, Save } from '../data/types.ts';
+import { button, h, show } from './dom.ts';
+import { editConfig } from './editor.ts';
+
+let startGame: (save: Save) => void;
+export function initMenu(start: (save: Save) => void) {
+  startGame = start;
+  mainMenu();
+}
+
+const page = (title: string, ...body: (Node | false)[]) => {
+  show(h('main', { class: 'page' }, h('h1', {}, title), ...body));
+  window.scrollTo(0, 0);
+};
+
+export function mainMenu() {
+  show(
+    h('main', { class: 'title' },
+      h('h1', {}, 'SLOPGAME'),
+      h('p', {}, 'Seven days. Three survivors. One Tung God.'),
+      h('nav', {},
+        button('Create game', createGame, 'primary'),
+        button('Load game', loadGame),
+        button('Configs', () => configs()))),
+  );
+}
+
+function sampleConfig(): Config {
+  const c = newConfig();
+  c.name = 'Sample cast';
+  c.location = 'A foggy village in a pine valley, with a church, a market and a mine.';
+  c.contestants = [
+    ['Mara', 'Calm and practical. Would rather hide than fight.'],
+    ['Jonas', 'Loud, brave and bad at plans.'],
+    ['Ivy', 'Polite to your face. Keeps a list.'],
+    ['Bram', 'Retired boxer who misses it.'],
+    ['Suki', 'Treats everything like a game she can win.'],
+    ['Otto', 'Scared of everyone, which makes him dangerous.'],
+  ].map(([name, description]) => ({ ...newCharacter(), name, description }));
+  c.others = [
+    { ...newOutsider('mastermind'), name: 'The Tung God', description: 'A wooden god with a bat. Loves drama.', image: tungGodPortrait() },
+    { ...newOutsider(), name: 'Father Elm', description: 'Offers tea to every contestant.', trueRole: 'mastermind' },
+  ];
+  return c;
+}
+
+function confirmDelete(what: string, store: 'configs' | 'saves', id: string, then: () => void) {
+  if (window.confirm(`Delete "${what}"? This can't be undone.`)) void remove(store, id).then(then);
+}
+
+const faces = (c: Config) =>
+  h('div', { class: 'faces' }, ...c.contestants.slice(0, 8).map((p) => h('img', { src: portraitOf(p), alt: p.name, title: p.name })),
+    c.contestants.length > 8 && h('span', {}, `+${c.contestants.length - 8}`));
+
+function configCard(c: Config, back: () => void, pick?: () => void) {
+  return h('article', { class: 'card' },
+    h('div', { class: 'grow' }, h('h2', {}, c.name),
+      h('p', {}, `${c.contestants.length} contestants, ${c.others.length} others`), faces(c)),
+    h('div', { class: 'actions' },
+      pick && button('Use this', pick, 'primary'),
+      button('View or edit', () => editConfig(c, back)),
+      !pick && button('Delete', () => confirmDelete(c.name, 'configs', c.id, back), 'danger')));
+}
+
+async function configs() {
+  const all = await list('configs');
+  page('Configs',
+    ...all.map((c) => configCard(c, configs)),
+    !all.length && h('p', {}, 'No configs yet. Make one, or start from the sample cast.'),
+    h('footer', {},
+      button('New config', () => editConfig(newConfig(), configs), 'primary'),
+      button('Add sample cast', () => void put('configs', sampleConfig()).then(configs)),
+      button('Back', mainMenu)));
+}
+
+async function createGame() {
+  const all = await list('configs');
+  page('Pick a config',
+    ...all.map((c) => configCard(c, createGame, () => pickPlayer(c))),
+    !all.length && h('p', {}, 'You need a config first. Make one, or start from the sample cast.'),
+    h('footer', {},
+      button('New config', () => editConfig(newConfig(), createGame), all.length ? '' : 'primary'),
+      button('Add sample cast', () => void put('configs', sampleConfig()).then(createGame)),
+      button('Back', mainMenu)));
+}
+
+function pickPlayer(config: Config) {
+  const name = h('input', { value: config.name, maxLength: 60, id: 'save-name' });
+  page('Who are you?',
+    h('label', { for: 'save-name' }, 'Save name', name),
+    h('div', { class: 'cast' }, ...config.contestants.map((c) =>
+      h('button', {
+        type: 'button', class: 'pick', title: c.description,
+        onclick: async () => {
+          const save: Save = {
+            id: newId(), name: name.value.trim() || config.name, config: structuredClone(config), playerId: c.id,
+            seed: Math.floor(Math.random() * 2 ** 31), seenIntro: false, now: null, dayStart: null, updatedAt: 0,
+          };
+          await put('saves', save);
+          startGame(save);
+        },
+      }, h('img', { src: portraitOf(c), alt: '' }), c.name))),
+    h('footer', {}, button('Back', createGame)));
+}
+
+async function loadGame() {
+  const all = await list('saves');
+  page('Load game',
+    ...all.map((s) => {
+      const me = s.config.contestants.find((c) => c.id === s.playerId)!;
+      return h('article', { class: 'card' },
+        h('img', { class: 'face', src: portraitOf(me), alt: '' }),
+        h('div', { class: 'grow' }, h('h2', {}, s.name),
+          h('p', {}, `${me.name}, ${s.now ? `day ${s.now.day}, ${clockText(s.now.minutes)}` : 'not started'}`),
+          h('p', { class: 'dim' }, `Saved ${new Date(s.updatedAt).toLocaleString()}`)),
+        h('div', { class: 'actions' },
+          button('Load', () => startGame(s), 'primary'),
+          button('Delete', () => confirmDelete(s.name, 'saves', s.id, loadGame), 'danger')));
+    }),
+    !all.length && h('p', {}, 'No saves yet.'),
+    h('footer', {}, button('Back', mainMenu)));
+}
