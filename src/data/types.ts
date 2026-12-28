@@ -1,5 +1,8 @@
 import { isGun } from '../sim/weapons.ts';
 import type { Slot } from '../sim/world.ts';
+import type { Vec } from '../sim/geometry.ts';
+import { defaultWorld } from '../world/biomes.ts';
+import type { WorldOptions } from '../world/biomes.ts';
 
 export const MAX_CONTESTANTS = 20;
 export const MAX_OTHERS = 5;
@@ -34,6 +37,7 @@ export interface Config {
   others: Outsider[];
   location: string;
   instructions: string;
+  world: WorldOptions;
   updatedAt: number;
 }
 
@@ -43,20 +47,40 @@ export interface PlayerState {
   hp: number;
   slots: Slot[];
   slot: number;
+  infected: number | null; // seconds left before turning
+  cures: number;
 }
 
 export interface Pickup {
   weapon: Slot;
   x: number;
   y: number;
+  zone: string;
 }
 
-/** Everything needed to rebuild a moment. Enemies are left out: the test spawner refills them. */
+/**
+ * Everything needed to rebuild a moment. The world itself comes from the seed, so only changes to it are kept.
+ * Living enemies are left out: they start again from where they live.
+ */
 export interface Snapshot {
   day: number;
   minutes: number;
+  zone: string;
   player: PlayerState;
-  pickups: Pickup[];
+  pickups: Pickup[]; // weapons somebody dropped
+  taken: string[]; // ids of items picked up
+  killed: string[]; // ids of enemies killed today
+  visited: number[]; // biomes seen, for the map
+}
+
+/** Saves from before there was a world: they kept a position in a small arena that is gone now. */
+export const OLD_ARENA = 'arena';
+export function intoWorld(s: Snapshot, start: Vec): Snapshot {
+  if (s.zone && s.zone !== OLD_ARENA) return s;
+  return {
+    ...s, zone: 'over', player: { ...s.player, x: start.x, y: start.y, infected: null, cures: 0 },
+    pickups: [], taken: [], killed: [], visited: [],
+  };
 }
 
 export interface Save {
@@ -75,10 +99,10 @@ export interface Save {
 export function oneOfEach(s: Snapshot): Snapshot {
   const { slots, slot } = s.player;
   const held = slots[slot];
-  const weapon = held && !isGun(held.id) ? held : slots.find((x) => !isGun(x.id)) ?? { id: 'dagger', ammo: 0 } as const;
+  const weapon = held && !isGun(held.id) ? held : slots.find((x) => !isGun(x.id)) ?? { id: 'fists', ammo: 0 } as const;
   const gun = held && isGun(held.id) ? held : slots.find((x) => isGun(x.id));
   slots.filter((x) => x !== weapon && x !== gun).forEach((x, i) => {
-    s.pickups.push({ weapon: x, x: s.player.x - 60 + i * 40, y: s.player.y + 50 });
+    s.pickups.push({ weapon: x, x: s.player.x - 60 + i * 40, y: s.player.y + 50, zone: s.zone });
   });
   s.player.slots = gun ? [weapon, gun] : [weapon];
   s.player.slot = gun && held === gun ? 1 : 0;
@@ -96,7 +120,7 @@ export const newOutsider = (role: Role = 'friendly'): Outsider =>
 export const hostsOf = (c: Config) => c.others.filter((o) => o.appearanceRole === 'mastermind');
 
 export const newConfig = (): Config => ({
-  id: newId(), name: '', contestants: [newCharacter()], others: [newOutsider('mastermind')], location: '', instructions: '', updatedAt: 0,
+  id: newId(), name: '', contestants: [newCharacter()], others: [newOutsider('mastermind')], location: '', instructions: '', world: defaultWorld(), updatedAt: 0,
 });
 
 export function clockText(minutes: number) {

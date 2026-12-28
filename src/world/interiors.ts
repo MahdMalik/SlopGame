@@ -1,0 +1,450 @@
+// Everything indoors and underground. Each floor is generated on its own from the seed and its id.
+import type { Vec } from '../sim/geometry.ts';
+import { Rng } from './rng.ts';
+import { Builder, connect } from './zone.ts';
+import type { EnemyKind, LootId, Walk, Zone } from './zone.ts';
+import { Grid } from './grid.ts';
+import type { Box } from './grid.ts';
+import type { Building, BuildingKind, Overworld } from './overworld.ts';
+import type { PlaceId } from './biomes.ts';
+
+const WALL = 16;
+const GAP = 68; // doorway width
+
+interface Look { floor: string; wall: string; dark: number; w: number; h: number; rooms: number; name: string }
+const LOOKS: Record<BuildingKind, Look> = {
+  hut: { floor: '#6b4f33', wall: '#3a2818', dark: 0.35, w: 520, h: 420, rooms: 3, name: 'Wooden hut' },
+  shack: { floor: '#64492e', wall: '#35251a', dark: 0.25, w: 280, h: 230, rooms: 1, name: 'Forest shack' },
+  house: { floor: '#8a8078', wall: '#463f4a', dark: 0.3, w: 680, h: 520, rooms: 5, name: 'House' },
+  office: { floor: '#6f747a', wall: '#34383d', dark: 0.35, w: 1000, h: 720, rooms: 5, name: 'Office' },
+  tower: { floor: '#a89c84', wall: '#5d5344', dark: 0, w: 330, h: 330, rooms: 1, name: 'The tower' },
+  castle: { floor: '#66625d', wall: '#2f2c2a', dark: 0.45, w: 1400, h: 1040, rooms: 1, name: 'Castle' },
+  pyramid: { floor: '#a98d57', wall: '#5c4825', dark: 0.7, w: 1040, h: 860, rooms: 7, name: 'Pyramid' },
+};
+
+const boxAt = (x: number, y: number, w: number, h: number): Box => ({ x0: x - w / 2, y0: y - h / 2, x1: x + w / 2, y1: y + h / 2 });
+
+class Floor {
+  b = new Builder();
+  rng: Rng;
+  look: Look;
+  rooms: Box[] = [];
+  private gaps: Vec[] = [];
+  private n = 0;
+  id: string;
+
+  constructor(seed: number, id: string, look: Look) {
+    this.id = id;
+    this.rng = new Rng(seed, id);
+    this.look = look;
+    const { w, h } = look;
+    for (const [x, y, ww, hh] of [[w / 2, -20, w + 80, 40], [w / 2, h + 20, w + 80, 40], [-20, h / 2, 40, h], [w + 20, h / 2, 40, h]]) this.wall(x, y, ww, hh);
+    this.rooms = [{ x0: 0, y0: 0, x1: w, y1: h }];
+  }
+
+  wall(x: number, y: number, w: number, h: number) {
+    this.b.rect(x, y, w, h);
+    this.b.paint({ k: 'wall', x, y, w, h, z: 6, c: this.look.wall });
+  }
+
+  /** A way in or out. Ground around it stays clear. */
+  portal(id: string, x: number, y: number, label: string, zone: string, at: string, k: string) {
+    this.b.portals.push({ id, x, y, label, zone, at });
+    this.b.reserve(boxAt(x, y, 100, 100));
+    this.b.paint({ k, x, y, w: 58, h: 46, z: 2 });
+  }
+
+  /**
+   * Cuts the floor into rooms with straight walls, one doorway per wall. A new wall never ends on an
+   * existing doorway, so every room can always be reached.
+   */
+  divide(count: number, min = 170) {
+    const { rng } = this;
+    for (let tries = 0; this.rooms.length < count && tries < 80; tries++) {
+      const size = (r: Box) => (r.x1 - r.x0) * (r.y1 - r.y0);
+      const at = tries % 3 ? this.rooms.reduce((m, r, i) => (size(r) > size(this.rooms[m]) ? i : m), 0) : rng.int(0, this.rooms.length - 1);
+      const r = this.rooms[at];
+      const w = r.x1 - r.x0;
+      const h = r.y1 - r.y0;
+      const upright = w > h ? !rng.chance(0.15) : rng.chance(0.15);
+      const [len, across] = upright ? [w, h] : [h, w];
+      if (len < min * 2) continue;
+      const cut = (upright ? r.x0 : r.y0) + rng.range(min, len - min);
+      const touches = (g: Vec) => (upright
+        ? Math.abs(g.x - cut) < GAP / 2 + 26 && g.y > r.y0 - 30 && g.y < r.y1 + 30
+        : Math.abs(g.y - cut) < GAP / 2 + 26 && g.x > r.x0 - 30 && g.x < r.x1 + 30);
+      if (this.gaps.some(touches)) continue;
+      const door = rng.range(GAP / 2 + 24, across - GAP / 2 - 24);
+      const parts: [number, number][] = [[0, door - GAP / 2], [door + GAP / 2, across]];
+      for (const [a, z] of parts) {
+        const mid = (a + z) / 2;
+        if (upright) this.wall(cut, r.y0 + mid, WALL, z - a);
+        else this.wall(r.x0 + mid, cut, z - a, WALL);
+      }
+      const gap = upright ? { x: cut, y: r.y0 + door } : { x: r.x0 + door, y: cut };
+      this.gaps.push(gap);
+      this.b.reserve(boxAt(gap.x, gap.y, 110, 110));
+      this.rooms.splice(at, 1, ...(upright
+        ? [{ ...r, x1: cut }, { ...r, x0: cut }]
+        : [{ ...r, y1: cut }, { ...r, y0: cut }]));
+    }
+  }
+
+  keepClear(x: number, y: number) {
+    this.gaps.push({ x, y });
+  }
+
+  /**
+   * Puts down one piece of furniture. There is always room to walk around it, so it can't cut a room in half.
+   * Returns false if it doesn't fit.
+   */
+  put(k: string, x: number, y: number, w: number, h: number, blocks = true) {
+    const pad = 42;
+    if (!this.b.freeBox(boxAt(x, y, w + pad * 2, h + pad * 2))) return false;
+    this.b.paint({ k, x, y, w, h, z: 5, v: this.rng.next() });
+    if (blocks) this.b.rect(x, y, w, h, true);
+    return true;
+  }
+
+  /** Tries random places in a room. */
+  furnish(r: Box, k: string, w: number, h: number, n = 1) {
+    for (let i = 0; i < n; i++) {
+      for (let t = 0; t < 14; t++) {
+        const x = this.rng.range(r.x0 + w / 2 + 52, r.x1 - w / 2 - 52);
+        const y = this.rng.range(r.y0 + h / 2 + 52, r.y1 - h / 2 - 52);
+        if (x > r.x0 && x < r.x1 && y > r.y0 && y < r.y1 && this.put(k, x, y, w, h)) break;
+      }
+    }
+  }
+
+  spot(r: Box): Vec | null {
+    for (let t = 0; t < 30; t++) {
+      const p = { x: this.rng.range(r.x0 + 40, r.x1 - 40), y: this.rng.range(r.y0 + 40, r.y1 - 40) };
+      if (this.b.free(p.x, p.y, 24)) return p;
+    }
+    return null;
+  }
+
+  enemies(n: number, kinds: Partial<Record<EnemyKind, number>>) {
+    for (let i = 0; i < n; i++) {
+      const p = this.spot(this.rng.pick(this.rooms));
+      // Never right next to where you walk in.
+      if (p && this.b.portals.every((q) => Math.hypot(q.x - p.x, q.y - p.y) > 210)) this.b.spawns.push({ id: `${this.id}.${this.n++}`, ...p, kind: this.rng.weighted(kinds) });
+    }
+  }
+
+  loot(chance: number, items: Partial<Record<LootId, number>>) {
+    const p = this.rng.chance(chance) && this.spot(this.rng.pick(this.rooms));
+    if (p) this.b.loot.push({ id: `${this.id}.${this.n++}`, ...p, item: this.rng.weighted(items) });
+  }
+
+  finish(name: string, biome: Building['biome'], extra: Partial<Zone> = {}) {
+    const { w, h, floor, dark } = this.look;
+    return this.b.finish(this.id, name, { floor, dark, biome, bounds: { x0: 0, y0: 0, x1: w, y1: h }, ...extra });
+  }
+}
+
+const floorName = (n: number) => (n < 0 ? 'basement' : n === 0 ? 'ground floor' : `floor ${n + 1}`);
+
+function buildingFloor(seed: number, over: Overworld, b: Building, n: number): Zone {
+  const look = LOOKS[b.kind];
+  const id = `in:${b.id}:${n}`;
+  const cellar = n < 0;
+  const f = new Floor(seed, id, cellar ? { ...look, dark: 0.75, floor: b.kind === 'castle' ? '#4b4845' : '#55504c' } : look);
+  const { rng } = f;
+  const { w, h } = look;
+  // Stairs up alternate between the two back corners. Stairs down to the cellar are in a front corner.
+  const corner = (k: number) => ({ x: k % 2 ? w - 70 : 70, y: 70 });
+  const cellarAt = { x: w - 70, y: h - 70 };
+  if (n === 0) {
+    f.portal('out', w / 2, h - 34, 'Go outside', 'over', `d:${b.id}`, 'doormat');
+    f.keepClear(w / 2, h);
+    if (b.basement) f.portal('cellar', cellarAt.x, cellarAt.y, b.kind === 'castle' ? 'Go down to the dungeon' : 'Go down to the basement', `in:${b.id}:-1`, 'up', 'stairsdown');
+  }
+  if (cellar) f.portal('up', cellarAt.x, cellarAt.y, 'Go up', `in:${b.id}:0`, 'cellar', 'stairsup');
+  if (!cellar && n < b.floors - 1) f.portal('up', corner(n).x, corner(n).y, 'Go up', `in:${b.id}:${n + 1}`, 'down', 'stairsup');
+  if (n > 0) f.portal('down', corner(n - 1).x, corner(n - 1).y, 'Go down', `in:${b.id}:${n - 1}`, 'up', 'stairsdown');
+
+  if (b.kind === 'castle' && !cellar) {
+    // A ring of corridor around a closed courtyard.
+    const ring = 250;
+    f.wall(w / 2, h / 2, w - ring * 2, h - ring * 2);
+    f.rooms = [
+      { x0: 0, y0: 0, x1: w, y1: ring }, { x0: 0, y0: h - ring, x1: w, y1: h },
+      { x0: 0, y0: ring, x1: ring, y1: h - ring }, { x0: w - ring, y0: ring, x1: w, y1: h - ring },
+    ];
+    if (n === 1) f.portal('balcony', w / 2, h - 34, 'Step onto the balcony', `in:${b.id}:balcony`, 'in', 'doormat');
+    for (const r of f.rooms) {
+      f.furnish(r, 'pillar', 40, 40, 4);
+      f.furnish(r, 'armour', 36, 36, 2);
+    }
+    f.enemies(rng.int(4, 6), { knight: 1 });
+    f.loot(1, { sword: 2, spear: 2 });
+    f.loot(0.5, { cure: 1, bow: 1 });
+    return f.finish(`Castle, ${floorName(n)}`, b.biome);
+  }
+
+  f.divide(cellar ? (b.kind === 'castle' ? 9 : 2) : look.rooms, b.kind === 'office' ? 260 : 170);
+  const rooms = f.rng.shuffle(f.rooms);
+  if (cellar) {
+    if (b.kind === 'castle') {
+      for (const r of rooms) {
+        f.furnish(r, 'cage', 84, 60, 1);
+        f.furnish(r, 'bones', 44, 34, 1);
+        f.furnish(r, 'barrel', 36, 36, 1);
+      }
+      f.enemies(rng.int(5, 7), { knight: 4, mummy: 1 });
+      f.loot(1, { rifle: 1, shotgun: 1 });
+      f.loot(1, { cure: 1 });
+      return f.finish('Castle dungeon', b.biome);
+    }
+    for (const r of rooms) f.furnish(r, 'crate', 50, 50, 3);
+    f.enemies(rng.int(0, 2), { zombie: 1 });
+    f.loot(0.6, { cure: 2, shotgun: 1, sword: 1 });
+    return f.finish('House, basement', b.biome);
+  }
+  switch (b.kind) {
+    case 'hut':
+    case 'shack':
+    case 'house': {
+      const modern = b.kind === 'house';
+      // Every home has a bedroom. In homes with two floors it is upstairs.
+      if (n === b.floors - 1) {
+        f.furnish(rooms[0], 'bed', 74, 100, 1);
+        f.furnish(rooms[0], modern ? 'dresser' : 'chest', 70, 36, 1);
+      }
+      for (const r of n === b.floors - 1 ? rooms.slice(1) : rooms) {
+        const kit = modern ? rng.pick([['sofa', 'tv'], ['table', 'shelf'], ['stove', 'table']]) : rng.pick([['table', 'barrel'], ['stove', 'chest'], ['shelf', 'barrel']]);
+        for (const k of kit) f.furnish(r, k, k === 'sofa' ? 110 : k === 'barrel' ? 36 : 76, k === 'table' ? 60 : 38, 1);
+      }
+      if (b.kind === 'shack') {
+        f.loot(1, { cure: 1 });
+        f.loot(1, { bow: 1 });
+      } else {
+        f.enemies(rng.int(0, 2), modern ? { zombie: 1 } : { mutant: 1 });
+        f.loot(0.45, modern ? { cure: 3, dagger: 2, pistol: 1 } : { dagger: 2, sword: 2, spear: 1, bow: 1 });
+      }
+      return f.finish(b.floors > 1 ? `${look.name}, ${floorName(n)}` : look.name, b.biome);
+    }
+    case 'pyramid':
+      for (const r of rooms) f.furnish(r, rng.pick(['sarcophagus', 'sarcophagus', 'pillar', 'urn']), 56, 90, rng.int(1, 2));
+      f.enemies(rng.int(5, 8), { mummy: 1 });
+      f.loot(1, { rifle: 1, sword: 1 });
+      f.loot(0.7, { cure: 1 });
+      return f.finish('Pyramid', b.biome);
+    default:
+      // Offices: conference rooms and cubicle rooms.
+      for (const r of rooms) {
+        const rw = r.x1 - r.x0;
+        const rh = r.y1 - r.y0;
+        const mid = { x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 };
+        if (rng.chance(0.4) && f.put('conference', mid.x, mid.y, Math.min(260, rw - 170), Math.min(120, rh - 170))) continue;
+        for (let y = r.y0 + 95; y < r.y1 - 80; y += 118) {
+          for (let x = r.x0 + 100; x < r.x1 - 90; x += 140) if (rng.chance(0.85)) f.put('cubicle', x, y, 70, 46);
+        }
+      }
+      f.enemies(rng.int(2, 4), { zombie: 3, modern: 2 });
+      f.loot(0.5, { pistol: 3, shotgun: 1, cure: 3 });
+      return f.finish(`${look.name}, ${floorName(n)}`, b.biome);
+  }
+}
+
+function balcony(b: Building): Zone {
+  const w = 760;
+  const h = 170;
+  const f = new Floor(0, `in:${b.id}:balcony`, { ...LOOKS.castle, w, h, dark: 0 });
+  f.portal('in', w / 2, 34, 'Go back inside', `in:${b.id}:1`, 'balcony', 'doormat');
+  return f.finish('Castle balcony', b.biome, { outdoor: true, backdrop: { x: b.x, y: b.y + b.h / 2, scale: 0.35 } });
+}
+
+// ---------- the tower ----------
+
+export const TURNS = 2;
+const STAIR_R = 50; // half the width of the stairs
+
+/** Inside the tower: one flight of stairs that winds inwards and up, twice around. */
+function spiral(seed: number, b: Building): Zone {
+  const id = `in:${b.id}:0`;
+  const rng = new Rng(seed, id);
+  const out = new Builder();
+  const steps = 96;
+  const pts = Array.from({ length: steps + 1 }, (_, i) => {
+    const t = i / steps;
+    const a = Math.PI / 2 + t * TURNS * Math.PI * 2;
+    const r = 470 - t * TURNS * 150; // each time round is 150 further in, which leaves a wall between them
+    return { x: Math.cos(a) * r, y: Math.sin(a) * r };
+  });
+  const walks: Walk[] = pts.slice(1).map((p, i) => ({ x1: pts[i].x, y1: pts[i].y, x2: p.x, y2: p.y, r: STAIR_R }));
+  out.paint({ k: 'road', x: 0, y: 0, w: STAIR_R * 2 + 26, h: 0, z: 1, pts, c: '#6b604d' });
+  out.paint({ k: 'road', x: 0, y: 0, w: STAIR_R * 2, h: 0, z: 2, pts, c: '#8f8168' });
+  // Steps get lighter towards the top.
+  let gone = 0;
+  walks.forEach((w, i) => {
+    const len = Math.hypot(w.x2 - w.x1, w.y2 - w.y1);
+    const rot = Math.atan2(w.y2 - w.y1, w.x2 - w.x1) + Math.PI / 2;
+    for (; gone < len; gone += 24) {
+      const t = gone / len;
+      out.paint({ k: 'tread', x: w.x1 + (w.x2 - w.x1) * t, y: w.y1 + (w.y2 - w.y1) * t, w: STAIR_R * 2 - 4, h: 20, z: 3, rot, c: `hsl(40 22% ${38 + (i / steps) * 34}%)` });
+    }
+    gone -= len;
+  });
+  const [first, last] = [pts[0], pts[steps]];
+  out.portals.push({ id: 'out', ...first, label: 'Go outside', zone: 'over', at: `d:${b.id}` });
+  out.paint({ k: 'doormat', ...first, w: 58, h: 46, z: 4 });
+  out.portals.push({ id: 'top', ...last, label: 'Step out onto the top', zone: `in:${b.id}:top`, at: 'down' });
+  out.paint({ k: 'stairsup', ...last, w: 58, h: 46, z: 4 });
+  [18, 32, 46, 60, 74].forEach((i, n) => {
+    for (let k = rng.int(1, 2); k > 0; k--) out.spawns.push({ id: `${id}.${n}${k}`, x: pts[i + k].x, y: pts[i + k].y, kind: rng.weighted({ zombie: 3, modern: 2 }) });
+  });
+  out.loot.push({ id: `${id}.l`, ...pts[53], item: 'cure' });
+  return out.finish(id, 'Tower stairs', { walk: walkGrid(walks), dark: 0.45, floor: '#1a1714', biome: b.biome });
+}
+
+function towerTop(b: Building): Zone {
+  const size = 330;
+  const scale = 0.24;
+  const f = new Floor(0, `in:${b.id}:top`, { ...LOOKS.tower, w: size, h: size, dark: 0 });
+  f.portal('down', size / 2, size / 2, 'Go back down the stairs', `in:${b.id}:0`, 'top', 'stairsdown');
+  f.b.loot.push({ id: `in:${b.id}:top.l`, x: size / 2 + 110, y: size / 2 - 110, item: 'rifle' });
+  return f.finish('Top of the tower', b.biome, { outdoor: true, backdrop: { x: b.x, y: b.y - size / 2 / scale, scale } });
+}
+
+// ---------- tunnels and caves ----------
+
+function walkGrid(walks: Walk[]) {
+  const walk = new Grid<Walk>();
+  for (const w of walks) walk.add(w, { x0: Math.min(w.x1, w.x2) - w.r - 60, y0: Math.min(w.y1, w.y2) - w.r - 60, x1: Math.max(w.x1, w.x2) + w.r + 60, y1: Math.max(w.y1, w.y2) + w.r + 60 });
+  return walk;
+}
+
+function walkZone(b: Builder, walks: Walk[], id: string, name: string, extra: Partial<Zone>): Zone {
+  for (const w of walks) {
+    const pts = [{ x: w.x1, y: w.y1 }, { x: w.x2, y: w.y2 }];
+    b.paint({ k: 'path', x: 0, y: 0, w: w.r * 2 + 22, h: 0, z: 1, pts, c: 'edge' });
+    b.paint({ k: 'path', x: 0, y: 0, w: w.r * 2, h: 0, z: 2, pts, c: 'floor' });
+  }
+  return b.finish(id, name, { walk: walkGrid(walks), ...extra });
+}
+
+/** A crooked corridor between two points. */
+function crooked(rng: Rng, a: Vec, b: Vec, r: number, sway: number): Walk[] {
+  const len = Math.hypot(b.x - a.x, b.y - a.y);
+  const n = Math.max(1, Math.round(len / 170));
+  const nx = -(b.y - a.y) / (len || 1);
+  const ny = (b.x - a.x) / (len || 1);
+  const pts = Array.from({ length: n + 1 }, (_, i) => {
+    const t = i / n;
+    const off = i && i < n ? rng.range(-sway, sway) : 0;
+    return { x: a.x + (b.x - a.x) * t + nx * off, y: a.y + (b.y - a.y) * t + ny * off };
+  });
+  return pts.slice(1).map((p, i) => ({ x1: pts[i].x, y1: pts[i].y, x2: p.x, y2: p.y, r }));
+}
+
+export const TUNNEL_SCALE = 0.35;
+const TUNNEL_R = 21; // one person wide
+
+/** One network of dirt tunnels joining every opening. */
+function tunnels(seed: number, over: Overworld): Zone {
+  const b = new Builder();
+  const rng = new Rng(seed, 'tunnels');
+  const walks: Walk[] = [];
+  const doors = over.tunnelDoors.map((d) => ({ x: d.x * TUNNEL_SCALE, y: d.y * TUNNEL_SCALE }));
+  // Junctions between the openings make it a network instead of a few straight lines.
+  const joints: Vec[] = [];
+  for (let i = 1; i < doors.length; i++) {
+    for (const t of [0.3, 0.65]) {
+      joints.push({
+        x: doors[0].x + (doors[i].x - doors[0].x) * t + rng.range(-260, 260),
+        y: doors[0].y + (doors[i].y - doors[0].y) * t + rng.range(-260, 260),
+      });
+    }
+  }
+  const nodes = [...doors, ...joints];
+  let n = 0;
+  const mummies = (path: Walk[], per: number) => {
+    for (const w of path) {
+      const away = doors.every((d) => Math.hypot(d.x - w.x2, d.y - w.y2) > 260);
+      if (away && rng.chance(per)) b.spawns.push({ id: `tunnels.${n++}`, x: w.x2, y: w.y2, kind: 'mummy' });
+    }
+  };
+  for (const [i, j] of connect(rng, nodes, 2)) {
+    const path = crooked(rng, nodes[i], nodes[j], TUNNEL_R, 46);
+    walks.push(...path);
+    mummies(path, 0.14);
+    if (rng.chance(0.6)) {
+      // A dead end with a small dugout, sometimes with something left behind.
+      const from = rng.pick(path);
+      const a = rng.range(0, Math.PI * 2);
+      const end = { x: from.x1 + Math.cos(a) * 420, y: from.y1 + Math.sin(a) * 420 };
+      const branch = crooked(rng, { x: from.x1, y: from.y1 }, end, TUNNEL_R, 40);
+      walks.push(...branch, { x1: end.x, y1: end.y, x2: end.x + 1, y2: end.y, r: 72 });
+      b.paint({ k: 'crate', x: end.x + 34, y: end.y - 34, w: 34, h: 34, z: 5, v: rng.next() });
+      if (rng.chance(0.6)) b.loot.push({ id: `tunnels.l${n++}`, ...end, item: rng.weighted<LootId>({ pistol: 2, dagger: 2, sword: 1, cure: 2, rifle: 1 }) });
+    }
+  }
+  if (!b.spawns.length) b.spawns.push({ id: `tunnels.${n++}`, ...joints[0], kind: 'mummy' });
+  over.tunnelDoors.forEach((d, i) => {
+    walks.push({ x1: doors[i].x, y1: doors[i].y, x2: doors[i].x + 1, y2: doors[i].y, r: 64 });
+    b.portals.push({ id: d.id, ...doors[i], label: 'Climb the ladder', zone: 'over', at: d.id });
+    b.paint({ k: 'ladder', ...doors[i], w: 40, h: 56, z: 4 });
+  });
+  for (const w of walks) {
+    if (w.r === TUNNEL_R && rng.chance(0.7)) {
+      b.paint({ k: 'beam', x: w.x1, y: w.y1, w: TUNNEL_R * 2 + 18, h: 12, z: 4, rot: Math.atan2(w.y2 - w.y1, w.x2 - w.x1) + Math.PI / 2 });
+    }
+  }
+  return walkZone(b, walks, 'tunnels', 'Dirt tunnels', { dark: 0.92, floor: '#1b130c' });
+}
+
+function cave(seed: number, hex: number): Zone {
+  const id = `cave:${hex}`;
+  const b = new Builder();
+  const rng = new Rng(seed, id);
+  const rooms: (Vec & { r: number })[] = [{ x: 0, y: 0, r: 130 }];
+  for (let t = 0; rooms.length < 11 && t < 400; t++) {
+    const p = { x: rng.range(-1700, 1700), y: rng.range(-1300, 1300), r: rng.range(110, 210) };
+    if (rooms.every((q) => Math.hypot(p.x - q.x, p.y - q.y) > p.r + q.r + 160)) rooms.push(p);
+  }
+  const walks: Walk[] = rooms.map((r) => ({ x1: r.x, y1: r.y, x2: r.x + 1, y2: r.y, r: r.r }));
+  for (const [i, j] of connect(rng, rooms, 3)) walks.push(...crooked(rng, rooms[i], rooms[j], 52, 50));
+  let n = 0;
+  rooms.slice(1).forEach((r) => {
+    const kind = rng.weighted<EnemyKind>({ wolf: 3, modern: 2 });
+    for (let k = rng.int(1, 3); k > 0; k--) b.spawns.push({ id: `${id}.${n++}`, x: r.x + rng.range(-60, 60), y: r.y + rng.range(-60, 60), kind });
+    if (rng.chance(0.4)) b.loot.push({ id: `${id}.l${n++}`, x: r.x, y: r.y, item: rng.weighted<LootId>({ cure: 2, rifle: 1, shotgun: 1, spear: 1 }) });
+    for (let k = 0; k < 3; k++) {
+      const a = rng.range(0, 6.3);
+      b.paint({ k: 'crystal', x: r.x + Math.cos(a) * r.r * 0.85, y: r.y + Math.sin(a) * r.r * 0.85, w: 34, h: 40, z: 5, v: rng.next() });
+    }
+  });
+  b.portals.push({ id: 'out', x: 0, y: 0, label: 'Climb back out', zone: 'over', at: `c:${hex}` });
+  b.paint({ k: 'ladder', x: 0, y: 0, w: 40, h: 56, z: 4 });
+  return walkZone(b, walks, id, 'Ice caverns', { dark: 0.7, floor: '#0e1a24', biome: 'tundra', icicles: true });
+}
+
+/** Which special place a zone belongs to, for its music. */
+export function placeOf(over: Overworld, id: string): PlaceId | null {
+  if (id === 'tunnels') return 'tunnels';
+  const [kind, which, floor] = id.split(':');
+  if (kind === 'cave') return 'caverns';
+  const b = kind === 'in' ? over.buildings.get(which)?.kind : undefined;
+  if (b === 'castle') return floor === '-1' ? 'dungeon' : 'castle';
+  return b === 'tower' || b === 'pyramid' ? b : null;
+}
+
+/** Rebuilds any zone from its id. Returns null for ids that don't exist in this world. */
+export function makeZone(seed: number, over: Overworld, id: string): Zone | null {
+  if (id === 'over') return over;
+  if (id === 'void') return new Builder().finish('void', '', { outdoor: true });
+  if (id === 'tunnels') return over.tunnelDoors.length ? tunnels(seed, over) : null;
+  const [kind, which, floor] = id.split(':');
+  if (kind === 'cave') return over.hexes.hexes[Number(which)]?.biome === 'tundra' ? cave(seed, Number(which)) : null;
+  const b = kind === 'in' ? over.buildings.get(which) : undefined;
+  if (!b) return null;
+  if (b.kind === 'tower') return floor === '0' ? spiral(seed, b) : floor === 'top' ? towerTop(b) : null;
+  if (floor === 'balcony') return b.kind === 'castle' ? balcony(b) : null;
+  const n = Number(floor);
+  if (!Number.isInteger(n) || n >= b.floors || n < (b.basement ? -1 : 0)) return null;
+  return buildingFloor(seed, over, b, n);
+}
+

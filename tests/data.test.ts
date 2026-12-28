@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fileName, fromFile, toFile } from '../src/data/transfer.ts';
-import { newCharacter, newConfig, oneOfEach } from '../src/data/types.ts';
+import { fileName, fromFile, readFile, toFile } from '../src/data/transfer.ts';
+import { intoWorld, newCharacter, newConfig, oneOfEach } from '../src/data/types.ts';
 import type { Config, Save, Snapshot } from '../src/data/types.ts';
 import { bind, defaults, keyName } from '../src/input.ts';
 import { World } from '../src/sim/world.ts';
@@ -15,8 +15,9 @@ function sample(): Config {
   return c;
 }
 const moment = (): Snapshot => ({
-  day: 3, minutes: 700, player: { x: 10, y: 20, hp: 55, slots: [{ id: 'spear', ammo: 0 }, { id: 'rifle', ammo: 2 }], slot: 1 },
-  pickups: [{ weapon: { id: 'bow', ammo: 0 }, x: 1, y: 2 }],
+  day: 3, minutes: 700, zone: 'in:4.12:-1', taken: ['start.cure'], killed: ['2.5'], visited: [0, 4],
+  player: { x: 10, y: 20, hp: 55, slots: [{ id: 'spear', ammo: 0 }, { id: 'rifle', ammo: 2 }], slot: 1, infected: 200, cures: 2 },
+  pickups: [{ weapon: { id: 'bow', ammo: 0 }, x: 1, y: 2, zone: 'over' }],
 });
 function sampleSave(): Save {
   const config = sample();
@@ -56,6 +57,38 @@ test('bad files are refused with a clear message', () => {
   assert.throws(edit((f) => { f.item.config.contestants = Array(21).fill(f.item.config.contestants[0]); }), /contestant list/);
 });
 
+test('files from before there was a world still load', () => {
+  const f = JSON.parse(toFile('save', sampleSave()));
+  f.version = 1;
+  delete f.tracks;
+  delete f.item.config.world;
+  for (const s of [f.item.now, f.item.dayStart]) {
+    for (const k of ['zone', 'taken', 'killed', 'visited']) delete s[k];
+    for (const k of ['infected', 'cures']) delete s.player[k];
+    delete s.pickups[0].zone;
+  }
+  const s = fromFile('save', JSON.stringify(f));
+  assert.equal(s.config.world.biomes, 9);
+  const moved = intoWorld(s.now!, { x: 5000, y: 6000 });
+  assert.deepEqual([moved.zone, moved.player.x, moved.player.y, moved.day, moved.player.hp], ['over', 5000, 6000, 3, 55]);
+  assert.deepEqual(moved.player.slots.map((x) => x.id), ['spear', 'rifle']);
+  assert.equal(intoWorld(moment(), { x: 0, y: 0 }).zone, 'in:4.12:-1');
+});
+
+test('music travels inside the file and world settings are checked', () => {
+  const c = sample();
+  c.world = { biomes: null, crossing: 30, music: { ocean: { id: 'a', name: 'sea.mp3' }, desert: { id: 'a', name: 'sea.mp3' }, forest: { id: 'gone', name: 'x.mp3' } } };
+  const data = 'data:audio/mpeg;base64,SUQz';
+  const { item, tracks } = readFile('config', toFile('config', c, { a: data }));
+  assert.equal(item.world.music.forest, undefined);
+  assert.notEqual(item.world.music.ocean!.id, 'a');
+  assert.deepEqual(tracks, { [item.world.music.ocean!.id]: data });
+  assert.equal(item.world.music.desert!.id, item.world.music.ocean!.id);
+  assert.throws(() => readFile('config', toFile('config', c, { a: 'https://example.com/a.mp3' })), /music track is unreadable/);
+  assert.throws(() => readFile('config', toFile('config', { ...c, world: { ...c.world, crossing: 1 } })), /biome size/);
+  assert.throws(() => readFile('config', toFile('config', { ...c, world: { ...c.world, biomes: 400 } })), /number of biomes/);
+});
+
 test('file names are safe', () => {
   assert.equal(fileName('config', 'Café: day/1'), 'Café-day-1.config.json');
   assert.equal(fileName('save', '../..'), 'save.save.json');
@@ -64,7 +97,7 @@ test('file names are safe', () => {
 test('everyone holds one weapon and one gun', () => {
   const w = new World(100, 100);
   const f = w.add({ name: 'f', team: 0, x: 50, y: 50 });
-  assert.equal(w.give(f, 'spear')?.id, 'dagger');
+  assert.equal(w.give(f, 'spear'), null);
   assert.equal(w.give(f, 'pistol'), null);
   assert.equal(w.give(f, 'pistol'), null);
   assert.equal(f.slots[1].ammo, 12);
@@ -95,4 +128,23 @@ test('binding a key takes it from whatever had it', () => {
   assert.deepEqual(s.keys.roll, ['', '']);
   assert.deepEqual(['KeyW', 'Digit1', 'Mouse2', 'ArrowUp', 'ShiftLeft', 'BracketLeft', ''].map(keyName),
     ['W', '1', 'Right click', 'Up arrow', 'Left Shift', 'Bracket Left', 'Not set']);
+});
+
+test('old configs move to the halved map once, saves keep their world', () => {
+  const c = sample();
+  c.world = { biomes: 9, crossing: 60, music: {} };
+  assert.equal(fromFile('config', toFile('config', c)).world.crossing, 30);
+  c.world.halved = true; // picked since then
+  assert.equal(fromFile('config', toFile('config', c)).world.crossing, 60);
+  const s = sampleSave();
+  s.config.world = { biomes: 9, crossing: 60, music: {} };
+  assert.equal(fromFile('save', toFile('save', s)).config.world.crossing, 60);
+});
+
+test('special place music survives a file round trip', () => {
+  const c = sample();
+  c.world.music = { dungeon: { id: 'a', name: 'deep.mp3' } };
+  const { item, tracks } = readFile('config', toFile('config', c, { a: 'data:audio/mpeg;base64,SUQz' }));
+  assert.equal(item.world.music.dungeon!.name, 'deep.mp3');
+  assert.equal(Object.keys(tracks).length, 1);
 });

@@ -1,12 +1,14 @@
 // Combat rules, with no rendering. The player and the AI drive fighters through the same Intent.
-import { BOW, GUNS, MELEE, isGun, isMelee } from './weapons.ts';
+import { BOW, CHIP, GUNS, MELEE, SPIT, isGun, isMelee } from './weapons.ts';
 import type { AttackKind, MeleeAttack, WeaponId } from './weapons.ts';
 import { clamp, pointSegDist, segDist } from './geometry.ts';
-import type { Seg } from './geometry.ts';
+import type { Seg, Vec } from './geometry.ts';
 
 export const RADIUS = 16;
 export const PARRY_WINDOW = 0.15;
 export const METER_MAX = 100;
+export const INFECTION_TIME = 480; // seconds from a zombie hit to turning (8 game hours)
+export const WATER_SPEED = [1, 0.75, 0.45]; // dry, wading, swimming
 const TAP = 0.2; // releasing block sooner than this counts as a parry attempt
 const ROLL_TIME = 0.28;
 const ROLL_SPEED = 540;
@@ -15,6 +17,23 @@ const STUN = { hit: 0.16, clash: 0.4, whiff: 0.32, parried: 0.85, broken: 1.2 };
 
 export type StunKind = keyof typeof STUN;
 export type State = 'idle' | 'attack' | 'roll' | 'block' | 'draw' | 'stun' | 'dead';
+/** 0 is dry ground, 1 is shallow enough to wade, 2 means swimming. */
+export type Depth = 0 | 1 | 2;
+/** Things that kill without a weapon. */
+export type Cause = 'tentacle' | 'kraken' | 'sinkhole' | 'fall' | 'icicle' | 'infection' | 'angler';
+
+/** The ground the fight happens on. Without one, the world is an empty box. */
+export interface Env {
+  /** Pushes a fighter out of walls. px, py is where it stood before moving. */
+  confine(f: Fighter, px: number, py: number): void;
+  depth(x: number, y: number): Depth;
+  drift(x: number, y: number): Vec;
+  /** How far a shot gets before something solid stops it, from 0 to 1. */
+  cast(a: Vec, b: Vec): number;
+  /** Whether somebody could walk straight from a to b. */
+  clear(a: Vec, b: Vec): boolean;
+}
+
 export interface Slot { id: WeaponId; ammo: number }
 
 export interface Intent {
@@ -58,11 +77,21 @@ export interface Fighter {
   bufferT: number;
   guardT: number; // how long the block button has been held
   guardSpent: boolean; // a parry uses up the press until the button is released
+  species: string; // what it is: person, zombie, wolf...
+  power: number; // multiplies melee damage
+  infectious: boolean;
+  infected: number | null; // seconds left before turning
+  fixed: boolean;
+  armored: boolean; // hits don't stagger it // rooted to the spot
+  hidden: boolean; // underground, so nothing can touch it
+  noise: number; // recent noise, decays
+  depth: Depth;
 }
 
 export interface Arrow {
   id: number; owner: number; team: number;
   x: number; y: number; vx: number; vy: number; life: number;
+  damage: number; spit: boolean;
 }
 
 export type SimEvent =
@@ -76,8 +105,11 @@ export type SimEvent =
   | { type: 'blocked' | 'parried'; id: number; by: number; x: number; y: number }
   | { type: 'clash'; id: number; by: number; x: number; y: number }
   | { type: 'broken'; id: number; by: number }
-  | { type: 'death'; id: number; by: number };
+  | { type: 'infected'; id: number }
+  | { type: 'death'; id: number; by: number; cause?: Cause };
 
+const solid = (f: Fighter) => f.state !== 'dead' && !f.hidden;
+const canParry = (f: Fighter) => weaponOf(f) !== 'fists';
 export const weaponOf = (f: Fighter) => f.slots[f.slot].id;
 
 export function attackOf(f: Fighter): MeleeAttack | null {
@@ -134,21 +166,28 @@ export class World {
   fighters: Fighter[] = [];
   arrows: Arrow[] = [];
   events: SimEvent[] = [];
+  env: Env | null;
   private nextId = 1;
 
-  constructor(width: number, height: number) {
+  constructor(width: number, height: number, env: Env | null = null) {
+    this.env = env;
     this.width = width;
     this.height = height;
   }
 
-  add(opts: { name: string; team: number; x: number; y: number; hp?: number; speed?: number; slots?: Slot[] }): Fighter {
+  add(opts: {
+    name: string; team: number; x: number; y: number; hp?: number; speed?: number; slots?: Slot[];
+    species?: string; power?: number; infectious?: boolean; fixed?: boolean;
+  }): Fighter {
     const hp = opts.hp ?? 100;
     const f: Fighter = {
       id: this.nextId++, team: opts.team, name: opts.name, x: opts.x, y: opts.y,
       vx: 0, vy: 0, kx: 0, ky: 0, facing: 0, speed: opts.speed ?? 190, hp, maxHp: hp,
-      slots: opts.slots ?? [{ id: 'dagger', ammo: 0 }], slot: 0, state: 'idle', t: 0, kind: 'thrust',
+      slots: opts.slots ?? [{ id: 'fists', ammo: 0 }], slot: 0, state: 'idle', t: 0, kind: 'thrust',
       hit: new Set(), stun: 'hit', stunFor: 0, rollDir: 0, rollCd: 0, gunCd: 0, attackLock: 0,
       meter: 0, meterRest: 0, buffered: null, bufferT: 0, guardT: 0, guardSpent: false,
+      species: opts.species ?? 'person', power: opts.power ?? 1, infectious: opts.infectious ?? false, infected: null,
+      fixed: opts.fixed ?? false, armored: false, hidden: false, noise: 0, depth: 0,
     };
     this.fighters.push(f);
     return f;
@@ -164,7 +203,7 @@ export class World {
 
   /**
    * Equips a weapon and returns whatever it replaced. Everyone carries one weapon (slot 0)
-   * and at most one gun (slot 1). A second copy of the same gun just adds its ammo.
+   * and at most one gun (slot 1). Fists are what you have when slot 0 is empty. A second copy of the same gun just adds its ammo.
    */
   give(f: Fighter, id: WeaponId, ammo = isGun(id) ? GUNS[id].ammo : 0): Slot | null {
     const at = isGun(id) ? 1 : 0;
@@ -175,7 +214,7 @@ export class World {
       return null;
     }
     f.slots[at] = { id, ammo };
-    return old;
+    return old?.id === 'fists' ? null : old;
   }
 
   step(dt: number, intents: Map<number, Intent>) {
@@ -187,6 +226,25 @@ export class World {
     this.separate();
     this.resolveMelee();
     this.stepArrows(dt);
+  }
+
+  /** Kills outright, for everything that isn't a weapon. */
+  slay(f: Fighter, cause: Cause) {
+    if (f.state === 'dead') return;
+    f.hp = 0;
+    this.enter(f, 'dead');
+    this.events.push({ type: 'death', id: f.id, by: 0, cause });
+  }
+
+  /** Damage from the surroundings. */
+  harm(f: Fighter, damage: number, cause: Cause) {
+    if (f.state === 'dead') return;
+    if (f.hp <= damage) this.slay(f, cause);
+    else this.hurt(f, 0, damage, 0, 0);
+  }
+
+  sees(a: Vec, b: Vec) {
+    return !this.env || this.env.cast(a, b) >= 1;
   }
 
   private enter(f: Fighter, state: State) {
@@ -209,6 +267,10 @@ export class World {
     f.attackLock -= dt;
     f.meterRest -= dt;
     f.bufferT -= dt;
+    f.noise *= Math.exp(-0.8 * dt);
+    f.depth = this.env?.depth(f.x, f.y) ?? 0;
+    const swimming = f.depth === 2;
+    if (f.infected !== null && (f.infected -= dt) <= 0) return this.slay(f, 'infection');
     if (f.meterRest <= 0) f.meter = Math.max(0, f.meter - (f.state === 'block' ? 8 : 26) * dt);
     const guard = i.block && !f.guardSpent;
     if (i.attack) {
@@ -217,7 +279,7 @@ export class World {
     } else if (f.bufferT <= 0) f.buffered = null;
 
     if (f.state === 'stun' && f.t >= f.stunFor) this.enter(f, 'idle');
-    if (f.state === 'roll' && f.t >= ROLL_TIME) {
+    if (f.state === 'roll' && (f.t >= ROLL_TIME || swimming)) {
       this.enter(f, 'idle');
       f.rollCd = ROLL_COOLDOWN;
     }
@@ -227,13 +289,13 @@ export class World {
     if (f.state === 'idle' || f.state === 'block' || f.state === 'draw') {
       f.facing = i.aim;
       const w = weaponOf(f);
-      if (i.roll !== null && f.rollCd <= 0) {
+      if (i.roll !== null && f.rollCd <= 0 && !swimming) {
         this.enter(f, 'roll');
         f.rollDir = i.roll;
         this.events.push({ type: 'roll', id: f.id, dir: i.roll });
       } else if (f.state === 'block') {
         if (!guard) {
-          if (f.guardT < TAP) this.stunFighter(f, 'whiff');
+          if (f.guardT < TAP && canParry(f)) this.stunFighter(f, 'whiff');
           else this.enter(f, 'idle');
         }
       } else if (guard) {
@@ -252,6 +314,7 @@ export class World {
             f.kind = f.buffered;
             f.hit.clear();
             this.enter(f, 'attack');
+            f.noise += 1;
             this.events.push({ type: 'attack', id: f.id, kind: f.kind });
           } else if (f.gunCd <= 0) this.shootGun(f);
           f.buffered = null;
@@ -274,21 +337,37 @@ export class World {
       f.vx = Math.cos(f.rollDir) * ROLL_SPEED;
       f.vy = Math.sin(f.rollDir) * ROLL_SPEED;
     }
-    f.x += (f.vx + f.kx) * dt;
-    f.y += (f.vy + f.ky) * dt;
+    if (f.fixed) {
+      f.kx = f.ky = f.vx = f.vy = 0;
+      return;
+    }
+    f.vx *= WATER_SPEED[f.depth];
+    f.vy *= WATER_SPEED[f.depth];
+    if (f.depth && Math.hypot(f.vx, f.vy) > 5) f.noise += 0.65 * dt;
+    const pull = this.env?.drift(f.x, f.y) ?? { x: 0, y: 0 };
+    const mx = (f.vx + f.kx + pull.x) * dt;
+    const my = (f.vy + f.ky + pull.y) * dt;
     const decay = Math.exp(-9 * dt);
     f.kx *= decay;
     f.ky *= decay;
-    this.confine(f);
+    // Moves in small steps, so nothing is ever fast enough to end up inside or past a wall.
+    const steps = Math.max(1, Math.ceil(Math.hypot(mx, my) / (RADIUS / 2)));
+    for (let k = 0; k < steps; k++) {
+      const { x, y } = f;
+      f.x += mx / steps;
+      f.y += my / steps;
+      this.confine(f, x, y);
+    }
   }
 
-  private confine(f: Fighter) {
+  private confine(f: Fighter, px: number, py: number) {
+    if (this.env) return this.env.confine(f, px, py);
     f.x = clamp(f.x, RADIUS, this.width - RADIUS);
     f.y = clamp(f.y, RADIUS, this.height - RADIUS);
   }
 
   private separate() {
-    const live = this.fighters.filter((f) => f.state !== 'dead');
+    const live = this.fighters.filter(solid);
     for (let i = 0; i < live.length; i++) {
       for (let j = i + 1; j < live.length; j++) {
         const a = live[i];
@@ -298,16 +377,25 @@ export class World {
         if (push <= 0) continue;
         const nx = (b.x - a.x) / d || 1;
         const ny = (b.y - a.y) / d;
-        a.x -= nx * push; a.y -= ny * push;
-        b.x += nx * push; b.y += ny * push;
-        this.confine(a);
-        this.confine(b);
+        const move = (f: Fighter, by: number) => {
+          if (f.fixed) return;
+          const { x, y } = f;
+          f.x += nx * by;
+          f.y += ny * by;
+          this.confine(f, x, y);
+        };
+        move(a, -push);
+        move(b, push);
       }
     }
   }
 
   private hurt(f: Fighter, by: number, damage: number, angle: number, knockback: number, stagger = true) {
     f.hp -= damage;
+    if (f.armored) {
+      knockback *= 0.2;
+      stagger = false;
+    }
     f.kx += Math.cos(angle) * knockback;
     f.ky += Math.sin(angle) * knockback;
     this.events.push({ type: 'hit', id: f.id, by, damage, x: f.x, y: f.y });
@@ -350,27 +438,33 @@ export class World {
       const seg = weaponSeg(a);
       const atk = attackOf(a)!;
       for (const b of this.fighters) {
-        if (b.team === a.team || b.state === 'dead' || a.hit.has(b.id)) continue;
+        if (b.team === a.team || !solid(b) || a.hit.has(b.id)) continue;
         if (b.state === 'block' && segDist(seg, guardSeg(b)) < 5) {
           a.hit.add(b.id);
           this.guardContact(a, b, atk);
           break;
         }
         if (pointSegDist(b.x, b.y, seg) < RADIUS) {
+          if (!this.sees(a, b)) continue; // no hitting through walls
           a.hit.add(b.id);
           hits.push([a, b, atk]);
         }
       }
     }
     for (const [a, b, atk] of hits) {
-      if (b.state !== 'dead') this.hurt(b, a.id, atk.damage, Math.atan2(b.y - a.y, b.x - a.x), atk.knockback);
+      if (b.state === 'dead') continue;
+      this.hurt(b, a.id, Math.round(atk.damage * a.power), Math.atan2(b.y - a.y, b.x - a.x), atk.knockback);
+      if (a.infectious && b.infected === null && b.hp > 0) {
+        b.infected = INFECTION_TIME;
+        this.events.push({ type: 'infected', id: b.id });
+      }
     }
   }
 
   private guardContact(a: Fighter, b: Fighter, atk: MeleeAttack) {
     const g = guardSeg(b);
     const at = { x: (g.x1 + g.x2) / 2, y: (g.y1 + g.y2) / 2 };
-    if (b.guardT <= PARRY_WINDOW) {
+    if (b.guardT <= PARRY_WINDOW && canParry(b)) {
       this.stunFighter(a, 'parried');
       b.guardSpent = true;
       this.enter(b, 'idle');
@@ -381,14 +475,20 @@ export class World {
     this.stunFighter(a, 'clash');
     b.attackLock = STUN.clash;
     this.events.push({ type: 'blocked', id: b.id, by: a.id, ...at });
-    this.loadMeter(b, atk.damage * 1.5, a.id);
+    if (weaponOf(b) === 'fists') {
+      this.hurt(b, a.id, Math.max(1, Math.round(atk.damage * a.power * CHIP)), Math.atan2(b.y - a.y, b.x - a.x), 60, false);
+      if (b.hp <= 0) return;
+    }
+    this.loadMeter(b, atk.damage * a.power * 1.5, a.id);
   }
 
-  private shootArrow(f: Fighter) {
+  shootArrow(f: Fighter, spit = false) {
+    const speed = spit ? SPIT.speed : BOW.speed;
+    f.noise += 1;
     this.arrows.push({
-      id: this.nextId++, owner: f.id, team: f.team, life: BOW.life,
+      id: this.nextId++, owner: f.id, team: f.team, life: spit ? SPIT.life : BOW.life, damage: spit ? SPIT.damage : BOW.damage, spit,
       x: f.x + Math.cos(f.facing) * 20, y: f.y + Math.sin(f.facing) * 20,
-      vx: Math.cos(f.facing) * BOW.speed, vy: Math.sin(f.facing) * BOW.speed,
+      vx: Math.cos(f.facing) * speed, vy: Math.sin(f.facing) * speed,
     });
     this.events.push({ type: 'shot', id: f.id });
   }
@@ -399,24 +499,24 @@ export class World {
       a.x = seg.x2;
       a.y = seg.y2;
       a.life -= dt;
-      if (a.x < 0 || a.y < 0 || a.x > this.width || a.y > this.height) a.life = 0;
+      if (this.env ? !this.sees({ x: seg.x1, y: seg.y1 }, a) : a.x < 0 || a.y < 0 || a.x > this.width || a.y > this.height) a.life = 0;
       for (const f of this.fighters) {
-        if (f.team === a.team || f.state === 'dead' || a.life <= 0) continue;
+        if (f.team === a.team || !solid(f) || a.life <= 0) continue;
         const angle = Math.atan2(a.vy, a.vx);
         if (f.state === 'block' && segDist(seg, guardSeg(f)) < 5) {
           a.life = 0;
-          if (f.guardT <= PARRY_WINDOW) {
+          if (f.guardT <= PARRY_WINDOW && canParry(f)) {
             f.guardSpent = true;
             this.enter(f, 'idle');
             this.events.push({ type: 'parried', id: f.id, by: a.owner, x: a.x, y: a.y });
           } else {
             this.events.push({ type: 'blocked', id: f.id, by: a.owner, x: a.x, y: a.y });
-            this.hurt(f, a.owner, BOW.damage / 2, angle, 60, false);
+            this.hurt(f, a.owner, a.damage / 2, angle, 60, false);
             if (f.hp > 0) this.loadMeter(f, 15, a.owner);
           }
         } else if (pointSegDist(f.x, f.y, seg) < RADIUS) {
           a.life = 0;
-          this.hurt(f, a.owner, BOW.damage, angle, BOW.knockback);
+          this.hurt(f, a.owner, a.damage, angle, BOW.knockback);
         }
       }
     }
@@ -433,15 +533,17 @@ export class World {
     const gun = GUNS[slot.id];
     slot.ammo--;
     f.gunCd = gun.cooldown;
+    f.noise += 3;
     this.events.push({ type: 'shot', id: f.id });
     for (let p = 0; p < gun.pellets; p++) {
       const angle = f.facing + (gun.pellets > 1 ? gun.spread * (p / (gun.pellets - 1) - 0.5) : 0);
       const c = Math.cos(angle);
       const s = Math.sin(angle);
-      let reach = gun.range;
+      const end = { x: f.x + c * gun.range, y: f.y + s * gun.range };
+      let reach = gun.range * (this.env?.cast(f, end) ?? 1);
       let target: Fighter | null = null;
       for (const b of this.fighters) {
-        if (b.team === f.team || b.state === 'dead') continue;
+        if (b.team === f.team || !solid(b)) continue;
         const along = (b.x - f.x) * c + (b.y - f.y) * s;
         const off = Math.abs((b.y - f.y) * c - (b.x - f.x) * s);
         if (along > 0 && along < reach && off < RADIUS) {

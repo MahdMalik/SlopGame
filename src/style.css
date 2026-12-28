@@ -85,3 +85,22 @@ textarea { resize: vertical; }
 .overlay.scroll { place-content: start center; overflow-y: auto; background: var(--bg); }
 .overlay.scroll .controls { width: min(720px, 100vw - 48px); }
 .overlay.scroll button { width: auto; }
+.music { display: grid; gap: 8px; }
+.track { display: grid; grid-template-columns: 110px minmax(0, 1fr) auto auto; gap: 12px; align-items: center; overflow-wrap: anywhere; }
+@media (max-width: 560px) { .track { grid-template-columns: 1fr auto auto; } .track strong { grid-column: 1 / -1; } }
+.hud .place { font-size: 16px; color: #d8ccb8; }
+.hud .flavour { position: absolute; left: 50%; top: 22%; transform: translateX(-50%); width: min(640px, 90%); text-align: center; font: italic 22px/1.45 Georgia, serif; transition: opacity 0.8s; opacity: 0; }
+.hud .flavour.on { opacity: 1; }
+.hud .sick { color: #b6d957; }
+.map { width: min(560px, 90vw); height: auto; max-height: 60vh; }
+.map polygon { stroke: #14110f; stroke-width: 160; }
+.map text { fill: #14110f; font: 600 1150px system-ui, sans-serif; text-anchor: middle; dominant-baseline: middle; }
+.map .dark text { fill: #f4ead7; }
+.map .jump { cursor: pointer; }
+.map .jump:hover polygon, .map .jump:focus polygon { stroke: var(--accent); stroke-width: 420; }
+.hud .clock, .hud .place, .hud .sick:not(:empty) { width: fit-content; background: #000a; padding: 2px 10px; }
+.hud .vitals { background: #000a; padding: 8px 10px; }
+.hud .note:not(:empty), .hud .flavour { background: #000a; padding: 4px 14px; }
+.hud .clock:empty, .hud .place:empty { display: none; }
+.hud { transition: opacity 2s; }
+.hud.blind { opacity: 0; }

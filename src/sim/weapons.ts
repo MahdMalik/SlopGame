@@ -1,5 +1,5 @@
 // All combat tuning lives here. Times are seconds, distances are pixels from the body centre.
-export type MeleeId = 'dagger' | 'sword' | 'spear';
+export type MeleeId = 'fists' | 'dagger' | 'sword' | 'spear';
 export type GunId = 'pistol' | 'shotgun' | 'rifle';
 export type WeaponId = MeleeId | 'bow' | GunId;
 export type AttackKind = 'thrust' | 'slash';
@@ -24,6 +24,11 @@ export interface Gun {
 }
 
 export const MELEE: Record<MeleeId, Record<AttackKind, MeleeAttack>> = {
+  // As quick as the dagger, but shorter and weaker. Fists can't parry, and blocking with them costs chip damage.
+  fists: {
+    thrust: { windup: 0.07, active: 0.06, recover: 0.09, range: 52, arc: 0, damage: 9, knockback: 170 },
+    slash: { windup: 0.09, active: 0.08, recover: 0.1, range: 44, arc: 1.7, damage: 7, knockback: 140 },
+  },
   dagger: {
     thrust: { windup: 0.07, active: 0.06, recover: 0.09, range: 60, arc: 0, damage: 15, knockback: 200 },
     slash: { windup: 0.09, active: 0.08, recover: 0.1, range: 50, arc: 1.9, damage: 12, knockback: 160 },
@@ -38,7 +43,12 @@ export const MELEE: Record<MeleeId, Record<AttackKind, MeleeAttack>> = {
   },
 };
 
+export const CHIP = 0.3; // share of the damage that gets through a bare-handed block
+
 export const BOW = { drawTime: 0.55, damage: 20, speed: 640, knockback: 170, life: 1.6 };
+
+/** What ant lions shoot. Slow enough to dodge. */
+export const SPIT = { damage: 12, speed: 340, life: 1.8 };
 
 export const GUNS: Record<GunId, Gun> = {
   pistol: { damage: 30, pellets: 1, spread: 0, range: 900, ammo: 6, cooldown: 0.4 },
@@ -46,6 +56,7 @@ export const GUNS: Record<GunId, Gun> = {
   rifle: { damage: 55, pellets: 1, spread: 0, range: 1400, ammo: 3, cooldown: 1.1 },
 };
 
+/** Everything that can lie on the ground. Fists can't. */
 export const ALL_WEAPONS: WeaponId[] = ['dagger', 'sword', 'spear', 'bow', 'pistol', 'shotgun', 'rifle'];
 
 export const isMelee = (w: WeaponId): w is MeleeId => w in MELEE;

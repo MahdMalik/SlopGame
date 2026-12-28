@@ -1,0 +1,216 @@
+// Draws everything that moves: enemies, weapons, projectiles and monsters.
+import * as Phaser from 'phaser';
+import type { StyleName } from '../sim/ai.ts';
+import type { Awake } from '../sim/enemies.ts';
+import { clamp } from '../sim/geometry.ts';
+import type { Seg } from '../sim/geometry.ts';
+import type { Hazards } from '../sim/hazards.ts';
+import { BOW, GUNS, isMelee } from '../sim/weapons.ts';
+import type { WeaponId } from '../sim/weapons.ts';
+import { METER_MAX, PARRY_WINDOW, RADIUS, attackOf, phaseOf, weaponOf, weaponSeg } from '../sim/world.ts';
+import type { Arrow, Fighter } from '../sim/world.ts';
+
+type Pen = Phaser.GameObjects.Graphics;
+
+const STYLE_COLORS: Record<StyleName, number> = {
+  aggressive: 0xc8473a, punisher: 0x8e5bb5, turtle: 0x4f8a5b, circler: 0x3d9aa8, duelist: 0xd0a63a,
+  trickster: 0xd06aa0, opportunist: 0x7d8794, berserker: 0x8a2320, shambler: 0x7a9a5a, hunter: 0x7a7f88,
+};
+const SKIN: Record<string, number> = { zombie: 0x7d9a62, mummy: 0xd8c9a0, wolf: 0x6f747c, direwolf: 0xe6edf2, knight: 0x7b858e };
+
+export function drawWeapon(g: Pen, id: WeaponId, s: Seg, draw: number, hot = false) {
+  const ang = Math.atan2(s.y2 - s.y1, s.x2 - s.x1);
+  const c = Math.cos(ang);
+  const n = Math.sin(ang);
+  const len = Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
+  const line = (w: number, color: number, from: number, to: number) =>
+    g.lineStyle(w, color).lineBetween(s.x1 + c * len * from, s.y1 + n * len * from, s.x1 + c * len * to, s.y1 + n * len * to);
+  const steel = hot ? 0xffffff : 0xcfd6dc;
+  if (id === 'fists') {
+    g.fillStyle(hot ? 0xffffff : 0xd9a57c).fillCircle(s.x2, s.y2, 6).lineStyle(1.5, 0x120e0c).strokeCircle(s.x2, s.y2, 6);
+  } else if (isMelee(id)) {
+    const grip = { dagger: 0.3, sword: 0.2, spear: 0.78 }[id];
+    line(id === 'spear' ? 4 : 5, 0x7a4e2a, 0, grip);
+    line({ dagger: 5, sword: 7, spear: 7 }[id], steel, grip, 1);
+    if (id === 'sword') {
+      const x = s.x1 + c * len * grip;
+      const y = s.y1 + n * len * grip;
+      g.lineStyle(4, 0xe0a13c).lineBetween(x - n * 7, y + c * 7, x + n * 7, y - c * 7);
+    }
+  } else if (id === 'bow') {
+    const mx = (s.x1 + s.x2) / 2;
+    const my = (s.y1 + s.y2) / 2;
+    g.lineStyle(4, 0xa8713d).beginPath().arc(mx - c * 12, my - n * 12, 20, ang - 1.1, ang + 1.1).strokePath();
+    const tip = (k: number) => [mx - c * 12 + Math.cos(ang + k) * 20, my - n * 12 + Math.sin(ang + k) * 20] as const;
+    const [ax, ay] = tip(-1.1);
+    const [bx, by] = tip(1.1);
+    const nx = mx - c * (3 + draw * 16);
+    const ny = my - n * (3 + draw * 16);
+    g.lineStyle(1.5, 0xf4ead7).lineBetween(ax, ay, nx, ny).lineBetween(bx, by, nx, ny);
+    if (draw > 0) g.lineStyle(3, draw >= 1 ? 0xffe28a : 0xe8d9b5).lineBetween(nx, ny, nx + c * 32, ny + n * 32);
+  } else {
+    const size = { pistol: 0.7, shotgun: 1, rifle: 1.35 }[id];
+    line(7, 0x4b3524, 0, 0.35);
+    line(id === 'shotgun' ? 8 : 5, 0x8d959c, 0.3, size);
+  }
+}
+
+export function drawCure(g: Pen, x: number, y: number) {
+  g.fillStyle(0xdfe9ee).fillRect(x - 5, y - 14, 10, 6).fillStyle(0x6fcf7c).fillRoundedRect(x - 9, y - 9, 18, 20, 5);
+  g.fillStyle(0xffffff).fillRect(x - 2, y - 5, 4, 12).fillRect(x - 6, y - 1, 12, 4);
+}
+
+/** The weapon, swing arc, guard and stun stars. */
+export function drawFighter(g: Pen, f: Fighter, time: number) {
+  const seg = weaponSeg(f);
+  const phase = phaseOf(f);
+  const a = attackOf(f);
+  const beast = f.species === 'wolf' || f.species === 'direwolf';
+  if (phase === 'active' && f.kind === 'slash' && a) {
+    const p = clamp((f.t - a.windup) / a.active, 0, 1);
+    g.fillStyle(0xffffff, 0.22).slice(f.x, f.y, a.range, f.facing - a.arc / 2, f.facing + a.arc * (p - 0.5), false).fillPath();
+  }
+  if (f.state === 'block') g.lineStyle(9, f.guardT <= PARRY_WINDOW && weaponOf(f) !== 'fists' ? 0xffe28a : 0x7fb4d6, 0.45).lineBetween(seg.x1, seg.y1, seg.x2, seg.y2);
+  if (!beast) drawWeapon(g, weaponOf(f), seg, f.state === 'draw' ? clamp(f.t / BOW.drawTime, 0, 1) : 0, phase === 'active');
+  else if (phase === 'active') {
+    // Teeth for a bite, claws for a scratch.
+    for (const k of [-5, 0, 5]) g.lineStyle(3, 0xffffff).lineBetween(seg.x2 - Math.sin(f.facing) * k, seg.y2 + Math.cos(f.facing) * k, seg.x2 - Math.sin(f.facing) * k - Math.cos(f.facing) * 11, seg.y2 + Math.cos(f.facing) * k - Math.sin(f.facing) * 11);
+  }
+  if (f.state === 'stun' && f.stun !== 'hit') {
+    for (let i = 0; i < 3; i++) {
+      const t = time * 6 + (i * Math.PI * 2) / 3;
+      g.fillStyle(0xffe28a).fillCircle(f.x + Math.cos(t) * 15, f.y - 22 + Math.sin(t) * 5, 3);
+    }
+  }
+}
+
+/** Rings on the surface around somebody in water. */
+export function drawRipples(g: Pen, f: Fighter, time: number) {
+  if (!f.depth) return;
+  const t = (time * 1.4 + f.id * 0.3) % 1;
+  g.lineStyle(2, 0xffffff, 0.5 * (1 - t)).strokeEllipse(f.x, f.y + 8, 34 + t * 34, 18 + t * 20);
+  if (f.depth === 2) g.fillStyle(0x1f5f86, 0.62).fillEllipse(f.x, f.y + 13, 42, 24);
+}
+
+export function drawEnemy(under: Pen, over: Pen, e: Awake, time: number) {
+  const f = e.me;
+  const { x, y, facing } = f;
+  const c = Math.cos(facing);
+  const s = Math.sin(facing);
+  if (e.antlion) return drawAntlion(under, over, e);
+  const hurt = f.state === 'stun' && f.stun === 'hit';
+  const color = hurt ? 0xffffff : SKIN[f.species] ?? STYLE_COLORS[e.brain!.styleName];
+  under.fillStyle(0x000000, 0.3).fillEllipse(x, y + 14, 34, 12);
+  if (f.species === 'wolf' || f.species === 'direwolf') {
+    const step = Math.hypot(f.vx, f.vy) > 10 ? Math.sin(time * 16) * 4 : 0;
+    for (const [a, b] of [[9, 9], [9, -9], [-12, 9], [-12, -9]]) under.fillStyle(0x2f3338).fillCircle(x + c * (a + step) - s * b, y + s * (a + step) + c * b, 4);
+    under.lineStyle(5, color).lineBetween(x - c * 14, y - s * 14, x - c * 27 - s * step, y - s * 27 + c * step);
+    under.lineStyle(20, color).lineBetween(x - c * 11, y - s * 11, x + c * 7, y + s * 7);
+    under.fillStyle(color).fillCircle(x - c * 11, y - s * 11, 10).fillCircle(x + c * 7, y + s * 7, 10).fillCircle(x + c * 16, y + s * 16, 9);
+    for (const k of [-6, 6]) under.fillStyle(0x2f3338).fillCircle(x + c * 11 - s * k, y + s * 11 + c * k, 3.5).fillStyle(0xffd56b).fillCircle(x + c * 19 - s * k * 0.6, y + s * 19 + c * k * 0.6, 2);
+  } else {
+    under.fillStyle(color).fillCircle(x, y, RADIUS).lineStyle(2, 0x120e0c).strokeCircle(x, y, RADIUS);
+    if (f.species === 'zombie' || f.species === 'mummy') {
+      for (const k of [-10, 10]) under.lineStyle(6, color).lineBetween(x - s * k, y + c * k, x + c * 21 - s * k * 0.8, y + s * 21 + c * k * 0.8);
+      if (f.species === 'mummy') for (const k of [-8, 0, 8]) under.lineStyle(2, 0x9a8a62).lineBetween(x - 13, y + k - 3, x + 13, y + k + 3);
+      else under.fillStyle(0x6b2a24).fillCircle(x - c * 5 + s * 5, y - s * 5 - c * 5, 4);
+    }
+    if (f.species === 'knight') under.lineStyle(4, 0xa7b0b8).strokeCircle(x, y, RADIUS - 5).lineStyle(4, 0x120e0c).lineBetween(x + c * 9 - s * 8, y + s * 9 + c * 8, x + c * 9 + s * 8, y + s * 9 - c * 8);
+    if (f.species === 'modern') under.lineStyle(4, 0x2d3238).beginPath().arc(x, y, RADIUS - 3, facing + 2, facing - 2).strokePath();
+    for (const k of [-0.45, 0.45]) under.fillStyle(f.species === 'knight' ? 0xff5a43 : 0xfff4d6).fillCircle(x + Math.cos(facing + k) * 9, y + Math.sin(facing + k) * 9, 3.2);
+  }
+  drawRipples(under, f, time);
+  drawFighter(over, f, time);
+  bars(over, f);
+  if (e.brain!.aiming !== null) {
+    const len = GUNS[weaponOf(f) as 'pistol']?.range ?? 0;
+    over.lineStyle(1.5, 0xff5a43, 0.6).lineBetween(x, y, x + Math.cos(e.brain!.aiming) * len, y + Math.sin(e.brain!.aiming) * len);
+  }
+}
+
+function bars(g: Pen, f: Fighter) {
+  if (f.hp < f.maxHp) g.fillStyle(0x000000, 0.6).fillRect(f.x - 20, f.y - 29, 40, 5).fillStyle(0xc8473a).fillRect(f.x - 20, f.y - 29, 40 * (f.hp / f.maxHp), 5);
+  if (f.meter > 0) g.fillStyle(0x7fb4d6).fillRect(f.x - 20, f.y - 23, 40 * Math.min(1, f.meter / METER_MAX), 3);
+}
+
+function drawAntlion(under: Pen, over: Pen, e: Awake) {
+  const f = e.me;
+  const up = e.antlion!.up;
+  if (up <= 0) return;
+  const c = Math.cos(f.facing);
+  const s = Math.sin(f.facing);
+  const k = 0.4 + up * 0.6;
+  under.fillStyle(0x8a6d36).fillEllipse(f.x, f.y + 6, 60 * k, 36 * k);
+  under.fillStyle(f.state === 'stun' ? 0xffffff : 0x8a4a2c).fillCircle(f.x, f.y, 20 * k).fillStyle(0xb5693f).fillCircle(f.x + c * 8 * k, f.y + s * 8 * k, 13 * k);
+  for (const j of [-0.5, 0.5]) {
+    over.lineStyle(5 * k, 0x3a1f12).lineBetween(f.x + Math.cos(f.facing + j) * 16 * k, f.y + Math.sin(f.facing + j) * 16 * k, f.x + Math.cos(f.facing + j * 0.4) * 33 * k, f.y + Math.sin(f.facing + j * 0.4) * 33 * k);
+    over.fillStyle(0xffd56b).fillCircle(f.x + Math.cos(f.facing + j * 1.5) * 12 * k, f.y + Math.sin(f.facing + j * 1.5) * 12 * k, 3 * k);
+  }
+  bars(over, f);
+}
+
+export function drawArrow(g: Pen, a: Arrow) {
+  if (a.spit) {
+    g.fillStyle(0x9fbf3f).fillCircle(a.x, a.y, 8).fillStyle(0xdff08a).fillCircle(a.x - 2, a.y - 2, 3);
+    return;
+  }
+  const ang = Math.atan2(a.vy, a.vx);
+  g.lineStyle(3, 0xe8d9b5).lineBetween(a.x - Math.cos(ang) * 22, a.y - Math.sin(ang) * 22, a.x, a.y);
+}
+
+/** Shadows go under everybody; tentacles come down over everybody. */
+export function drawHazards(under: Pen, over: Pen, h: Hazards, time: number) {
+  if (h.shadow) {
+    const { x, y, level } = h.shadow;
+    const alpha = 0.12 + level * 0.75;
+    under.fillStyle(0x04131d, alpha * 0.6).fillEllipse(x, y, 160 + level * 90, 110 + level * 60);
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2 + Math.sin(time * 0.6 + i) * 0.25;
+      let [px, py] = [x, y];
+      for (let k = 1; k <= 6; k++) {
+        const bend = a + Math.sin(time * 1.7 + i * 2 + k * 0.8) * 0.12 * k;
+        const nx = x + Math.cos(bend) * k * (18 + level * 15);
+        const ny = y + Math.sin(bend) * k * (13 + level * 11);
+        under.lineStyle((22 - k * 3) * (0.5 + level * 0.5), 0x04131d, alpha).lineBetween(px, py, nx, ny);
+        [px, py] = [nx, ny];
+      }
+    }
+  }
+  for (const s of h.strikes) {
+    const p = clamp(s.t / s.warn, 0, 1);
+    under.fillStyle(0x000000, 0.15 + p * 0.45).fillEllipse(s.x, s.y, s.r * 2 * (0.4 + p * 0.6), s.r * 1.5 * (0.4 + p * 0.6));
+    const fall = clamp((s.t - s.warn + 0.16) / 0.16, 0, 1) * (1 - clamp((s.t - s.warn - 0.25) / 0.35, 0, 1));
+    if (fall <= 0) continue;
+    const top = s.y - 1000;
+    if (s.kind === 'icicle') {
+      const y = s.y - (1 - clamp((s.t - s.warn + 0.16) / 0.16, 0, 1)) * 500;
+      over.fillStyle(0xbfe6f5, fall).fillTriangle(s.x - 13, y - 64, s.x + 13, y - 64, s.x, y);
+    } else {
+      let [px, py] = [s.x + Math.sin(time) * 60, top];
+      const tip = top + (s.y - top) * fall;
+      for (let k = 1; k <= 12; k++) {
+        const ny = top + ((tip - top) * k) / 12;
+        const nx = s.x + Math.sin(k * 0.8 + time * 3) * 26 * (1 - k / 12);
+        over.lineStyle(52 - k * 2.2, 0x2a1230).lineBetween(px, py, nx, ny).lineStyle(20 - k, 0x57305f).lineBetween(px + 8, py, nx + 8, ny);
+        [px, py] = [nx, ny];
+      }
+      over.fillStyle(0x2a1230).fillCircle(px, py, 27);
+    }
+  }
+}
+
+/** Lures hang in the dark. Drawn above the darkness, because they are the only light there is. */
+export function drawAnglers(g: Pen, h: Hazards, target: { x: number; y: number }, time: number) {
+  h.anglers.forEach((a, i) => {
+    const k = a.lunge === null ? 0 : clamp(a.lunge / 0.16, 0, 1);
+    const x = a.x + (target.x - a.x) * k + Math.sin(time * 1.3 + i) * 3;
+    const y = a.y + (target.y - a.y) * k + Math.sin(time * 1.9 + i * 2) * 4;
+    g.lineStyle(2, 0x5a5a48, 0.5).lineBetween(x, y - 26, x, y - 6);
+    for (const [r, alpha] of [[34, 0.05], [20, 0.12], [11, 0.3]]) g.fillStyle(0xffe9a0, alpha).fillCircle(x, y, r);
+    g.fillStyle(0xfff6d0).fillCircle(x, y, 5);
+    if (k > 0) {
+      g.fillStyle(0x1a1416).fillCircle(x, y + 30, 30 + k * 60);
+      for (let t = -4; t <= 4; t++) g.fillStyle(0xf4ead7).fillTriangle(x + t * 12 - 6, y + 14, x + t * 12 + 6, y + 14, x + t * 12, y + 40);
+    }
+  });
+}

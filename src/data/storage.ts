@@ -1,23 +1,32 @@
 // Configs and saves live in this browser's IndexedDB (localStorage is too small for 25 portraits).
+import { defaultWorld, halve } from '../world/biomes.ts';
 import type { Config, Save } from './types.ts';
 
+/** Music is stored once and shared by every config and save that uses it. */
+interface Song { id: string; blob: Blob }
 interface Stores { configs: Config; saves: Save }
 
 let opening: Promise<IDBDatabase> | null = null;
 function open() {
   opening ??= new Promise((resolve, reject) => {
-    const req = indexedDB.open('slopgame', 1);
+    const req = indexedDB.open('slopgame', 2);
     req.onupgradeneeded = () => {
-      req.result.createObjectStore('configs', { keyPath: 'id' });
-      req.result.createObjectStore('saves', { keyPath: 'id' });
+      for (const s of ['configs', 'saves', 'songs']) {
+        if (!req.result.objectStoreNames.contains(s)) req.result.createObjectStore(s, { keyPath: 'id' });
+      }
     };
-    req.onsuccess = () => resolve(req.result);
+    // An older tab of the game would block the upgrade, and this tab must not block a newer one.
+    req.onblocked = () => reject(new Error('Close other tabs of this game, then reload.'));
+    req.onsuccess = () => {
+      req.result.onversionchange = () => req.result.close();
+      resolve(req.result);
+    };
     req.onerror = () => reject(req.error);
   });
   return opening;
 }
 
-async function run<T>(store: keyof Stores, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>) {
+async function run<T>(store: keyof Stores | 'songs', mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>) {
   const db = await open();
   return new Promise<T>((resolve, reject) => {
     const tx = db.transaction(store, mode);
@@ -29,6 +38,9 @@ async function run<T>(store: keyof Stores, mode: IDBTransactionMode, fn: (s: IDB
 
 export async function list<K extends keyof Stores>(store: K): Promise<Stores[K][]> {
   const all = await run<Stores[K][]>(store, 'readonly', (s) => s.getAll());
+  // Configs from before there was a world get the normal one.
+  for (const x of all) ('config' in x ? x.config : x as Config).world ??= defaultWorld();
+  if (store === 'configs') for (const c of all as Config[]) halve(c.world);
   return all.sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
@@ -39,4 +51,16 @@ export async function put<K extends keyof Stores>(store: K, item: Stores[K]) {
 
 export async function remove(store: keyof Stores, id: string) {
   await run(store, 'readwrite', (s) => s.delete(id) as IDBRequest<undefined>);
+  await dropUnusedSongs();
+}
+
+export const putSong = (id: string, blob: Blob) => run('songs', 'readwrite', (s) => s.put({ id, blob } satisfies Song));
+export const getSong = async (id: string) => (await run<Song | undefined>('songs', 'readonly', (s) => s.get(id)))?.blob ?? null;
+
+/** Deletes music that no config or save points to any more. */
+export async function dropUnusedSongs() {
+  const worlds = [...(await list('configs')).map((c) => c.world), ...(await list('saves')).map((s) => s.config.world)];
+  const used = new Set(worlds.flatMap((w) => Object.values(w.music).map((t) => t.id)));
+  const ids = await run<IDBValidKey[]>('songs', 'readonly', (s) => s.getAllKeys());
+  for (const id of ids) if (!used.has(String(id))) await run('songs', 'readwrite', (s) => s.delete(id) as IDBRequest<undefined>);
 }

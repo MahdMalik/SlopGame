@@ -6,6 +6,12 @@ import type { AttackKind, WeaponId } from './weapons.ts';
 import { angleTo, clamp, dist, pointSegDist, wrap } from './geometry.ts';
 import { RADIUS, attackOf, idleIntent, phaseOf, weaponOf } from './world.ts';
 import type { Fighter, Intent, SimEvent, World } from './world.ts';
+import type { Vec } from './geometry.ts';
+
+/** Enemies notice you inside this range (and only if they can see you)... */
+export const AGGRO = 430;
+/** ...and give up the moment you are farther away than this. A little wider, so they don't flicker at the edge. */
+export const LEASH = 560;
 
 export interface Style {
   aggression: number; // how quickly it attacks again
@@ -27,9 +33,13 @@ export const STYLES = {
   trickster: { aggression: 0.7, block: 0.2, parry: 0.15, roll: 0.35, feint: 0.75, circle: 0.4, patience: 0.2, punish: 0.7 },
   opportunist: { aggression: 0.35, block: 0.25, parry: 0.05, roll: 0.5, feint: 0.1, circle: 0.5, patience: 0.9, punish: 0.9 },
   berserker: { aggression: 0.7, block: 0.1, parry: 0.05, roll: 0.15, feint: 0, circle: 0.1, patience: 0, punish: 0.8 },
+  // Not people: zombies just walk at you, wolves dart in and out.
+  shambler: { aggression: 0.5, block: 0, parry: 0, roll: 0, feint: 0, circle: 0, patience: 0, punish: 0.3 },
+  hunter: { aggression: 0.75, block: 0, parry: 0, roll: 0.5, feint: 0, circle: 0.8, patience: 0.1, punish: 0.9 },
 } satisfies Record<string, Style>;
 export type StyleName = keyof typeof STYLES;
-export const STYLE_NAMES = Object.keys(STYLES) as StyleName[];
+/** The styles people fight with. */
+export const STYLE_NAMES = (Object.keys(STYLES) as StyleName[]).filter((s) => s !== 'shambler' && s !== 'hunter');
 
 const GROUPS = {
   response: ['block', 'parry', 'roll', 'counter', 'none'],
@@ -105,6 +115,29 @@ export class Brain {
   private drawWait = 0;
   private considered = new Set<number>();
   private lastPunish = 0;
+  /** Where it lives. Enemies with a home wait there until you come close, and go back when they lose you. */
+  home: Vec | null = null;
+  /** Something is listening in the water, so keep still. Set by the scene, and only smart enemies care. */
+  hush = false;
+  private mindless: boolean;
+  private beast: boolean; // can't block
+  los = true; // nothing solid between it and the player
+  private senseT = 0;
+  private wanderT = 0;
+  private wanderTo: Vec | null = null;
+  private detour = 0;
+  private crumb: Vec | null = null;
+  private was: Vec;
+  private wanted = 0;
+  /** 0 to 1: how sure it is that you are backing away while you fight, to make it walk into your hits. */
+  kited = 0;
+  private lungeUntil = 0; // committed to getting in close
+  private stalled = 0; // how long it has been hanging back
+  private pounceUntil = 0; // a pouncing animal doesn't flinch
+  private weighed = -9; // which of your swings it last decided about
+  private burst = 0;
+  private burstCd = 1;
+  private pace: number;
 
   constructor(me: Fighter, styleName: StyleName, rng: () => number = Math.random) {
     this.me = me;
@@ -112,18 +145,36 @@ export class Brain {
     this.style = STYLES[styleName];
     this.rng = rng;
     this.spin = rng() < 0.5 ? 1 : -1;
+    this.mindless = styleName === 'shambler';
+    this.beast = this.mindless || styleName === 'hunter';
+    this.was = { x: me.x, y: me.y };
+    this.pace = me.speed;
+    this.senseT = rng() * 0.15;
+  }
+
+  /** Drops the chase, but keeps what it learned. */
+  forget() {
+    this.alert = false;
+    this.hasToken = false;
+    this.reaction = null;
+    this.aiming = null;
+    this.crumb = null;
+    this.wanderT = 0;
+    this.kited = 0;
+    this.me.speed = this.pace;
+    this.me.armored = false;
   }
 
   canSee(p: Fighter) {
     const d = dist(this.me, p);
-    return d < 150 || (d < 430 && Math.abs(wrap(angleTo(this.me, p) - this.me.facing)) < 1.75);
+    return this.los && (d < 150 || (d < AGGRO && Math.abs(wrap(angleTo(this.me, p) - this.me.facing)) < 1.75));
   }
 
   /** The player started something this enemy can see. Reactions happen after a human-like delay. */
   onPlayerAttack(p: Fighter, now: number) {
     const m = this.me;
     const atk = attackOf(p);
-    if (!atk || (m.state !== 'idle' && m.state !== 'block' && m.state !== 'draw')) return;
+    if (this.mindless || !atk || (m.state !== 'idle' && m.state !== 'block' && m.state !== 'draw')) return;
     const reach = atk.range + RADIUS + 22;
     const off = Math.abs(wrap(angleTo(p, m) - p.facing));
     if (dist(m, p) > reach || off > atk.arc / 2 + 0.5) return;
@@ -132,9 +183,9 @@ export class Brain {
     const mem = this.memory;
     const chain = mem.habit('rhythm', 'chain');
     const w = {
-      block: s.block + 0.3 * chain,
+      block: this.beast ? 0 : s.block + 0.3 * chain,
       // Mashing is the easiest thing to parry, so everyone learns to do it.
-      parry: s.parry * (1 + mem.habit('attack', p.kind)) + 1.6 * chain,
+      parry: this.beast ? 0 : s.parry * (1 + mem.habit('attack', p.kind)) + 1.6 * chain,
       roll: s.roll + 0.3 * mem.habit('attack', 'thrust'), // sidestep a predictable thrust
       back: 0.15 + 0.35 * mem.habit('attack', 'slash'), // slashes are short, so give ground
       none: 0.45 / (1 + 0.4 * mem.seen('attack')), // sharpens up as it watches you
@@ -160,7 +211,69 @@ export class Brain {
     }
   }
 
-  think(world: World, p: Fighter, allies: Brain[], dt: number): Intent {
+  /** `trail` is where the player has recently been, newest last. It lets enemies follow around corners. */
+  think(world: World, p: Fighter, allies: Brain[], dt: number, trail: Vec[] = []): Intent {
+    this.sense(world, p, dt, trail);
+    const out = this.decide(world, p, allies, dt);
+    if (this.beast) out.block = false;
+    if (this.hush && !this.mindless && !this.beast) {
+      out.mx = out.my = 0;
+      out.attack = null;
+      out.hold = false;
+      out.roll = null;
+      this.lastPlan = 'keep quiet';
+    }
+    this.wanted = Math.hypot(out.mx, out.my);
+    return out;
+  }
+
+  private sense(world: World, p: Fighter, dt: number, trail: Vec[]) {
+    this.senseT -= dt;
+    this.detour -= dt;
+    if (this.senseT > 0) return;
+    this.senseT = 0.15;
+    const m = this.me;
+    const d = dist(m, p);
+    if (this.alert && this.home && d > LEASH) this.forget();
+    this.los = d < LEASH + 40 && world.sees(m, p);
+    if (!this.alert || !world.env) return;
+    // Pushing against something without getting anywhere means the straight way is blocked.
+    const w = weaponOf(m);
+    const near = d < (isMelee(w) ? reachOf(w, 'thrust') : 60);
+    if (this.wanted > 0.5 && !near && m.state === 'idle' && dist(m, this.was) < 4) this.detour = 1.5;
+    this.was = { x: m.x, y: m.y };
+    this.crumb = null;
+    if (this.los && this.detour <= 0) return;
+    // Walk to the freshest footprint that can be reached in a straight line.
+    for (let i = trail.length - 1; i >= 0; i--) {
+      if (dist(trail[i], m) > 24 && dist(trail[i], m) < 700 && world.env.clear(m, trail[i])) {
+        this.crumb = trail[i];
+        break;
+      }
+    }
+  }
+
+  private idle(out: Intent, dt: number): Intent {
+    const m = this.me;
+    this.wanderT -= dt;
+    if (this.wanderT <= 0) {
+      this.wanderT = 2 + this.rng() * 4;
+      const a = this.rng() * Math.PI * 2;
+      const r = 40 + this.rng() * 90;
+      const home = this.home!;
+      this.wanderTo = dist(m, home) > 160 || this.rng() < 0.5 ? { x: home.x + Math.cos(a) * r, y: home.y + Math.sin(a) * r } : null;
+    }
+    out.aim = m.facing;
+    if (this.wanderTo && dist(m, this.wanderTo) > 8) {
+      out.aim = angleTo(m, this.wanderTo);
+      out.mx = Math.cos(out.aim) * 0.35;
+      out.my = Math.sin(out.aim) * 0.35;
+    }
+    this.lastPlan = '';
+    return out;
+  }
+
+  private decide(world: World, p: Fighter, allies: Brain[], dt: number): Intent {
     const m = this.me;
     const now = world.time;
     const toP = angleTo(m, p);
@@ -170,6 +283,9 @@ export class Brain {
     this.spinT -= dt;
     this.aiming = null;
     if (m.state === 'dead' || p.state === 'dead') return out;
+    this.watchRetreat(p, toP, dt);
+    m.armored = now < this.pounceUntil;
+    if (!this.alert && this.home) return this.idle(out, dt);
     if (!this.alert) {
       // Wander in the player's rough direction until it notices something.
       out.mx = Math.cos(toP) * 0.6;
@@ -193,9 +309,22 @@ export class Brain {
         this.feintUntil = now + 0.24;
         this.cooldown = 0.1; // the real attack follows quickly
         out.block = true;
+      } else if (this.kited > 0.3) {
+        // Step into the swing, since you are stepping out of it.
+        out.mx = Math.cos(toP);
+        out.my = Math.sin(toP);
       }
       return out;
     }
+
+    if (this.crumb && (m.state === 'idle' || m.state === 'draw')) {
+      out.aim = angleTo(m, this.crumb);
+      out.mx = Math.cos(out.aim);
+      out.my = Math.sin(out.aim);
+      this.lastPlan = 'track';
+      return out;
+    }
+    if (this.mindless) return this.shamble(out, d, p, allies, dt);
 
     const dodge = this.dodgeArrow(world, out);
     if (dodge) return dodge;
@@ -225,6 +354,47 @@ export class Brain {
     const ranged = m.slots.findIndex((s) => isGun(s.id) && s.ammo > 0);
     if (ranged >= 0 && d > 210) world.switchTo(m, ranged);
     return this.thinkMelee(world, p, allies, out, d, toP);
+  }
+
+  /** How fast the player is moving away from this enemy. */
+  private leaving(p: Fighter, toP: number) {
+    return p.vx * Math.cos(toP) + p.vy * Math.sin(toP);
+  }
+
+  /** Backing away while still facing it is a trap. Running away with your back turned is not. */
+  private watchRetreat(p: Fighter, toP: number, dt: number) {
+    const facingMe = Math.abs(wrap(toP + Math.PI - p.facing)) < 1.1;
+    const backing = facingMe && p.state !== 'roll' && this.leaving(p, toP) > 45;
+    this.kited = clamp(this.kited + (backing ? dt / 0.5 : -dt / 4), 0, 1);
+  }
+
+  /** Whether a swing started now would still reach you when it comes out. */
+  private lands(p: Fighter, kind: AttackKind, d: number) {
+    const w = weaponOf(this.me);
+    if (!isMelee(w) || this.kited < 0.3) return true;
+    const a = MELEE[w][kind];
+    const closing = this.leaving(p, angleTo(this.me, p)) - this.me.speed * 0.35;
+    return d + closing * (a.windup + a.active * 0.5) < reachOf(w, kind);
+  }
+
+  /** Straight at you, arms out. If you keep backing away, it waits out of reach and then lurches, too set on you to flinch. */
+  private shamble(out: Intent, d: number, p: Fighter, allies: Brain[], dt: number): Intent {
+    const m = this.me;
+    this.burst -= dt;
+    this.burstCd -= dt;
+    if (this.kited > 0.4 && this.los && d < 175 && this.burstCd <= 0 && m.state === 'idle') {
+      this.burst = 0.55;
+      this.burstCd = 1.6 + this.rng() * 1.4;
+      this.cooldown = Math.min(this.cooldown, 0);
+    }
+    m.speed = this.pace * (this.burst > 0 ? 3.4 : 1);
+    m.armored = this.burst > 0;
+    if (m.state === 'stun') return out;
+    if (this.los && d < reachOf(weaponOf(m), 'slash') && this.cooldown <= 0 && this.lands(p, 'slash', d)) return this.strike(out, this.rng() < 0.5 ? 'slash' : 'thrust', p, false, 'claw');
+    const wary = this.kited > 0.4 && this.burst <= 0 && isMelee(weaponOf(p));
+    this.orbit(p, allies, out, wary ? reachOf(weaponOf(p), 'thrust') + 30 : 34, angleTo(p, m));
+    this.lastPlan = 'shamble';
+    return out;
   }
 
   private dodgeArrow(world: World, out: Intent): Intent | null {
@@ -296,8 +466,13 @@ export class Brain {
     const guarded = p.state === 'block' && facingMe;
     const rage = this.styleName === 'berserker' ? 1 - m.hp / m.maxHp : 0;
 
+    if (this.kited > 0.35 && facingMe && isMelee(weaponOf(p))) {
+      const plan = this.answerKiting(world, p, allies, out, d, toP);
+      if (plan) return plan;
+    } else this.stalled = Math.max(0, this.stalled - 1 / 480);
+
     // 1. Jump on mistakes. This ignores attack turns.
-    if (this.opening(p) && world.time - this.lastPunish > 0.5) {
+    if (this.opening(p) && this.lands(p, 'thrust', d) && world.time - this.lastPunish > 0.5) {
       if (d < reach && this.cooldown < 0.5) {
         this.lastPunish = world.time;
         if (this.rng() < s.punish) return this.strike(out, this.pickKind(p, w, d), p, false, 'punish');
@@ -331,7 +506,7 @@ export class Brain {
         return out;
       }
       const midSwing = facingMe && (phaseOf(p) === 'windup' || phaseOf(p) === 'active');
-      if (d <= reach - 4 && !midSwing) {
+      if (d <= reach - 4 && !midSwing && this.lands(p, 'thrust', d)) {
         const counters = mem.habit('response', 'counter');
         if (counters > 0.3 && this.rng() < counters * 0.6) {
           // You always swing back, so step in, let you miss, then punish.
@@ -364,6 +539,58 @@ export class Brain {
     return out;
   }
 
+  /**
+   * You are walking backwards to make it run into your weapon. Chasing is what you want, so it waits just out of
+   * reach instead, and comes in when your swing is already on its way, behind its guard, or in one quick dash.
+   */
+  private answerKiting(world: World, p: Fighter, allies: Brain[], out: Intent, d: number, toP: number): Intent | null {
+    const m = this.me;
+    const s = this.style;
+    const now = world.time;
+    const reach = reachOf(weaponOf(m), 'thrust');
+    const danger = reachOf(weaponOf(p), 'thrust') + 24;
+    if (now < this.lungeUntil) {
+      if (d < reach && this.lands(p, 'thrust', d)) {
+        this.lungeUntil = 0;
+        return this.strike(out, 'thrust', p, false, 'lunge');
+      }
+      out.mx = Math.cos(toP);
+      out.my = Math.sin(toP);
+      this.lastPlan = 'lunge';
+      return out;
+    }
+    const dash = () => {
+      // A little to one side, so a straight stab misses.
+      out.roll = Math.atan2(p.y + p.vy * 0.2 - m.y, p.x + p.vx * 0.2 - m.x) + this.spin * clamp(28 / d, 0, 0.4);
+      this.lungeUntil = now + 0.65;
+      if (this.beast) this.pounceUntil = now + 0.55;
+      this.stalled = 0;
+      this.lastPlan = 'dash in';
+      return out;
+    };
+    const canDash = m.rollCd <= 0 && d < reach + 150;
+    const swing = p.state === 'attack' ? now - p.t : -9;
+    if (phaseOf(p) === 'recover' && Math.abs(swing - this.weighed) > 0.05) {
+      // Each swing of yours is one chance: once it is spent, you are slow and can't hit back yet.
+      this.weighed = swing;
+      if (canDash && this.rng() < 0.15 + 0.35 * s.punish) return dash();
+    }
+    // A blocked or parried swing leaves you staggered. If that is out of its reach, it dashes.
+    if (p.state === 'stun' && p.stun !== 'hit') return d >= reach && canDash ? dash() : null;
+    this.stalled += 1 / 120;
+    if (canDash && this.stalled > 1.1 + s.patience * 1.5 && this.rng() < 0.004 + 0.012 * s.aggression) return dash();
+    if (!this.beast && s.block + s.parry > 0.4 && this.hasToken && m.meter < 45) {
+      // Your hit on a raised guard staggers you, which is the way in.
+      this.orbit(p, allies, out, reach - 14, angleTo(p, m));
+      out.block = d < danger + 6;
+      this.lastPlan = 'guard in';
+      return out;
+    }
+    this.orbit(p, allies, out, danger + 14, this.slotAngle + this.spin * s.circle * 0.5);
+    this.lastPlan = 'stay back';
+    return out;
+  }
+
   private strike(out: Intent, kind: AttackKind, p: Fighter, feint: boolean, plan: string): Intent {
     const m = this.me;
     const mem = this.memory;
@@ -378,7 +605,7 @@ export class Brain {
     }
     out.aim += clamp(lead, -0.6, 0.6);
     out.attack = kind;
-    this.willFeint = feint;
+    this.willFeint = feint && !this.beast;
     this.cooldown = (1.5 - this.style.aggression) * (0.6 + this.rng() * 0.6);
     this.lastPlan = plan;
     return out;
@@ -457,6 +684,8 @@ export class Squad {
   private lastSwing = -9;
   private front: Brain | null = null;
   private tokenT = 0;
+  /** The player's recent footprints, newest last. */
+  trail: Vec[] = [];
 
   /** Turns what just happened into memories, but only for enemies that could see it. */
   observe(world: World, p: Fighter, events: SimEvent[]) {
@@ -479,7 +708,8 @@ export class Squad {
           }
         }
         // Being hit wakes it up even if it wasn't looking.
-        if (e.type === 'hit') foe.alert = true;
+        // It still can't chase somebody outside its range.
+        if (e.type === 'hit' && (!foe.home || dist(foe.me, p) < LEASH)) foe.alert = true;
         continue;
       }
       if (e.id !== p.id && !('by' in e && e.by === p.id)) continue;
@@ -513,8 +743,14 @@ export class Squad {
   /** Decides who may attack and where everyone else stands. */
   coordinate(p: Fighter, dt: number) {
     this.brains = this.brains.filter((b) => b.me.state !== 'dead');
-    const melee = this.brains.filter((b) => b.alert && isMelee(weaponOf(b.me)));
+    // Zombies don't take turns.
+    const melee = this.brains.filter((b) => b.alert && b.styleName !== 'shambler' && isMelee(weaponOf(b.me)));
     this.tokenT -= dt;
+    const last = this.trail[this.trail.length - 1];
+    if (!last || dist(last, p) > 40) {
+      this.trail.push({ x: p.x, y: p.y });
+      if (this.trail.length > 60) this.trail.shift();
+    }
     if (!melee.length) return;
     if (!this.front || !melee.includes(this.front) || this.tokenT <= 0) {
       // The boldest enemy that is close takes the front and holds your attention.

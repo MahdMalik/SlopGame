@@ -5,6 +5,7 @@ import type { Fighter, Intent } from '../src/sim/world.ts';
 import { Brain, Memory, STYLE_NAMES, Squad } from '../src/sim/ai.ts';
 import type { StyleName } from '../src/sim/ai.ts';
 import { angleTo, dist } from '../src/sim/geometry.ts';
+import { kite } from './kite.ts';
 import { ALL_WEAPONS } from '../src/sim/weapons.ts';
 import type { WeaponId } from '../src/sim/weapons.ts';
 
@@ -117,4 +118,21 @@ test('mashing one attack stops working once an enemy has seen it', () => {
   let wins = 0;
   for (let i = 0; i < 20; i++) wins += fight(spammer, [['duelist', 'sword']], 60, i + 1).p.state === 'dead' ? 1 : 0;
   assert.ok(wins >= 15, `${wins}/20`);
+});
+
+test('walking backwards and hitting what comes into range is not a free win', () => {
+  for (const kind of ['mutant', 'knight', 'wolf', 'direwolf'] as const) {
+    let dealt = 0;
+    let taken = 0;
+    for (let s = 1; s <= 20; s++) {
+      const r = kite(kind, s);
+      dealt += r.dealt;
+      taken += r.taken;
+    }
+    assert.ok(taken > dealt, `${kind}: dealt ${dealt}, took ${taken}`);
+  }
+  // Zombies stay easy alone, but a few of them hurt.
+  let taken = 0;
+  for (let s = 1; s <= 20; s++) taken += kite('zombie', s, 'sword', 3).taken;
+  assert.ok(taken > 50, `took ${taken}`);
 });

@@ -1,17 +1,24 @@
 // Turns configs and saves into files and back. Imported files are rebuilt field by field,
 // so a broken or hand-edited file gets a clear message instead of breaking the menu later.
 import { ALL_WEAPONS } from '../sim/weapons.ts';
+import { INFECTION_TIME } from '../sim/world.ts';
+import { CROSSINGS, MAX_BIOMES, MIN_BIOMES, MUSIC_IDS, defaultWorld, halve } from '../world/biomes.ts';
+import type { WorldOptions } from '../world/biomes.ts';
 import type { Slot } from '../sim/world.ts';
-import { DAY_END, LAST_DAY, MAX_CONTESTANTS, MAX_OTHERS, ROLES, hostsOf, newId } from './types.ts';
+import { DAY_END, LAST_DAY, MAX_CONTESTANTS, MAX_OTHERS, OLD_ARENA, ROLES, hostsOf, newId } from './types.ts';
 import type { Character, Config, Outsider, Role, Save, Snapshot } from './types.ts';
 
 export type Kind = 'config' | 'save';
 export type ItemOf<K extends Kind> = K extends 'config' ? Config : Save;
 
 const APP = 'slopgame';
-const VERSION = 1;
+const VERSION = 2; // 1 had no world, fists or music
 
-export const toFile = (kind: Kind, item: Config | Save) => JSON.stringify({ app: APP, version: VERSION, kind, item });
+/** Music by track id, as data URLs. */
+export type Tracks = Record<string, string>;
+
+export const toFile = (kind: Kind, item: Config | Save, tracks: Tracks = {}) =>
+  JSON.stringify({ app: APP, version: VERSION, kind, item, tracks });
 
 export function fileName(kind: Kind, name: string) {
   const safe = name.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 50) || kind;
@@ -46,6 +53,23 @@ function outsider(v: unknown): Outsider {
   return { ...character(v), appearanceRole: role(c.appearanceRole), trueRole: role(c.trueRole) };
 }
 
+function world(v: unknown): WorldOptions {
+  if (v === undefined) return defaultWorld();
+  const w = obj(v, 'the world settings are wrong');
+  const music: WorldOptions['music'] = {};
+  const raw = obj(w.music, 'the music list is wrong');
+  for (const b of MUSIC_IDS) {
+    if (raw[b] === undefined) continue;
+    const t = obj(raw[b], 'a music track is wrong');
+    music[b] = { id: name(t.id, 100, 'a music track has no id'), name: str(t.name, 200, 'a music track has no name') };
+  }
+  return {
+    biomes: w.biomes === null ? null : Math.floor(num(w.biomes, MIN_BIOMES, MAX_BIOMES, 'the number of biomes is wrong')),
+    crossing: CROSSINGS.find((c) => c === w.crossing) ?? fail('the biome size is wrong'),
+    music, ...(w.halved === true ? { halved: true as const } : {}),
+  };
+}
+
 function config(v: unknown): Config {
   const c = obj(v, 'the config is missing');
   const out: Config = {
@@ -53,7 +77,7 @@ function config(v: unknown): Config {
     contestants: arr(c.contestants, MAX_CONTESTANTS, 'the contestant list is wrong').map(character),
     others: arr(c.others, MAX_OTHERS, 'the other character list is wrong').map(outsider),
     location: str(c.location, 5000, 'the location is missing'),
-    instructions: str(c.instructions, 5000, 'the special instructions are missing'), updatedAt: 0,
+    instructions: str(c.instructions, 5000, 'the special instructions are missing'), world: world(c.world), updatedAt: 0,
   };
   const ids = [...out.contestants, ...out.others].map((x) => x.id);
   if (!out.contestants.length) fail('it has no contestants');
@@ -64,7 +88,7 @@ function config(v: unknown): Config {
 
 function slot(v: unknown): Slot {
   const s = obj(v, 'a weapon is missing');
-  return { id: ALL_WEAPONS.find((w) => w === s.id) ?? fail('a weapon is unknown'), ammo: num(s.ammo, 0, 999, 'an ammo count is wrong') };
+  return { id: ([...ALL_WEAPONS, 'fists'] as const).find((w) => w === s.id) ?? fail('a weapon is unknown'), ammo: num(s.ammo, 0, 999, 'an ammo count is wrong') };
 }
 
 function snapshot(v: unknown): Snapshot | null {
@@ -72,13 +96,19 @@ function snapshot(v: unknown): Snapshot | null {
   const s = obj(v, 'the saved moment is missing');
   const p = obj(s.player, 'the player is missing');
   const slots = arr(p.slots, 20, 'the weapons are wrong').map(slot);
-  const at = (x: unknown) => num(x, -10000, 10000, 'a position is wrong');
+  const at = (x: unknown) => num(x, -1e6, 1e6, 'a position is wrong');
+  const zone = s.zone === undefined ? OLD_ARENA : name(s.zone, 60, 'the place is wrong');
+  const ids = (v: unknown) => (v === undefined ? [] : arr(v, 20000, 'the progress is wrong').map((x) => str(x, 60, 'the progress is wrong')));
   return {
     day: Math.floor(num(s.day, 1, LAST_DAY, 'the day is wrong')), minutes: num(s.minutes, 0, DAY_END, 'the time is wrong'),
-    player: { x: at(p.x), y: at(p.y), hp: num(p.hp, 1, 100, 'the health is wrong'), slots, slot: Math.floor(num(p.slot, 0, 20, 'the weapon slot is wrong')) },
+    zone, taken: ids(s.taken), killed: ids(s.killed),
+    visited: (s.visited === undefined ? [] : arr(s.visited, MAX_BIOMES, 'the map is wrong')).map((x) => Math.floor(num(x, 0, MAX_BIOMES, 'the map is wrong'))),
+    player: { x: at(p.x), y: at(p.y), hp: num(p.hp, 1, 100, 'the health is wrong'), slots, slot: Math.floor(num(p.slot, 0, 20, 'the weapon slot is wrong')),
+      infected: p.infected == null ? null : num(p.infected, 0, INFECTION_TIME, 'the infection is wrong'),
+      cures: p.cures === undefined ? 0 : Math.floor(num(p.cures, 0, 999, 'the cures are wrong')) },
     pickups: arr(s.pickups, 200, 'the ground weapons are wrong').map((x) => {
       const o = obj(x, 'a ground weapon is missing');
-      return { weapon: slot(o.weapon), x: at(o.x), y: at(o.y) };
+      return { weapon: slot(o.weapon), x: at(o.x), y: at(o.y), zone: o.zone === undefined ? OLD_ARENA : name(o.zone, 60, 'the place is wrong') };
     }),
   };
 }
@@ -97,8 +127,11 @@ function save(v: unknown): Save {
   };
 }
 
-/** Reads an exported file. Always gives it a new id, so importing never overwrites anything. */
-export function fromFile<K extends Kind>(kind: K, text: string): ItemOf<K> {
+/**
+ * Reads an exported file. Always gives it a new id, so importing never overwrites anything.
+ * Music gets new ids too. Tracks that are listed but not in the file are dropped.
+ */
+export function readFile<K extends Kind>(kind: K, text: string): { item: ItemOf<K>; tracks: Tracks } {
   let raw: Raw | null = null;
   try {
     raw = JSON.parse(text) as Raw;
@@ -110,5 +143,27 @@ export function fromFile<K extends Kind>(kind: K, text: string): ItemOf<K> {
   if (raw.kind !== kind) {
     throw new Bad(raw.kind === 'save' ? 'This is a save. Import it from Load game.' : 'This is a config. Import it from Configs.');
   }
-  return (kind === 'config' ? config(raw.item) : save(raw.item)) as ItemOf<K>;
+  const item = (kind === 'config' ? config(raw.item) : save(raw.item)) as ItemOf<K>;
+  if (!('config' in item)) halve(item.world);
+  const given = raw.tracks === undefined ? {} : obj(raw.tracks, 'the music is wrong');
+  const { music } = ('config' in item ? item.config : item as Config).world;
+  const tracks: Tracks = {};
+  const renamed = new Map<string, string>();
+  for (const b of MUSIC_IDS) {
+    const t = music[b];
+    if (!t) continue;
+    const data = Object.hasOwn(given, t.id) ? given[t.id] : undefined;
+    if (data === undefined) {
+      delete music[b];
+      continue;
+    }
+    if (typeof data !== 'string' || !/^data:audio\/[\w.+-]+;base64,/.test(data)) fail('a music track is unreadable');
+    const id = renamed.get(t.id) ?? newId();
+    renamed.set(t.id, id);
+    t.id = id;
+    tracks[id] = data as string;
+  }
+  return { item, tracks };
 }
+
+export const fromFile = <K extends Kind>(kind: K, text: string): ItemOf<K> => readFile(kind, text).item;

@@ -53,7 +53,7 @@ export class CutsceneScene extends Phaser.Scene {
       { who: angry, text: 'Kill each other?! You can\'t be serious!' },
       { who: host, text: 'Whoever is left may head down into the depths, the caves beneath this place. That is where this ends.' },
       { who: host, text: 'And if more than three of you are still breathing after day seven? I\'ll.... leave that to you to find out.' },
-      { who: host, text: 'You each get a dagger. Anything better, you will have to find. Have fun!' },
+      { who: host, text: 'You each get your fists. Anything better, you will have to find. Have fun!' },
     ];
 
     this.drawClearing();
