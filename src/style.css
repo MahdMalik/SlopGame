@@ -75,3 +75,13 @@ textarea { resize: vertical; }
 .dialogue h2 { color: var(--accent); font-size: 20px; margin-bottom: 6px; }
 .dialogue .dim { position: absolute; right: 16px; bottom: 8px; }
 @media (max-width: 700px) { .hud .help { display: none; } }
+
+[hidden] { display: none !important; }
+.unset { color: var(--dim); }
+.controls { display: grid; gap: 20px; text-align: left; }
+.controls footer { padding-bottom: 16px; }
+.keys { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr); gap: 6px 12px; align-items: center; }
+.keys button { padding: 6px 8px; }
+.overlay.scroll { place-content: start center; overflow-y: auto; background: var(--bg); }
+.overlay.scroll .controls { width: min(720px, 100vw - 48px); }
+.overlay.scroll button { width: auto; }

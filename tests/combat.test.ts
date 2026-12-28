@@ -96,7 +96,7 @@ test('guard meter breaks under pressure', () => {
 
 test('can roll straight out of a block, and rolls have no iframes', () => {
   const { b, run } = duel(40);
-  const log = run(0.4, (t) => ({ a: { attack: once(t, 0.2) ? 'thrust' : null }, b: { block: true, roll: once(t, 0.29) ? 0.6 : null } }));
+  const log = run(0.4, (t) => ({ a: { attack: once(t, 0.2) ? 'thrust' : null }, b: { block: true, roll: once(t, 0.26) ? 0.6 : null } }));
   assert.ok(types(log).includes('roll'));
   assert.ok(b.hp < 100);
 });

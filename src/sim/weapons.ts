@@ -25,8 +25,8 @@ export interface Gun {
 
 export const MELEE: Record<MeleeId, Record<AttackKind, MeleeAttack>> = {
   dagger: {
-    thrust: { windup: 0.1, active: 0.08, recover: 0.14, range: 60, arc: 0, damage: 15, knockback: 200 },
-    slash: { windup: 0.12, active: 0.1, recover: 0.15, range: 50, arc: 1.9, damage: 12, knockback: 160 },
+    thrust: { windup: 0.07, active: 0.06, recover: 0.09, range: 60, arc: 0, damage: 15, knockback: 200 },
+    slash: { windup: 0.09, active: 0.08, recover: 0.1, range: 50, arc: 1.9, damage: 12, knockback: 160 },
   },
   sword: {
     thrust: { windup: 0.15, active: 0.09, recover: 0.2, range: 90, arc: 0, damage: 19, knockback: 270 },

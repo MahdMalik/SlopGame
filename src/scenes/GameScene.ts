@@ -1,15 +1,19 @@
 import * as Phaser from 'phaser';
 import { put } from '../data/storage.ts';
 import { DAY_END, DAY_START, LAST_DAY, clockText } from '../data/types.ts';
+import { oneOfEach } from '../data/types.ts';
 import type { Pickup, Save, Snapshot } from '../data/types.ts';
 import { Brain, STYLE_NAMES, Squad } from '../sim/ai.ts';
 import type { StyleName } from '../sim/ai.ts';
-import { angleTo, clamp, dist } from '../sim/geometry.ts';
+import { angleTo, clamp, dist, wrap } from '../sim/geometry.ts';
 import type { Seg } from '../sim/geometry.ts';
 import { ALL_WEAPONS, BOW, GUNS, isGun, isMelee } from '../sim/weapons.ts';
 import type { AttackKind, WeaponId } from '../sim/weapons.ts';
 import { METER_MAX, RADIUS, World, attackOf, idleIntent, phaseOf, weaponOf, weaponSeg } from '../sim/world.ts';
 import type { Fighter, Intent, SimEvent } from '../sim/world.ts';
+import { Controls, bindingText } from '../input.ts';
+import type { Action } from '../input.ts';
+import { controlsView } from '../ui/controls.ts';
 import { button, h, show, ui } from '../ui/dom.ts';
 import { fitImage, loadPortraits } from './CutsceneScene.ts';
 import type { SceneData } from './CutsceneScene.ts';
@@ -27,7 +31,7 @@ const STYLE_COLORS: Record<StyleName, number> = {
   aggressive: 0xc8473a, punisher: 0x8e5bb5, turtle: 0x4f8a5b, circler: 0x3d9aa8,
   duelist: 0xd0a63a, trickster: 0xd06aa0, opportunist: 0x7d8794, berserker: 0x8a2320,
 };
-const KEYS = 'W,A,S,D,UP,LEFT,DOWN,RIGHT,SHIFT,SPACE,E,T,H,ESC';
+const TURN_SPEED = 11; // radians per second when aiming with keys
 
 interface Foe { brain: Brain; label: Phaser.GameObjects.Text }
 
@@ -44,7 +48,8 @@ export class GameScene extends Phaser.Scene {
   private over!: Phaser.GameObjects.Graphics;
   private night!: Phaser.GameObjects.Rectangle;
   private beams: { seg: Seg; ttl: number }[] = [];
-  private keys!: Record<string, Phaser.Input.Keyboard.Key>;
+  private controls!: Controls;
+  private aim = 0;
   private day = 1;
   private minutes = DAY_START;
   private acc = 0;
@@ -75,30 +80,14 @@ export class GameScene extends Phaser.Scene {
     this.placeCharacters();
     this.playerImg = fitImage(this.add.image(0, 0, this.save.playerId), 48).setDepth(10);
 
-    this.keys = this.input.keyboard!.addKeys(KEYS) as Record<string, Phaser.Input.Keyboard.Key>;
-    const kb = this.input.keyboard!;
-    kb.on('keydown', (e: KeyboardEvent) => {
-      const n = Number(e.key);
-      if (n >= 1 && n <= 9 && !this.paused) this.world.switchTo(this.player, n - 1);
+    this.controls = new Controls(this.game.canvas, {
+      active: () => !this.paused && this.player.state !== 'dead',
+      press: (a) => this.onPress(a),
+      escape: () => (this.paused ? this.resume() : this.pause()),
     });
-    kb.on('keydown-SPACE', () => { this.rollPressed = true; });
-    kb.on('keydown-E', () => this.pickUp());
-    kb.on('keydown-T', () => {
-      this.spawning = !this.spawning;
-      this.say(this.spawning ? 'Enemy spawner on' : 'Enemy spawner off');
-    });
-    kb.on('keydown-H', () => {
-      this.player.hp = this.player.maxHp;
-      this.say('Healed (debug)');
-    });
-    kb.on('keydown-ESC', () => (this.paused ? this.resume() : this.pause()));
-    this.input.on('pointerdown', (p: Phaser.Input.Pointer) => {
-      this.pressed = p.button === 2 ? 'slash' : p.button === 0 ? 'thrust' : this.pressed;
-    });
-    this.input.on('wheel', (_p: unknown, _o: unknown, _dx: number, dy: number) => {
-      const n = this.player.slots.length;
-      this.world.switchTo(this.player, (this.player.slot + (dy > 0 ? 1 : n - 1)) % n);
-    });
+    this.events.once('shutdown', () => this.controls.destroy());
+    this.events.once('destroy', () => this.controls.destroy());
+    this.input.on('wheel', () => { if (!this.paused) this.swap(); });
     const onBlur = () => { if (!this.paused) this.pause(); };
     this.game.events.on('blur', onBlur);
     this.events.once('shutdown', () => this.game.events.off('blur', onBlur));
@@ -171,7 +160,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private restore(from: Snapshot) {
-    const s = structuredClone(from);
+    const s = oneOfEach(structuredClone(from));
     this.foes.forEach((f) => f.label.destroy());
     this.pickups.forEach((p) => p.label.destroy());
     this.foes = [];
@@ -184,11 +173,8 @@ export class GameScene extends Phaser.Scene {
     this.player = this.world.add({ name: me.name, team: PLAYER_TEAM, x: s.player.x, y: s.player.y, slots: s.player.slots });
     this.player.hp = s.player.hp;
     this.player.slot = s.player.slot;
-    this.pickups = s.pickups.map((data) => ({
-      data,
-      label: this.add.text(data.x, data.y + 16, data.weapon.id, { fontSize: '12px', color: '#f1d9a6', stroke: '#000', strokeThickness: 3, resolution: 2 })
-        .setOrigin(0.5, 0).setDepth(3),
-    }));
+    this.pickups = [];
+    s.pickups.forEach((p) => this.addPickup(p));
     this.spawnT = 3;
     this.spawned = 0;
     this.acc = 0;
@@ -247,16 +233,28 @@ export class GameScene extends Phaser.Scene {
   private buildHud() {
     const make = (cls: string) => h('div', { class: cls });
     this.hud = {
-      clock: make('clock'), slots: make('slots'), note: make('note'),
+      clock: make('clock'), help: make('help'), slots: make('slots'), note: make('note'),
       hp: h('i'), guard: h('i'), hpText: h('span'), overlay: h('div'),
     };
     show(h('div', { class: 'hud' },
       this.hud.clock,
-      h('div', { class: 'help' },
-        ...['WASD move', 'Left click thrust, shoot, or hold to draw the bow', 'Right click slash', 'Shift hold to block, tap to parry',
-          'Space roll', 'E pick up, 1-9 or wheel to switch', 'Esc pause and save', 'T toggle spawner, H heal (debug)'].map((t) => h('div', {}, t))),
+      this.hud.help,
       h('div', { class: 'vitals' }, this.hud.hpText, h('div', { class: 'bar' }, this.hud.hp), h('div', { class: 'bar guard' }, this.hud.guard)),
       this.hud.slots, this.hud.note), this.hud.overlay);
+    this.updateHelp();
+  }
+
+  private updateHelp() {
+    const { settings } = this.controls;
+    const k = (a: Action) => bindingText(settings, a);
+    const aiming = settings.aim === 'keys' ? `${k('aimUp')}, ${k('aimLeft')}, ${k('aimDown')}, ${k('aimRight')}: aim` : 'Mouse: aim';
+    this.hud.help.replaceChildren(...[
+      `${k('up')}, ${k('left')}, ${k('down')}, ${k('right')}: move`, aiming,
+      `${k('thrust')}: thrust or shoot, hold to draw a bow`, `${k('slash')}: slash`,
+      `${k('block')}: hold to block, tap to parry`, `${k('roll')}: roll`, `${k('pickup')}: pick up or trade`,
+      `${k('swap')} or wheel: swap weapon and gun`, 'Esc: pause and save',
+      `${k('spawner')}: spawner, ${k('heal')}: heal (debug)`,
+    ].map((t) => h('div', {}, t)));
   }
 
   private overlay(title: string, text: string, ...buttons: HTMLElement[]) {
@@ -267,9 +265,17 @@ export class GameScene extends Phaser.Scene {
   private pause() {
     if (this.player.state === 'dead') return;
     this.paused = true;
+    this.controls.release();
     this.overlay('Paused', `Day ${this.day}, ${clockText(this.minutes)}`,
       button('Resume', () => this.resume(), 'primary'),
       button('Save', async () => { if (await this.saveNow()) this.say('Saved'); }),
+      button('Controls', () => {
+        this.hud.overlay.replaceChildren(h('div', { class: 'overlay scroll' }, controlsView(() => {
+          this.controls.reload();
+          this.updateHelp();
+          this.pause();
+        })));
+      }),
       button('Save and quit', async () => { if (await this.saveNow()) this.quit(); }));
   }
 
@@ -278,7 +284,8 @@ export class GameScene extends Phaser.Scene {
     this.paused = false;
     this.pressed = null;
     this.rollPressed = false;
-    this.input.keyboard!.resetKeys();
+    this.controls.reload();
+    this.updateHelp();
     this.hud.overlay.replaceChildren();
   }
 
@@ -289,6 +296,26 @@ export class GameScene extends Phaser.Scene {
 
   // ---------- play ----------
 
+  private swap() {
+    this.world.switchTo(this.player, 1 - this.player.slot);
+  }
+
+  private onPress(action: Action) {
+    if (action === 'thrust' || action === 'slash') this.pressed = action;
+    else if (action === 'roll') this.rollPressed = true;
+    else if (action === 'pickup') this.pickUp();
+    else if (action === 'weapon') this.world.switchTo(this.player, 0);
+    else if (action === 'gun') this.world.switchTo(this.player, 1);
+    else if (action === 'swap') this.swap();
+    else if (action === 'heal') {
+      this.player.hp = this.player.maxHp;
+      this.say('Healed (debug)');
+    } else if (action === 'spawner') {
+      this.spawning = !this.spawning;
+      this.say(this.spawning ? 'Enemy spawner on' : 'Enemy spawner off');
+    }
+  }
+
   private nearestPickup() {
     return this.pickups.filter((p) => dist(p.data, this.player) < 48)
       .sort((a, b) => dist(a.data, this.player) - dist(b.data, this.player))[0];
@@ -296,18 +323,26 @@ export class GameScene extends Phaser.Scene {
 
   private pickUp() {
     const p = this.nearestPickup();
-    if (!p || this.paused) return;
+    // Swapping mid-swing would change the attack halfway through.
+    if (!p || this.player.state !== 'idle') return;
     const { id, ammo } = p.data.weapon;
-    const had = this.player.slots.some((s) => s.id === id);
-    if (had && !isGun(id)) {
+    if (!isGun(id) && this.player.slots[0].id === id) {
       this.say(`You already have a ${id}`);
       return;
     }
-    this.world.give(this.player, id, ammo);
-    this.world.switchTo(this.player, this.player.slots.findIndex((s) => s.id === id));
+    const old = this.world.give(this.player, id, ammo);
     p.label.destroy();
     this.pickups.splice(this.pickups.indexOf(p), 1);
-    this.say(`Picked up the ${id}`);
+    if (old) this.addPickup({ weapon: old, x: p.data.x, y: p.data.y });
+    this.say(old ? `Swapped your ${old.id} for the ${id}` : `Picked up the ${id}`);
+  }
+
+  private addPickup(data: Pickup) {
+    this.pickups.push({
+      data,
+      label: this.add.text(data.x, data.y + 16, data.weapon.id, { fontSize: '12px', color: '#f1d9a6', stroke: '#000', strokeThickness: 3, resolution: 2 })
+        .setOrigin(0.5, 0).setDepth(3),
+    });
   }
 
   private spawnEnemy() {
@@ -317,10 +352,7 @@ export class GameScene extends Phaser.Scene {
     const x = this.player.x < MAP_W / 2 ? MAP_W - 30 : 30;
     const f = this.world.add({ name: style, team: ENEMY_TEAM, x, y: Phaser.Math.Between(60, MAP_H - 60), hp: 70, speed: 175 });
     f.facing = angleTo(f, this.player);
-    if (weapon !== 'dagger') {
-      this.world.give(f, weapon);
-      f.slot = 1;
-    }
+    if (weapon !== 'dagger') this.world.give(f, weapon);
     const brain = new Brain(f, style);
     this.squad.brains.push(brain);
     const label = this.add.text(f.x, f.y, '', { fontSize: '11px', align: 'center', color: '#fff', stroke: '#000', strokeThickness: 3, resolution: 2 })
@@ -329,16 +361,24 @@ export class GameScene extends Phaser.Scene {
   }
 
   private playerIntent(): Intent {
-    const k = this.keys;
-    const ptr = this.input.activePointer;
-    const at = this.cameras.main.getWorldPoint(ptr.x, ptr.y);
-    const i = idleIntent(angleTo(this.player, at));
-    i.mx = Number(k.D.isDown || k.RIGHT.isDown) - Number(k.A.isDown || k.LEFT.isDown);
-    i.my = Number(k.S.isDown || k.DOWN.isDown) - Number(k.W.isDown || k.UP.isDown);
-    i.block = k.SHIFT.isDown;
-    i.hold = ptr.leftButtonDown();
+    const c = this.controls;
+    const axis = (neg: Action, pos: Action) => Number(c.held(pos)) - Number(c.held(neg));
+    if (c.settings.aim === 'keys') {
+      // Turns smoothly towards the held direction. Let go partway to face anywhere in between.
+      const ax = axis('aimLeft', 'aimRight');
+      const ay = axis('aimUp', 'aimDown');
+      if (ax || ay) this.aim += clamp(wrap(Math.atan2(ay, ax) - this.aim), -TURN_SPEED * STEP, TURN_SPEED * STEP);
+    } else {
+      const ptr = this.input.activePointer;
+      this.aim = angleTo(this.player, this.cameras.main.getWorldPoint(ptr.x, ptr.y));
+    }
+    const i = idleIntent(this.aim);
+    i.mx = axis('left', 'right');
+    i.my = axis('up', 'down');
+    i.block = c.held('block');
+    i.hold = c.held('thrust');
     i.attack = this.pressed;
-    // Rolls follow your movement keys, or the cursor when you're standing still.
+    // Rolls follow your movement keys, or the way you're aiming when you stand still.
     if (this.rollPressed) i.roll = i.mx || i.my ? Math.atan2(i.my, i.mx) : i.aim;
     this.pressed = null;
     this.rollPressed = false;

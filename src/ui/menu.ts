@@ -3,7 +3,9 @@ import { portraitOf, tungGodPortrait } from '../data/portraits.ts';
 import { clockText, newCharacter, newConfig, newId, newOutsider } from '../data/types.ts';
 import type { Config, Save } from '../data/types.ts';
 import { button, h, show } from './dom.ts';
+import { controlsView } from './controls.ts';
 import { editConfig } from './editor.ts';
+import { exportButton, importButton } from './files.ts';
 
 let startGame: (save: Save) => void;
 export function initMenu(start: (save: Save) => void) {
@@ -24,7 +26,8 @@ export function mainMenu() {
       h('nav', {},
         button('Create game', createGame, 'primary'),
         button('Load game', loadGame),
-        button('Configs', () => configs()))),
+        button('Configs', () => configs()),
+        button('Controls', () => show(h('main', { class: 'page' }, controlsView(mainMenu)))))),
   );
 }
 
@@ -62,6 +65,7 @@ function configCard(c: Config, back: () => void, pick?: () => void) {
     h('div', { class: 'actions' },
       pick && button('Use this', pick, 'primary'),
       button('View or edit', () => editConfig(c, back)),
+      !pick && exportButton('config', c),
       !pick && button('Delete', () => confirmDelete(c.name, 'configs', c.id, back), 'danger')));
 }
 
@@ -73,6 +77,7 @@ async function configs() {
     h('footer', {},
       button('New config', () => editConfig(newConfig(), configs), 'primary'),
       button('Add sample cast', () => void put('configs', sampleConfig()).then(configs)),
+      ...importButton('config', configs),
       button('Back', mainMenu)));
 }
 
@@ -118,8 +123,9 @@ async function loadGame() {
           h('p', { class: 'dim' }, `Saved ${new Date(s.updatedAt).toLocaleString()}`)),
         h('div', { class: 'actions' },
           button('Load', () => startGame(s), 'primary'),
+          exportButton('save', s),
           button('Delete', () => confirmDelete(s.name, 'saves', s.id, loadGame), 'danger')));
     }),
     !all.length && h('p', {}, 'No saves yet.'),
-    h('footer', {}, button('Back', mainMenu)));
+    h('footer', {}, ...importButton('save', loadGame), button('Back', mainMenu)));
 }

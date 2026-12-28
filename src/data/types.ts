@@ -1,3 +1,4 @@
+import { isGun } from '../sim/weapons.ts';
 import type { Slot } from '../sim/world.ts';
 
 export const MAX_CONTESTANTS = 20;
@@ -68,6 +69,20 @@ export interface Save {
   now: Snapshot | null; // null until the arena first loads
   dayStart: Snapshot | null; // where dying sends you
   updatedAt: number;
+}
+
+/** Older saves could carry everything at once. Keep one weapon and one gun, and drop the rest nearby. */
+export function oneOfEach(s: Snapshot): Snapshot {
+  const { slots, slot } = s.player;
+  const held = slots[slot];
+  const weapon = held && !isGun(held.id) ? held : slots.find((x) => !isGun(x.id)) ?? { id: 'dagger', ammo: 0 } as const;
+  const gun = held && isGun(held.id) ? held : slots.find((x) => isGun(x.id));
+  slots.filter((x) => x !== weapon && x !== gun).forEach((x, i) => {
+    s.pickups.push({ weapon: x, x: s.player.x - 60 + i * 40, y: s.player.y + 50 });
+  });
+  s.player.slots = gun ? [weapon, gun] : [weapon];
+  s.player.slot = gun && held === gun ? 1 : 0;
+  return s;
 }
 
 export const newId = () => crypto.randomUUID();

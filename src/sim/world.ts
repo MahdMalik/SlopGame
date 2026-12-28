@@ -162,11 +162,20 @@ export class World {
     if (f.state === 'idle' && slot >= 0 && slot < f.slots.length) f.slot = slot;
   }
 
-  /** Picks a weapon up, or tops up ammo for a gun already carried. */
-  give(f: Fighter, id: WeaponId, ammo = isGun(id) ? GUNS[id].ammo : 0) {
-    const have = f.slots.find((s) => s.id === id);
-    if (have) have.ammo += ammo;
-    else f.slots.push({ id, ammo });
+  /**
+   * Equips a weapon and returns whatever it replaced. Everyone carries one weapon (slot 0)
+   * and at most one gun (slot 1). A second copy of the same gun just adds its ammo.
+   */
+  give(f: Fighter, id: WeaponId, ammo = isGun(id) ? GUNS[id].ammo : 0): Slot | null {
+    const at = isGun(id) ? 1 : 0;
+    const old = f.slots[at] ?? null;
+    f.slot = at;
+    if (old?.id === id) {
+      old.ammo += ammo;
+      return null;
+    }
+    f.slots[at] = { id, ammo };
+    return old;
   }
 
   step(dt: number, intents: Map<number, Intent>) {

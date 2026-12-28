@@ -221,8 +221,8 @@ export class Brain {
 
     const w = weaponOf(m);
     if (isGun(w) || w === 'bow') return this.thinkRanged(world, p, allies, out, d, dt);
-    // Swap back to a ranged weapon once there is room again.
-    const ranged = m.slots.findIndex((s) => s.id === 'bow' || (isGun(s.id) && s.ammo > 0));
+    // Swap back to the gun once there is room again.
+    const ranged = m.slots.findIndex((s) => isGun(s.id) && s.ammo > 0);
     if (ranged >= 0 && d > 210) world.switchTo(m, ranged);
     return this.thinkMelee(world, p, allies, out, d, toP);
   }
@@ -387,15 +387,15 @@ export class Brain {
   private thinkRanged(world: World, p: Fighter, allies: Brain[], out: Intent, d: number, dt: number): Intent {
     const m = this.me;
     const w = weaponOf(m);
-    const knife = m.slots.findIndex((s) => isMelee(s.id));
-    if ((isGun(w) && m.slots[m.slot].ammo <= 0) || d < 100) {
-      if (d < 100 && m.rollCd <= 0 && this.rng() < 0.03 + this.style.roll * 0.05) {
-        out.roll = angleTo(p, m);
-        this.lastPlan = 'escape';
-        return out;
-      }
-      world.switchTo(m, knife);
-      return out; // letting go of the bow here cancels the draw or looses the arrow
+    // Archers have nothing else to fall back on, so they lean on rolls much more than gunners.
+    if (d < 100 && m.rollCd <= 0 && this.rng() < 0.03 + this.style.roll * 0.05) {
+      out.roll = angleTo(p, m) + this.spin * 0.5;
+      this.lastPlan = 'escape';
+      return out;
+    }
+    if (isGun(w) && (m.slots[m.slot].ammo <= 0 || d < 100)) {
+      world.switchTo(m, 0);
+      return out;
     }
     const range = w === 'shotgun' ? 190 : 290;
     this.orbit(p, allies, out, range, angleTo(p, m) + this.spin * (0.25 + this.style.circle * 0.4));

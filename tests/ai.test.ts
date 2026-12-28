@@ -32,7 +32,7 @@ function fight(bot: Bot, foes: [StyleName, WeaponId][], secs: number, seed = 1, 
   for (const [i, [style, weapon]] of foes.entries()) {
     const slots = [{ id: 'dagger' as WeaponId, ammo: 0 }];
     const f = w.add({ name: style, team: 1, x: 200 + i * 60, y: 300, speed: 175, slots });
-    if (weapon !== 'dagger') { w.give(f, weapon); f.slot = 1; }
+    if (weapon !== 'dagger') w.give(f, weapon);
     f.facing = angleTo(f, p);
     squad.brains.push(new Brain(f, style, rng));
   }
