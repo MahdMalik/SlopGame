@@ -67,7 +67,7 @@ textarea { resize: vertical; }
 .slots span { background: #000a; border: 1px solid #fff2; padding: 4px 8px; white-space: nowrap; }
 .slots .on { border-color: var(--accent); color: var(--accent); }
 .hud .note { position: absolute; left: 50%; bottom: 72px; transform: translateX(-50%); font-size: 18px; text-align: center; }
-.overlay { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; text-align: center; background: #000b; pointer-events: auto; padding: 24px; }
+.overlay { position: absolute; inset: 0; display: grid; place-content: safe center; overflow-y: auto; justify-items: center; gap: 12px; text-align: center; background: #000b; pointer-events: auto; padding: 24px; }
 .overlay h1 { font-size: 44px; }
 .overlay button { width: 240px; }
 .speaking { position: absolute; left: 50%; bottom: 32px; transform: translateX(-50%); width: min(760px, calc(100% - 32px)); max-height: calc(100% - 48px); display: flex; flex-direction: column; }
@@ -93,7 +93,7 @@ textarea { resize: vertical; }
 .hud .flavour { position: absolute; left: 50%; top: 22%; transform: translateX(-50%); width: min(640px, 90%); text-align: center; font: italic 22px/1.45 Georgia, serif; transition: opacity 0.8s; opacity: 0; }
 .hud .flavour.on { opacity: 1; }
 .hud .sick { color: #b6d957; }
-.map { width: min(560px, 90vw); height: auto; max-height: 60vh; }
+.map { width: min(560px, 90vw); height: auto; max-height: 50vh; flex-shrink: 0; }
 .map polygon { stroke: #14110f; stroke-width: 160; }
 .map text { fill: #14110f; font: 600 1150px system-ui, sans-serif; text-anchor: middle; dominant-baseline: middle; }
 .map .dark text { fill: #f4ead7; }
@@ -112,6 +112,7 @@ textarea { resize: vertical; }
 .needs .mind i { background: #b58ad6; }
 .needs .low { outline: 1px solid var(--danger); animation: low 0.9s infinite alternate; }
 @keyframes low { to { outline-color: transparent; } }
+.sides { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 16px; }
 .slots { flex-wrap: wrap; justify-content: center; max-width: calc(100vw - 600px); min-width: 240px; }
 .talk { position: absolute; inset: 0; pointer-events: auto; cursor: pointer; }
 .talk .dialogue { padding-bottom: 20px; }

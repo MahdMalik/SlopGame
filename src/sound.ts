@@ -1,7 +1,7 @@
 // Sound effects, made on the spot with Web Audio. There are no sound files.
 import type { WeaponId } from './sim/weapons.ts';
 
-export type SoundId = 'swing' | 'thrust' | 'hit' | 'hurt' | 'block' | 'parry' | 'clash' | 'broken' | 'empty' | 'roll' | 'death' | 'toll'
+export type SoundId = 'boom' | 'snap' | 'grab' | 'horn' | 'engine' | 'swing' | 'thrust' | 'hit' | 'hurt' | 'block' | 'parry' | 'clash' | 'broken' | 'empty' | 'roll' | 'death' | 'toll'
   | 'bow' | 'pistol' | 'shotgun' | 'rifle' | 'pickup' | 'key' | 'eat' | 'drink' | 'door' | 'page' | 'talk' | 'infected' | 'cure' | 'mad' | 'gate' | 'blast' | 'step' | 'heart' | 'torch' | 'bell';
 
 const STORE = 'slopgame-sound';
@@ -109,6 +109,11 @@ export class Sound {
       hit: () => { noise('lowpass', 1200, 200, 0.12, 0.7); tone('sine', 170, 60, 0.13, 0.6); },
       hurt: () => { noise('lowpass', 900, 150, 0.16, 0.8); tone('sawtooth', 240, 90, 0.2, 0.28); },
       block: () => { noise('highpass', 2000, 1200, 0.06, 0.3); tone('square', 330, 190, 0.09, 0.16); },
+      boom: () => { noise('lowpass', 2600, 70, 0.9, 1); tone('sine', 110, 26, 0.7, 0.8); noise('bandpass', 700, 200, 1.1, 0.2, 0.15); },
+      snap: () => { noise('highpass', 2500, 1500, 0.05, 0.5); tone('square', 900, 260, 0.09, 0.22); tone('triangle', 1500, 1300, 0.2, 0.15, 0.03); },
+      grab: () => { noise('lowpass', 700, 260, 0.3, 0.6, 0, 0.05); tone('sine', 120, 210, 0.28, 0.35, 0, 0.05); },
+      horn: () => { for (const [f, l] of [[147, 0.16], [220, 0.1], [294, 0.05]]) tone('sawtooth', f, f * 0.98, 1.6, l, 0, 0.25); },
+      engine: () => { for (let i = 0; i < 9; i++) tone('sawtooth', 62 + i * 3, 48 + i * 3, 0.12, 0.2, i * 0.11, 0.02); noise('lowpass', 320, 220, 1, 0.3, 0, 0.1); },
       parry: () => { tone('triangle', 1900, 1750, 0.45, 0.35); tone('sine', 2850, 2800, 0.3, 0.16); noise('highpass', 4000, 3000, 0.04, 0.3); },
       clash: () => { tone('triangle', 1250, 1100, 0.25, 0.3); tone('square', 1720, 1600, 0.12, 0.07); noise('highpass', 3000, 2000, 0.05, 0.3); },
       broken: () => { noise('lowpass', 2600, 250, 0.3, 0.6); tone('sawtooth', 420, 70, 0.3, 0.25); },

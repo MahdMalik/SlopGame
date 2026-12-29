@@ -1,6 +1,9 @@
 // Turns configs and saves into files and back. Imported files are rebuilt field by field,
 // so a broken or hand-edited file gets a clear message instead of breaking the menu later.
-import { ALL_WEAPONS } from '../sim/weapons.ts';
+import { ALL_WEAPONS, GEAR_IDS } from '../sim/weapons.ts';
+import { KINDS } from '../sim/enemies.ts';
+import { PART_IDS } from '../world/zone.ts';
+import type { EnemyKind, LootId } from '../world/zone.ts';
 import { FOOD_IDS, emptyBag } from '../sim/survival.ts';
 import type { Bag, Vitals } from '../sim/survival.ts';
 import { MAX_CRATERS } from '../world/doom.ts';
@@ -10,7 +13,7 @@ import { CROSSINGS, MAX_BIOMES, MIN_BIOMES, MUSIC_IDS, defaultWorld, halve } fro
 import type { WorldOptions } from '../world/biomes.ts';
 import type { Slot } from '../sim/world.ts';
 import { readSociety } from '../minds/mind.ts';
-import { DAY_END, MAX_DAY, MAX_CONTESTANTS, SPECTATOR, MAX_OTHERS, OLD_ARENA, ROLES, hostsOf, newId } from './types.ts';
+import { DAY_END, MAX_DAY, MAX_CONTESTANTS, SPECTATOR, MAX_OTHERS, MAX_STUFF, OLD_ARENA, ROLES, freshStory, hostsOf, newId } from './types.ts';
 import type { Character, Config, Outsider, Role, Save, Snapshot, Story } from './types.ts';
 
 export type Kind = 'config' | 'save';
@@ -110,6 +113,10 @@ function bag(v: unknown): Bag {
   for (const f of FOOD_IDS) out.foods[f] = count(foods[f]);
   out.sodas = count(o.sodas);
   out.canteen = o.canteen === null ? null : count(o.canteen);
+  if (o.gear !== undefined) {
+    const g = obj(o.gear, WRONG);
+    for (const k of GEAR_IDS) out.gear[k] = count(g[k]);
+  }
   if (o.torch !== null) {
     const t = obj(o.torch, WRONG);
     out.torch = { lit: num(t.lit, 0, 999, WRONG), held: t.held === true };
@@ -117,13 +124,25 @@ function bag(v: unknown): Bag {
   return out;
 }
 
+const LOOT: LootId[] = [...ALL_WEAPONS, 'cure', 'medkit', ...FOOD_IDS, 'soda', 'canteen', 'torch', ...GEAR_IDS, ...PART_IDS, 'beacon'];
 const ENDGAME = 'the endgame progress is wrong';
 function story(v: unknown): Story {
   const o = obj(v, ENDGAME);
   const at = (x: unknown) => num(x, -1e6, 1e6, ENDGAME);
   const ids = (x: unknown, max: number) => arr(x, max, ENDGAME).map((i) => str(i, 100, ENDGAME));
   const key = o.keyAt === null ? null : obj(o.keyAt, ENDGAME);
+  const list = (x: unknown, max: number) => (x === undefined ? [] : arr(x, max, ENDGAME).map((y) => obj(y, ENDGAME)));
+  const place = (p: Raw) => ({ x: at(p.x), y: at(p.y), zone: name(p.zone, 60, ENDGAME) });
+  const parts = (x: unknown) => PART_IDS.filter((p) => Array.isArray(x) && x.includes(p));
+  const mark = o.marked == null ? null : obj(o.marked, ENDGAME);
+  const plane = o.plane === undefined ? null : obj(o.plane, ENDGAME);
   return {
+    studied: o.studied === true, crowned: o.crowned === true, carrying: parts(o.carrying),
+    beacon: typeof o.beacon === 'string' ? str(o.beacon, 100, ENDGAME) : null,
+    marked: mark && { id: name(mark.id, 60, ENDGAME), kind: (Object.keys(KINDS) as EnemyKind[]).find((k) => k === mark.kind) ?? fail(ENDGAME), x: at(mark.x), y: at(mark.y) },
+    plane: plane ? { parts: parts(plane.parts), work: num(plane.work, 0, 1, ENDGAME), state: (['broken', 'ready', 'gone'] as const).find((s) => s === plane.state) ?? 'broken', seen: plane.seen === true } : freshStory().plane,
+    stuff: list(o.stuff, MAX_STUFF).map((p) => ({ ...place(p), item: LOOT.find((i) => i === p.item) ?? fail(ENDGAME) })),
+    laid: list(o.laid, 200).map((p) => ({ ...place(p), kind: p.kind === 'mine' ? 'mine' as const : 'beartrap' as const, owner: typeof p.owner === 'string' ? str(p.owner, 100, ENDGAME) : null })),
     fallen: ids(o.fallen, MAX_CONTESTANTS), gate: o.gate === true, hasKey: o.hasKey === true, ship: o.ship === true,
     keyAt: key && { x: at(key.x), y: at(key.y), zone: name(key.zone, 60, ENDGAME) },
     opened: o.opened === null ? null : (['few', 'late', 'laser'] as const).find((x) => x === o.opened) ?? fail(ENDGAME),
@@ -157,6 +176,7 @@ function snapshot(v: unknown, people: string[], player: string): Snapshot | null
     ...(s.bag === undefined ? {} : { bag: bag(s.bag) }),
     ...(s.story === undefined ? {} : { story: story(s.story) }),
     ...(society ? { society } : {}),
+    ...(s.war !== undefined && s.war !== null && typeof s.war === 'object' ? { war: s.war } : {}),
   };
 }
 

@@ -6,6 +6,8 @@ import type { Slot } from '../sim/world.ts';
 import { clamp } from '../sim/geometry.ts';
 import type { Vec } from '../sim/geometry.ts';
 import { BIOME_IDS } from '../world/biomes.ts';
+import { PART_IDS } from '../world/zone.ts';
+import type { PartId } from '../world/zone.ts';
 
 /** Allies stick together, friendlies help, neutrals ignore each other, and hostiles attack on sight. */
 export const RELATIONS = ['ally', 'friendly', 'neutral', 'hostile'] as const;
@@ -17,12 +19,12 @@ export type Bar = (typeof BARS)[number];
 export type Bond = { relation: Relation } & Record<Bar, number>;
 export const stranger = (): Bond => ({ relation: 'neutral', attachment: 0, trust: 45, guilt: 0, aggression: 10 });
 
-export const GOALS = ['investigate', 'hunt', 'gather', 'explore', 'approach', 'progress', 'bunker', 'search', 'descend'] as const;
+export const GOALS = ['investigate', 'hunt', 'gather', 'explore', 'approach', 'progress', 'bunker', 'search', 'descend', 'board', 'salvage', 'repair'] as const;
 export const WHYS = ['justice', 'game', 'grudge'] as const;
 export const TOPICS = ['murder', 'item', 'ally', 'pester', 'key'] as const;
 export const SUPPLIES = ['weapon', 'food', 'water', 'lowest'] as const;
 export const OUTCOMES = ['accept', 'refuse', 'accept_fight', 'refuse_fight'] as const;
-export const ACTS = ['ally', 'give_food', 'search', 'fight', 'leave', 'stand_down', 'side', 'give_key', 'calm', 'scare', 'back_down', 'make_up'] as const;
+export const ACTS = ['ally', 'give_food', 'search', 'fight', 'leave', 'stand_down', 'side', 'give_key', 'calm', 'scare', 'back_down', 'make_up', 'fly', 'wait'] as const;
 export type Act = (typeof ACTS)[number];
 
 /** Things the player can say that may be a lie: that they killed nobody, that they don't have the key, or something that is a lie whatever happened. */
@@ -58,9 +60,21 @@ export interface Step {
   until: number | null; // minutes on the clock
   count: number | null;
   end?: string; // what came of it
+  part?: PartId; // what they want for the plane
+  where?: EventPlace; // where they expect it to be. They can be wrong
+}
+/** What somebody knows about the plane, once they have come across it. */
+export interface Wreck {
+  missing: PartId[]; // what it lacked when they last stood in front of it
+  parts: PartId[]; // what they carry for it
+  searched: { id: string; place: string }[]; // the bases they have been through
 }
 
 export const IQ = [55, 180] as const; // the lowest and the highest
+/** What somebody does first when there is no seat left for them: stay behind, beg for one, or fight for one. */
+export const TAKES = ['accept', 'beg', 'grab'] as const;
+export type Take = (typeof TAKES)[number];
+
 export const LINES = {
   threat: 'Prepare to die!', join_yes: 'Alright. Lead the way.', join_no: 'No. I work alone.', lead_yes: 'Fine. Keep up.', lead_no: 'I don\'t want you behind me.',
   goodbye: 'So that\'s it, then. Watch your back.', dumped: 'Wow. Fine. Forget I ever helped you.', out: 'You killed them. I\'m out.', body: 'Is that\u2026 a body?', ignore: 'Not my problem.',
@@ -68,6 +82,7 @@ export const LINES = {
   betrayed: 'You?! I trusted you!', provoked: 'What did I ever do to you?!', expected: 'I knew you\'d try this.', hurt: 'Stop\u2026 please\u2026',
   hero: 'Stop it! Both of you!', assist: 'Hang on, I\'ve got you!', cover: 'I\'ll keep it off you!',
   away: 'Stay away from me!', done: 'I\'ve got nothing else to say today.', key_dodge: 'Why do you want to know that?', key_unknown: 'No idea. I wish I knew.',
+  seat_stay: 'Go. Before I change my mind.', seat_beg: 'Please. Don\'t leave me here.', seat_take: 'No. That seat is mine.', seat_give: 'Take my seat. Don\'t argue. Just go.', seat_stop: 'Stop it! Not like this!',
 } as const;
 export type LineId = keyof typeof LINES;
 
@@ -99,6 +114,7 @@ export interface Mind {
   /** 100 would never hurt anybody, 0 does whatever it takes. It wears away as the days go by. */
   moral: number;
   dusk: number; // what it was before last night
+  charm: [number, number]; // the day the player last won them over with words, and by how much
   gained: number; // how much of it seeing something good has given back today
   taste: WeaponId[]; // the weapons they like, best first. Nothing after "fists" interests them
   foods: number;
@@ -108,6 +124,8 @@ export interface Mind {
   review: Review[]; // what became of yesterday's plan
   /** How likely they are to look into a body they come across. */
   curiosity: number;
+  unfazed: boolean; // creatures are nothing new to them
+  judged: boolean; // Claude has decided that
   asked: boolean; // Claude has decided the curiosity
   /** 100 is average. Decides how carefully they pick the moment for an attack, and whether they see through a lie. */
   iq: number;
@@ -119,6 +137,7 @@ export interface Mind {
   /** How likely they are to step in when they see a fight. Set anew every day. */
   hero: number;
   breaks: Break; // what would happen if their mind reached zero
+  seat: Take | null; // their first instinct, if Claude has decided it. What they have been through can still change it
   mad: Break | null; // it did
   bonds: Record<string, Bond>; // everyone they think is alive
   dead: string[]; // everyone they know is dead
@@ -140,6 +159,7 @@ export interface Mind {
   party: string | null; // the contestant they follow
   planned: number; // the last day Claude planned for them
   holder: string | null; // who they think has the key to the tower
+  wreck: Wreck | null; // null until they find the plane
 }
 
 /** One thing somebody set out to do, and how that went. */
@@ -165,7 +185,7 @@ export const EVENT_PLACES = [...BIOME_IDS.filter((b) => b !== 'white'), 'tower',
 export type EventPlace = (typeof EVENT_PLACES)[number];
 export const RESULTS = ['bond', 'ally', 'hurt', 'kill', 'fight', 'ambush'] as const;
 /** Around the campfire people can also walk out, or settle on a plan. */
-export const CAMP_RESULTS = ['bond', 'leave', 'plan', 'idea', 'back', 'tell'] as const;
+export const CAMP_RESULTS = ['bond', 'leave', 'plan', 'idea', 'back', 'tell', 'recall'] as const;
 /** What somebody can suggest to a player who leads, so that the game can tell whether it was done. */
 export const WISHES = ['supplies', 'weapon', 'explore', 'tower', 'investigate', 'recruit', 'peace', 'hunt'] as const;
 export type Wish = (typeof WISHES)[number];
@@ -189,7 +209,7 @@ export interface EventNode {
 export interface GameEvent {
   title: string;
   memory: string; // what the people in it remember
-  place: EventPlace;
+  place: EventPlace | null; // null for the group's own scenes, which happen wherever they are
   from: number; until: number;
   cast: string[];
   scene: Record<string, EventNode>;
@@ -201,7 +221,7 @@ export interface GameEvent {
 export interface Camp { memory: string; scene: Record<string, EventNode> }
 
 /** What has happened to the world itself, and when. */
-export const OMENS = ['dead_zone', 'ship', 'grate'] as const;
+export const OMENS = ['dead_zone', 'ship', 'grate', 'engine'] as const;
 export type Omen = (typeof OMENS)[number];
 
 /** Something to read, somewhere on the map. */
@@ -254,9 +274,16 @@ const LEFT = 4; // about how many should be alive when the week is over
 /** How many people should die today to get there in time. */
 export const toll = (alive: number, day: number) => Math.max(0, alive - LEFT) / Math.max(1, 8 - day);
 
-/** Moves a bar and lets the relationship follow it. */
+const EASE = 0.6; // how much of what should make somebody like you gets through, before it wears off
+/** What a kind word or deed is really worth. The closer two people are already, the less it adds. */
+export const warmth = (now: number, gain: number) => gain * EASE * (1 - now / 140);
+
+/** Moves a bar and lets the relationship follow it. Being liked takes time, and losing it doesn't. */
 export function nudge(b: Bond, change: Partial<Record<Bar, number>>) {
-  for (const k of BARS) b[k] = clamp(b[k] + (change[k] ?? 0), 0, 100);
+  for (const k of BARS) {
+    const by = change[k] ?? 0;
+    b[k] = clamp(b[k] + (by > 0 && (k === 'trust' || k === 'attachment') ? warmth(b[k], by) : by), 0, 100);
+  }
   if ((b.aggression >= 85 && b.attachment < 60) || (b.guilt >= 85 && b.attachment < 70)) b.relation = 'hostile';
   else if (b.relation === 'hostile') {
     if (b.guilt < 45 && b.aggression < 45 && b.trust > 50) b.relation = 'neutral';
@@ -266,10 +293,11 @@ export function nudge(b: Bond, change: Partial<Record<Bar, number>>) {
 }
 
 /** Whether they would go somewhere with this person right now. Loners take more convincing. */
-export function willing(b: Bond | undefined, independence: number | null = null) {
+/** `hope` is what a way out of here adds, if whoever asks has one to offer. */
+export function willing(b: Bond | undefined, independence: number | null = null, hope = 0) {
   if (!b || b.relation === 'hostile') return false;
   const bonus = { ally: 30, friendly: 10, neutral: 0 }[b.relation];
-  return b.trust * 0.6 + b.attachment * 0.5 - b.guilt * 0.5 - b.aggression * 0.3 + bonus - Math.max(0, (independence ?? 0) - 60) * 0.3 >= 35;
+  return b.trust * 0.6 + b.attachment * 0.5 - b.guilt * 0.5 - b.aggression * 0.3 + bonus - Math.max(0, (independence ?? 0) - 60) * 0.3 + hope >= 35;
 }
 
 export function remember(m: Mind, day: number, at: number, text: string, weight: number) {
@@ -359,6 +387,12 @@ const readSays = (v: unknown, who: Who) => {
   return said.length ? said : null;
 };
 
+const readWreck = (v: unknown): Wreck | null => {
+  if (!isObj(v)) return null;
+  const parts = (x: unknown) => PART_IDS.filter((p) => Array.isArray(x) && x.includes(p));
+  return { missing: parts(v.missing), parts: parts(v.parts), searched: list(v.searched, 60).filter(isObj).map((x) => ({ id: text(x.id, 60), place: text(x.place, 40) })).filter((x) => x.id) };
+};
+
 /** Null when the step makes no sense. `clock` reads the time it ends. */
 export function readStep(v: unknown, who: Who, clock: (v: unknown) => number | null, complain: Complain = () => {}, limit = 60): Step | null {
   if (!isObj(v)) return null;
@@ -374,6 +408,12 @@ export function readStep(v: unknown, who: Who, clock: (v: unknown) => number | n
     until: clock(v.until), count: typeof v.count === 'number' ? Math.round(num(v.count, 1, 20, 1)) : null,
     ...(text(v.end, 200) ? { end: text(v.end, 200) } : {}),
   };
+  if (goal === 'salvage') {
+    // Claude names the part with "what", like everything else that can be fetched.
+    const part = oneOf(v.part ?? v.what, PART_IDS);
+    const where = oneOf(v.where, EVENT_PLACES);
+    Object.assign(s, part && { part }, where && { where });
+  }
   if (!s.who && (goal === 'investigate' || goal === 'hunt' || goal === 'approach')) {
     complain(`"${goal}" doesn't say who`);
     return null;
@@ -420,6 +460,7 @@ function readNodes(v: unknown, cast: string[], who: Who, player: string | null, 
       options: list(n.options, 5).filter(isObj).filter((o) => text(o.say, 200)).map((o) => ({ say: text(o.say, 200), to: typeof o.to === 'string' && names.has(o.to) ? o.to : null })),
       then: list(n.then, 10).filter(isObj).flatMap((t): Result[] => {
         const what = oneOf(t.do, allowed);
+        if (what === 'recall') return text(t.text, 160) && cast.length ? [{ do: what, who: cast[0], to: null, effect: {}, text: text(t.text, 160) }] : [];
         const id = who(t.who);
         const to = who(t.to ?? t.by);
         if (!what || !id || id === to || (to && to !== player && !cast.includes(to) && what !== 'idea')) return [];
@@ -441,6 +482,17 @@ function readNodes(v: unknown, cast: string[], who: Who, player: string | null, 
   return { ...scene };
 }
 
+/** Gives the group's own scenes their time of day. They need some room between them, and nothing happens right after waking up. */
+export function schedule(events: GameEvent[]): GameEvent[] {
+  let next = 540;
+  const at = new Map([...events.filter((e) => e.group)].sort((a, b) => a.from - b.from).map((e, i) => {
+    const from = Math.min(1350, Math.max(next, e.from || 600 + i * 240));
+    next = from + 90;
+    return [e, from];
+  }));
+  return events.map((e) => (at.has(e) ? { ...e, from: at.get(e)! } : e));
+}
+
 /** Null when there is nothing to play. */
 export function readCamp(v: unknown, cast: string[], who: Who, player: string | null): Camp | null {
   if (!isObj(v)) return null;
@@ -454,16 +506,16 @@ export function readEvent(v: unknown, who: Who, clock: (v: unknown) => number | 
   const title = text(v.title, 80, 'An event') || 'An event';
   const bad = (why: string) => { complain(`the event "${title}" ${why}`); return null; };
   const place = oneOf(v.place, EVENT_PLACES);
-  if (!place) return bad('has no known place');
   const group = v.group === true ? [] : Array.isArray(v.group) ? list(v.group, 12).map(who).filter((id): id is string => !!id) : null;
+  if (!place && !group) return bad('has no known place');
   const named = list(v.cast, group ? 14 : 6);
   const cast = [...new Set(named.map(who).filter((id): id is string => !!id && id !== player))];
   if ((!cast.length && !group) || cast.length > (group ? 12 : 5) || named.some((x) => !who(x))) return bad('has a cast that doesn\'t work');
   const scene = readNodes(v.scene, cast, who, player, RESULTS, group ? 40 : 24);
   if (!scene.start?.lines.length) return bad('has nothing at "start"');
-  const from = clock(v.from) ?? 0;
+  const from = (group ? clock(v.at) : null) ?? clock(v.from) ?? 0;
   const until = clock(v.until) ?? 1440;
-  return { title, memory: text(v.memory, 300), place, from: Math.min(from, until), until: until > from ? until : 1440, cast, scene, ...(group ? { group } : {}), ...(v.finds === true ? { finds: true } : {}) };
+  return { title, memory: text(v.memory, 300), place: group ? null : place, from: group ? from : Math.min(from, until), until: !group && until > from ? until : 1440, cast, scene, ...(group ? { group } : {}), ...(!group && v.finds === true ? { finds: true } : {}) };
 }
 
 export const readNotes = (v: unknown): LoreNote[] => list(v, 15).filter(isObj).flatMap((n) => {
@@ -488,7 +540,7 @@ const readSlots = (v: unknown): Slot[] => {
   const good = all.filter((s): s is Slot => !!s.id);
   return good.length === all.length && good.length ? good : [{ id: 'fists', ammo: 0 }];
 };
-const notes = (v: unknown): Note[] => list(v, 60).filter(isObj).map((n) => ({ day: num(n.day, 1, 999, 1), at: num(n.at, 0, 1440, 480), text: text(n.text, 300), weight: num(n.weight, 0, 9, 1) })).filter((n) => n.text);
+const notes = (v: unknown): Note[] => list(v, 60).filter(isObj).map((n) => ({ day: num(n.day, 1, 999, 1), at: num(n.at, 0, 1440, 480), text: text(n.text, 700), weight: num(n.weight, 0, 9, 1) })).filter((n) => n.text);
 const position = (v: unknown) => num(v, -1e6, 1e6, 0);
 const casesOf = (v: unknown, who: Who) => list(v, 60).filter(isObj).flatMap((c) => {
   const victim = who(c.victim);
@@ -513,19 +565,20 @@ export function readSociety(v: unknown, ids: string[], player: string | null = n
     return [{
       id, x: position(m.x), y: position(m.y), inside: text(m.inside, 60) || null, hp: num(m.hp, 1, 100, 100),
       food: num(m.food, 0, 100, 100), water: num(m.water, 0, 100, 100), mind: num(m.mind, 0, 100, 100), temp: num(m.temp, -100, 100, 0),
-      moral: num(m.moral, 0, 100, 60), dusk: num(m.dusk, 0, 100, 60), gained: num(m.gained, 0, 100, 0), taste: readTaste(m.taste), foods: Math.round(num(m.foods, 0, 99, 0)), slots: readSlots(m.slots),
+      moral: num(m.moral, 0, 100, 60), dusk: num(m.dusk, 0, 100, 60), gained: num(m.gained, 0, 100, 0), charm: Array.isArray(m.charm) ? [num(m.charm[0], 0, 9999, 0), num(m.charm[1], 0, 100, 0)] : [0, 0], taste: readTaste(m.taste), foods: Math.round(num(m.foods, 0, 99, 0)), slots: readSlots(m.slots),
       independence: typeof m.independence === 'number' ? num(m.independence, 0, 100, 50) : null,
       review: list(m.review, 8).filter(isObj).map((x) => ({ what: text(x.what, 200), how: text(x.how, 200), dark: x.dark === true })).filter((x) => x.what),
+      unfazed: m.unfazed === true, judged: m.judged === true,
       curiosity: num(m.curiosity, 0, 100, 50), asked: m.asked === true, iq: num(m.iq, IQ[0], IQ[1], 100), rated: m.rated === true, set: m.set === true, scenes: readScenes(m.scenes),
       spent: list(m.spent, 60).map((x) => text(x, 200)).filter(Boolean), after: isObj(m.after) && oneOf(m.after.how, AFTERS) ? { how: oneOf(m.after.how, AFTERS)!, tried: m.after.tried === true } : null, hero: num(m.hero, 0, 100, 40),
-      breaks: oneOf(m.breaks, BREAKS) ?? 'run', mad: oneOf(m.mad, BREAKS),
+      seat: oneOf(m.seat, TAKES), breaks: oneOf(m.breaks, BREAKS) ?? 'run', mad: oneOf(m.mad, BREAKS),
       bonds: Object.fromEntries(entries(m.bonds, 30).flatMap(([k, b]) => { const bond = readBond(b); return who(k) && k !== id && bond ? [[k, bond]] : []; })),
       dead: people(m.dead), cases: casesOf(m.cases, who),
       seen: Object.fromEntries(entries(m.seen, 30).flatMap(([k, s]) => (who(k) && isObj(s) ? [[k, { x: position(s.x), y: position(s.y), t: num(s.t, 0, 1e7, 0) }]] : []))),
       noticed: list(m.noticed, 300).map((n) => text(n, 300)), stains: people(m.stains), plan, step: Math.round(num(m.step, 0, 99, 0)),
       talk: readTalk(m.talk) ?? { start: { says: '\u2026', options: [] } }, answers: readAnswers(m.answers, who), lines: readLines(m.lines),
       musings: readMusings(m.musings), met: list(m.met, 20).map((x) => text(x, 40)).filter(Boolean), shaken: text(m.shaken, 40) || null, today: notes(m.today), past: notes(m.past),
-      withPlayer: oneOf(m.withPlayer, ['follows', 'leads'] as const), party: who(m.party), planned: num(m.planned, 0, 999, 0), holder: who(m.holder),
+      withPlayer: oneOf(m.withPlayer, ['follows', 'leads'] as const), party: who(m.party), planned: num(m.planned, 0, 999, 0), holder: who(m.holder), wreck: readWreck(m.wreck),
     }];
   });
   return {
@@ -536,7 +589,7 @@ export function readSociety(v: unknown, ids: string[], player: string | null = n
         places: Object.fromEntries(entries(b.places, 30).flatMap(([k, p]) => (who(k) && text(p, 60) ? [[k, text(p, 60)]] : []))) }] : [];
     }),
     stains: people(v.stains), cases: casesOf(v.cases, who), key: who(v.key), tower: v.tower === true, ask: v.ask !== false,
-    events: list(v.events, 12).map((e) => readEvent(e, who, minutes, player)).filter((e): e is GameEvent => !!e),
+    events: schedule(list(v.events, 12).map((e) => readEvent(e, who, minutes, player)).filter((e): e is GameEvent => !!e)),
     eventsDay: num(v.eventsDay, 0, 999, 0), told: list(v.told, 80).map((x) => text(x, 400)).filter(Boolean), alive: typeof v.alive === 'number' ? Math.round(num(v.alive, 0, 20, 0)) : null,
     notes: list(v.notes, 80).flatMap((n) => readNotes([n])), lore: v.lore === true, log: readLog(v.log),
     known: people(v.known), ideas: ideas(v.ideas), agreed: text(v.agreed, 300) || null,

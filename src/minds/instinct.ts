@@ -4,7 +4,7 @@ import { Rng } from '../world/rng.ts';
 import { ALL_WEAPONS } from '../sim/weapons.ts';
 import type { WeaponId } from '../sim/weapons.ts';
 import { IQ, LINES, decay, missing, nudge } from './mind.ts';
-import type { Body, Break, Mind, Step, Talk } from './mind.ts';
+import type { Body, Break, Mind, Step, Talk, Wreck } from './mind.ts';
 
 const TIMID = /scared|afraid|shy|coward|nervous|timid|anxious|hide|quiet|gentle|calm|peace/i;
 const FIERCE = /fight|box|brave|loud|angry|violent|cruel|kill|ruthless|win|dangerous|psycho|evil|aggress|hate/i;
@@ -14,11 +14,25 @@ const COLD = /selfish|lazy|cold|indifferent|bored|loner|alone|apath/i;
 const SOLO = /loner|alone|lone wolf|solitary|independent|reclusive|recluse|hermit|introvert|aloof|on (?:his|her|their) own|self-(?:reliant|sufficient)|distant|rebel|wander|drifter|free spirit|trusts? (?:nobody|no one|no-one)/i;
 const CLINGY = /loyal|friendly|team|outgoing|sociable|social|caring|clingy|needy|family|leader|devoted|protective|cheerful|extrovert|lonely/i;
 
+// Somebody with a past like this doesn't lose their mind over a zombie.
+const STRANGE = /monster|demon|devil|magic|wizard|witch|sorcer|vampire|werewol|ghost|ghoul|cursed?\b|jujutsu|alchem|dragon|\belf\b|\belves\b|dwarf|\borcs?\b|samurai|ninja|knight|super ?(?:hero|villain|power|human|natural)|cyborg|android|robot|alien|spaceship|outer space|galax|nanomachine|mutant|goddess|immortal|undead|zombie|apocalyp|fantasy|\bmage\b|dungeon|eldritch|another (?:world|dimension)/i;
+
 const KIND = /kind|protect|help|hero|brave|justice|caring|honou?r|loyal|teacher|nurse|doctor|gentle|good/i;
 const CRUEL = /cruel|evil|ruthless|psycho|selfish|greedy|hate/i;
 
 const CLEVER = /clever|smart|genius|brilliant|intelligen|detective|doctor|scien|professor|engineer|strateg|calculat|mastermind|cunning/i;
 const DIM = /stupid|dumb|dim-?wit|idiot|simple-minded|slow-witted|airhead|naive|gullible|not (?:very |too )?(?:bright|smart)|childish/i;
+
+/** How much somebody wants to get out by themselves, whatever it takes, from 0 to 100. Only counts until Claude plans for them. */
+export function restless(m: Mind, nature: Nature, day: number) {
+  const free = nature.independence - 50, bold = nature.nerve - 50, clever = m.iq - 100;
+  return Math.max(3, Math.min(80, 14 + free * 0.4 + bold * 0.6 + clever * 0.4 - (nature.hero - 40) * 0.2 + day * 3));
+}
+/** Getting the plane to fly, for somebody who has found it. */
+export function escape(w: Wreck): Step[] {
+  const wanted = w.missing.filter((p) => !w.parts.includes(p));
+  return [...wanted.slice(0, 1).map((part) => step('salvage', { part, until: 1140 })), step('repair', { until: 1290 })];
+}
 
 const HANDS: [RegExp, WeaponId[]][] = [
   [/\bfists?\b|box(?:er|ing)|punch|brawl|martial art|karate|wrestl|bare hands/i, ['fists']],
@@ -37,7 +51,7 @@ export function tasteOf(c: Character, seed: number): WeaponId[] {
   return [...new Set([...liked, ...rng.shuffle([...ALL_WEAPONS]), 'fists' as const])];
 }
 
-export interface Nature { moral: number; iq: number; curiosity: number; nerve: number; snap: number; hero: number; breaks: Break; independence: number }
+export interface Nature { moral: number; iq: number; curiosity: number; nerve: number; snap: number; hero: number; breaks: Break; independence: number; unfazed: boolean }
 /** A rough reading of somebody's description, the same every time. */
 export function natureOf(c: Character, seed: number): Nature {
   const rng = new Rng(seed, `nature:${c.id}`);
@@ -55,7 +69,7 @@ export function natureOf(c: Character, seed: number): Nature {
   const [rampage, run, end] = [1 + 1.6 * has(FIERCE) + has(CRUEL), 1 + 1.4 * has(TIMID), 0.7 + 0.5 * has(COLD)];
   const roll = rng.next() * (rampage + run + end);
   const independence = fit(new Rng(seed, `alone:${c.id}`).range(25, 60) + 32 * has(SOLO) - 18 * has(CLINGY) - 10 * has(TIMID) + 8 * has(COLD));
-  return { ...nature, independence, breaks: roll < rampage ? 'rampage' : roll < rampage + run ? 'run' : 'end' };
+  return { ...nature, independence, unfazed: has(STRANGE) > 0, breaks: roll < rampage ? 'rampage' : roll < rampage + run ? 'run' : 'end' };
 }
 
 const TIMID_LINES: Partial<Mind['lines']> = {
@@ -99,7 +113,7 @@ export function smallTalk(m: Mind, player: string, day = 1, pick: (list: string[
       { say: 'Here, take some food.', to: 'thanks', effect: { attachment: 14, trust: 14 }, act: 'give_food', found: null },
       { say: 'We\'ll get through this.', to: null, effect: { attachment: 6, trust: 5 }, act: null, found: null },
     ] },
-    news: { says: m.cases.length ? 'Somebody here is a killer. I\'ve seen what they left behind.' : m.met.length ? `A ${m.met[0]}, for one. Things like that aren\'t supposed to exist.` : 'You mean besides all of it? Stay out of the white. Things go in and don\'t come out.', options: [
+    news: { says: m.cases.length ? 'Somebody here is a killer. I\'ve seen what they left behind.' : m.met.length ? m.unfazed ? `I ran into a ${m.met[0]}. Nothing I haven\'t seen before, but keep your distance.` : `A ${m.met[0]}, for one. Things like that aren\'t supposed to exist.` : 'You mean besides all of it? Stay out of the white. Things go in and don\'t come out.', options: [
       { say: 'It wasn\'t me.', to: 'doubt', effect: m.cases.length ? { guilt: 5 } : { guilt: 12, trust: -4 }, act: null, found: null, claim: 'innocent' },
       { say: 'Thanks. I\'ll be careful.', to: null, effect: { trust: 4 }, act: null, found: null },
     ] },
@@ -179,6 +193,7 @@ export function instinct(m: Mind, who: Character, seed: number, day: number, pla
   const rng = new Rng(seed, `day:${day}:${m.id}`);
   if (!m.asked) m.curiosity = nature.curiosity;
   if (!m.rated) m.iq = nature.iq;
+  if (!m.judged) m.unfazed = nature.unfazed;
   if (!m.taste.length) m.taste = tasteOf(who, seed);
   m.independence ??= nature.independence;
   // The nights take a bite out of everybody's morals, and it gets bigger.
@@ -212,6 +227,7 @@ export function instinct(m: Mind, who: Character, seed: number, day: number, pla
     const about = m.cases.length && bond.guilt > 10 ? 'murder' : m.food < 45 && !m.foods ? 'item' : bond.trust > 50 || rng.chance(0.35) ? 'ally' : 'pester';
     plan.push(step('approach', { who: id, about, until: 1200 }));
   }
+  if (m.wreck && rng.next() * 100 < restless(m, nature, day)) plan.push(...escape(m.wreck));
   if ((nature.nerve > 45 && rng.chance(0.4)) || (m.holder && rng.chance(0.7))) plan.push(step('progress', { until: 1200 }));
   plan.push(step('gather', { what: 'lowest', until: 1080 }), step('explore', { count: 20, until: rng.int(1170, 1290) }), step('bunker', { until: 1440 }));
   m.plan = plan;

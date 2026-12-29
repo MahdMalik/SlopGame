@@ -5,20 +5,20 @@ import type { Awake } from '../sim/enemies.ts';
 import { clamp } from '../sim/geometry.ts';
 import type { Seg } from '../sim/geometry.ts';
 import type { Hazards } from '../sim/hazards.ts';
-import { BOW, GUNS, isMelee } from '../sim/weapons.ts';
+import { BOW, GUNS, THROW, isMelee } from '../sim/weapons.ts';
 import type { WeaponId } from '../sim/weapons.ts';
 import type { LootId } from '../world/zone.ts';
 import type { Blast } from '../world/doom.ts';
-import { METER_MAX, PARRY_WINDOW, RADIUS, attackOf, phaseOf, weaponOf, weaponSeg } from '../sim/world.ts';
-import type { Arrow, Fighter } from '../sim/world.ts';
+import { METER_MAX, RADIUS, attackOf, parryWindow, phaseOf, weaponOf, weaponSeg } from '../sim/world.ts';
+import type { Arrow, Fighter, Gadget } from '../sim/world.ts';
 
 type Pen = Phaser.GameObjects.Graphics;
 
 const STYLE_COLORS: Record<StyleName, number> = {
   aggressive: 0xc8473a, punisher: 0x8e5bb5, turtle: 0x4f8a5b, circler: 0x3d9aa8, duelist: 0xd0a63a,
-  trickster: 0xd06aa0, opportunist: 0x7d8794, berserker: 0x8a2320, shambler: 0x7a9a5a, hunter: 0x7a7f88,
+  trickster: 0xd06aa0, opportunist: 0x7d8794, berserker: 0x8a2320, shambler: 0x7a9a5a, hunter: 0x7a7f88, grabber: 0x57305f,
 };
-const SKIN: Record<string, number> = { zombie: 0x7d9a62, mummy: 0xd8c9a0, wolf: 0x6f747c, direwolf: 0xe6edf2, knight: 0x7b858e };
+const SKIN: Record<string, number> = { zombie: 0x7d9a62, mummy: 0xd8c9a0, wolf: 0x6f747c, direwolf: 0xe6edf2, knight: 0x7b858e, octopus: 0x57305f };
 
 export function drawWeapon(g: Pen, id: WeaponId, s: Seg, draw: number, hot = false) {
   const ang = Math.atan2(s.y2 - s.y1, s.x2 - s.x1);
@@ -30,6 +30,8 @@ export function drawWeapon(g: Pen, id: WeaponId, s: Seg, draw: number, hot = fal
   const steel = hot ? 0xffffff : 0xcfd6dc;
   if (id === 'fists') {
     g.fillStyle(hot ? 0xffffff : 0xd9a57c).fillCircle(s.x2, s.y2, 6).lineStyle(1.5, 0x120e0c).strokeCircle(s.x2, s.y2, 6);
+  } else if (id === 'tentacle') {
+    drawTentacle(g, s, 0, hot);
   } else if (isMelee(id)) {
     const grip = { dagger: 0.3, sword: 0.2, spear: 0.78 }[id];
     line(id === 'spear' ? 4 : 5, 0x7a4e2a, 0, grip);
@@ -57,6 +59,58 @@ export function drawWeapon(g: Pen, id: WeaponId, s: Seg, draw: number, hot = fal
   }
 }
 
+/** Dark, with a paler stripe, like the ones that come out of the sky. */
+function drawTentacle(g: Pen, s: Seg, time: number, hot = false) {
+  const ang = Math.atan2(s.y2 - s.y1, s.x2 - s.x1);
+  const len = Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
+  let [px, py] = [s.x1, s.y1];
+  const n = 9;
+  for (let k = 1; k <= n; k++) {
+    const d = (len * k) / n;
+    const off = Math.sin(k * 1.1 + time * 5) * 7 * Math.sin((k / n) * Math.PI);
+    const x = s.x1 + Math.cos(ang) * d - Math.sin(ang) * off;
+    const y = s.y1 + Math.sin(ang) * d + Math.cos(ang) * off;
+    g.lineStyle(17 - k * 1.2, hot ? 0x7d3f8a : 0x2a1230).lineBetween(px, py, x, y).lineStyle(Math.max(2, 6 - k * 0.4), 0x9a55a8).lineBetween(px, py, x, y);
+    [px, py] = [x, y];
+  }
+  g.fillStyle(0x2a1230).fillCircle(px, py, 6);
+}
+
+export function drawGadget(g: Pen, d: Gadget, time: number) {
+  const { x, y } = d;
+  if (d.kind === 'grenade') {
+    const up = d.t < THROW.flight ? Math.sin((d.t / THROW.flight) * Math.PI) * 46 : 0;
+    g.fillStyle(0x000000, 0.3).fillEllipse(x, y + 6, 16, 6).fillStyle(0x3f5a3a).fillCircle(x, y - up, 8).fillStyle(0x9aa39a).fillRect(x - 3, y - up - 12, 6, 5);
+    if (Math.sin(d.t * 30) > 0) g.fillStyle(0xff4a3d).fillCircle(x, y - up, 3);
+  } else if (d.kind === 'mine') {
+    g.fillStyle(0x000000, 0.3).fillEllipse(x, y + 5, 30, 10).fillStyle(0x41463f).fillEllipse(x, y, 28, 19).fillStyle(0x666d62).fillEllipse(x, y - 2, 17, 10);
+    if (Math.sin(time * 4) > 0.4) g.fillStyle(0xff4a3d).fillCircle(x, y - 3, 3);
+  } else {
+    g.fillStyle(0x000000, 0.25).fillEllipse(x, y + 4, 40, 14).lineStyle(4, 0x8a8f94).strokeEllipse(x, y, 36, 22);
+    for (let i = 0; i < 10; i++) { const a = (i / 10) * Math.PI * 2; g.fillStyle(0xc9ced3).fillTriangle(x + Math.cos(a) * 18 - 3, y + Math.sin(a) * 11, x + Math.cos(a) * 18 + 3, y + Math.sin(a) * 11, x + Math.cos(a) * 11, y + Math.sin(a) * 6 - 3); }
+    g.fillStyle(0x5a4632).fillCircle(x, y, 4);
+  }
+}
+
+export function drawBoom(g: Pen, b: { x: number; y: number; r: number; t: number }) {
+  const k = 1 - clamp(b.t / 0.4, 0, 1);
+  g.fillStyle(0xff9a3d, k * 0.45).fillCircle(b.x, b.y, b.r * (1.05 - k * 0.35)).fillStyle(0xffe28a, k * 0.8).fillCircle(b.x, b.y, b.r * 0.6 * (1.1 - k * 0.4)).lineStyle(6 * k + 1, 0xffffff, k).strokeCircle(b.x, b.y, b.r * (1.1 - k * 0.4));
+}
+
+/** Shows who holds a base. */
+export function drawBanner(g: Pen, x: number, y: number, color: number | null, time: number) {
+  g.lineStyle(5, 0x4a3524).lineBetween(x, y, x, y - 92);
+  const w = (k: number) => Math.sin(time * 3 + k) * 4;
+  g.fillStyle(color ?? 0x5a5650).fillPoints([{ x, y: y - 90 }, { x: x + 28, y: y - 88 + w(0) }, { x: x + 56, y: y - 84 + w(1) }, { x: x + 44, y: y - 66 + w(1) }, { x: x + 54, y: y - 48 + w(2) }, { x: x + 28, y: y - 48 + w(1) }, { x, y: y - 50 }] as Phaser.Math.Vector2[], true);
+}
+
+/** The one with the beacon. */
+export function drawMark(g: Pen, x: number, y: number, time: number) {
+  const k = 0.5 + 0.5 * Math.sin(time * 4);
+  g.lineStyle(3, 0xffd56b, 0.35 + k * 0.6).strokeCircle(x, y, 32 + k * 6);
+  g.fillStyle(0xffd56b).fillTriangle(x - 9, y - 56 - k * 5, x + 9, y - 56 - k * 5, x, y - 42 - k * 5);
+}
+
 export function drawCure(g: Pen, x: number, y: number) {
   g.fillStyle(0xdfe9ee).fillRect(x - 5, y - 14, 10, 6).fillStyle(0x6fcf7c).fillRoundedRect(x - 9, y - 9, 18, 20, 5);
   g.fillStyle(0xffffff).fillRect(x - 2, y - 5, 4, 12).fillRect(x - 6, y - 1, 12, 4);
@@ -72,6 +126,11 @@ export function drawItem(g: Pen, item: LootId, x: number, y: number) {
   const box = (c: number, w: number, h: number, r = 3) => g.fillStyle(c).fillRoundedRect(x - w / 2, y - h / 2, w, h, r);
   if (item === 'cure') drawCure(g, x, y);
   else if (item === 'medkit') drawMedkit(g, x, y);
+  else if (item === 'grenade' || item === 'mine' || item === 'beartrap') drawGadget(g, { kind: item, x, y, t: 9, zone: '', owner: null, by: 0, team: 0, vx: 0, vy: 0 }, 0);
+  else if (item === 'propeller') { g.lineStyle(9, 0x9b7a4a).lineBetween(x - 24, y - 8, x + 24, y + 8).lineStyle(3, 0xd0ad74).lineBetween(x - 22, y - 9, x + 22, y + 5).fillStyle(0x4a4f55).fillCircle(x, y, 7); }
+  else if (item === 'fuel') { box(0xc8473a, 26, 30, 3); box(0x8f2a22, 16, 12, 2); g.fillStyle(0x2b2b2b).fillRect(x + 3, y - 20, 7, 6); }
+  else if (item === 'battery') { box(0x2d3238, 32, 22, 2); g.fillStyle(0xe0b93a).fillRect(x - 16, y - 5, 32, 6).fillStyle(0xc8473a).fillRect(x - 12, y - 15, 6, 5).fillStyle(0x7fb4d6).fillRect(x + 6, y - 15, 6, 5); }
+  else if (item === 'beacon') { g.fillStyle(0x7fe0ff, 0.25).fillCircle(x, y, 24).fillStyle(0x3a424a).fillTriangle(x - 13, y + 12, x + 13, y + 12, x, y - 6).fillStyle(0x7fe0ff).fillCircle(x, y - 9, 7).fillStyle(0xffffff).fillCircle(x - 2, y - 11, 2.5); }
   else if (item === 'apple') g.fillStyle(0xc8473a).fillCircle(x, y, 9).fillStyle(0xe88a78).fillCircle(x - 3, y - 3, 3).lineStyle(3, 0x5a3d24).lineBetween(x, y - 8, x + 3, y - 14);
   else if (item === 'bread') { box(0xb87a3d, 28, 16, 7); for (const k of [-7, 0, 7]) g.lineStyle(2, 0xe8bd80).lineBetween(x + k - 2, y - 5, x + k + 2, y + 3); } else if (item === 'jerky') { box(0x7a3324, 26, 11, 3); g.lineStyle(2, 0xb0604a).lineBetween(x - 10, y - 2, x + 9, y + 2); } else if (item === 'beans') { box(0xa9b2b8, 17, 22, 3); g.fillStyle(0xc8473a).fillRect(x - 8, y - 5, 17, 11); } else if (item === 'soda') { box(0x3f8fd0, 14, 22, 3); g.fillStyle(0xffffff).fillRect(x - 7, y - 3, 14, 5).fillStyle(0xd8dde0).fillRect(x - 5, y - 12, 10, 3); } else if (item === 'canteen') { g.fillStyle(0x4f6b4a).fillCircle(x, y + 1, 11).fillStyle(0x89a583).fillCircle(x, y + 1, 6).fillStyle(0x2b2b2b).fillRect(x - 3, y - 14, 6, 6); } else if (item === 'torch') { g.lineStyle(5, 0x7a4e2a).lineBetween(x - 13, y + 8, x + 8, y - 5).fillStyle(0x3a332c).fillCircle(x + 11, y - 7, 6); } else if (item === 'key') { g.lineStyle(4, 0xffd56b).strokeCircle(x - 9, y, 6).lineBetween(x - 3, y, x + 14, y).lineBetween(x + 8, y, x + 8, y + 7).lineBetween(x + 14, y, x + 14, y + 7); } else drawWeapon(g, item, { x1: x - 16, y1: y, x2: x + 18, y2: y }, 0);
 }
@@ -128,17 +187,19 @@ export function drawFighter(g: Pen, f: Fighter, time: number) {
   const phase = phaseOf(f);
   const a = attackOf(f);
   const beast = f.species === 'wolf' || f.species === 'direwolf';
+  const arms = f.species === 'octopus';
   if (phase === 'active' && f.kind === 'slash' && a) {
     const p = clamp((f.t - a.windup) / a.active, 0, 1);
     g.fillStyle(0xffffff, 0.22).slice(f.x, f.y, a.range, f.facing - a.arc / 2, f.facing + a.arc * (p - 0.5), false).fillPath();
   }
-  if (f.state === 'block') g.lineStyle(9, f.guardT <= PARRY_WINDOW && weaponOf(f) !== 'fists' ? 0xffe28a : 0x7fb4d6, 0.45).lineBetween(seg.x1, seg.y1, seg.x2, seg.y2);
-  if (!beast) drawWeapon(g, weaponOf(f), seg, f.state === 'draw' ? clamp(f.t / BOW.drawTime, 0, 1) : 0, phase === 'active');
+  if (f.state === 'block') g.lineStyle(9, f.guardT <= parryWindow(f) && weaponOf(f) !== 'fists' ? 0xffe28a : 0x7fb4d6, 0.45).lineBetween(seg.x1, seg.y1, seg.x2, seg.y2);
+  if (arms) { if (phase) drawTentacle(g, seg, time, phase === 'active'); } else if (!beast) drawWeapon(g, weaponOf(f), seg, f.state === 'draw' ? clamp(f.t / BOW.drawTime, 0, 1) : 0, phase === 'active');
   else if (phase === 'active') {
     // Teeth for a bite, claws for a scratch.
     for (const k of [-5, 0, 5]) g.lineStyle(3, 0xffffff).lineBetween(seg.x2 - Math.sin(f.facing) * k, seg.y2 + Math.cos(f.facing) * k, seg.x2 - Math.sin(f.facing) * k - Math.cos(f.facing) * 11, seg.y2 + Math.cos(f.facing) * k - Math.sin(f.facing) * 11);
   }
-  if (f.state === 'stun' && f.stun !== 'hit') {
+  if (f.state === 'stun' && f.stun === 'snared') drawGadget(g, { kind: 'beartrap', x: f.x, y: f.y + 14, t: 9, zone: '', owner: null, by: 0, team: 0, vx: 0, vy: 0 }, 0);
+  if (f.state === 'stun' && f.stun !== 'hit' && f.stun !== 'rebound') {
     for (let i = 0; i < 3; i++) {
       const t = time * 6 + (i * Math.PI * 2) / 3;
       g.fillStyle(0xffe28a).fillCircle(f.x + Math.cos(t) * 15, f.y - 22 + Math.sin(t) * 5, 3);
@@ -170,6 +231,10 @@ export function drawEnemy(under: Pen, over: Pen, e: Awake, time: number) {
   const hurt = f.state === 'stun' && f.stun === 'hit';
   const color = hurt ? 0xffffff : SKIN[f.species] ?? STYLE_COLORS[e.brain!.styleName];
   under.fillStyle(0x000000, 0.3).fillEllipse(x, y + 14, 34, 12);
+  if (f.big) {
+    under.lineStyle(4, 0xffd56b, 0.8).strokeCircle(x, y, RADIUS + 7);
+    over.fillStyle(0xffd56b).fillPoints([[-12, 0], [-12, -11], [-6, -5], [0, -13], [6, -5], [12, -11], [12, 0]].map(([a, b]) => ({ x: x + a, y: y - 36 + b })) as Phaser.Math.Vector2[], true);
+  }
   if (f.species === 'wolf' || f.species === 'direwolf') {
     const step = Math.hypot(f.vx, f.vy) > 10 ? Math.sin(time * 16) * 4 : 0;
     for (const [a, b] of [[9, 9], [9, -9], [-12, 9], [-12, -9]]) under.fillStyle(0x2f3338).fillCircle(x + c * (a + step) - s * b, y + s * (a + step) + c * b, 4);
@@ -177,6 +242,14 @@ export function drawEnemy(under: Pen, over: Pen, e: Awake, time: number) {
     under.lineStyle(20, color).lineBetween(x - c * 11, y - s * 11, x + c * 7, y + s * 7);
     under.fillStyle(color).fillCircle(x - c * 11, y - s * 11, 10).fillCircle(x + c * 7, y + s * 7, 10).fillCircle(x + c * 16, y + s * 16, 9);
     for (const k of [-6, 6]) under.fillStyle(0x2f3338).fillCircle(x + c * 11 - s * k, y + s * 11 + c * k, 3.5).fillStyle(0xffd56b).fillCircle(x + c * 19 - s * k * 0.6, y + s * 19 + c * k * 0.6, 2);
+  } else if (f.species === 'octopus') {
+    for (let i = 0; i < 8; i++) {
+      const a = facing + ((i + 0.5) / 8) * Math.PI * 2;
+      const r = 34 + Math.sin(time * 3 + i * 1.7) * 6;
+      drawTentacle(under, { x1: x + Math.cos(a) * 9, y1: y + Math.sin(a) * 9, x2: x + Math.cos(a + 0.25) * r, y2: y + Math.sin(a + 0.25) * r }, time + i);
+    }
+    under.fillStyle(hurt ? 0xffffff : 0x2a1230).fillCircle(x, y, RADIUS + 3).fillStyle(color).fillCircle(x - c * 3, y - s * 3, RADIUS - 4);
+    for (const k of [-0.5, 0.5]) under.fillStyle(0xffe28a).fillCircle(x + Math.cos(facing + k) * 11, y + Math.sin(facing + k) * 11, 4.2).fillStyle(0x14110f).fillRect(x + Math.cos(facing + k) * 11 - 3, y + Math.sin(facing + k) * 11 - 1, 6, 2);
   } else {
     under.fillStyle(color).fillCircle(x, y, RADIUS).lineStyle(2, 0x120e0c).strokeCircle(x, y, RADIUS);
     if (f.species === 'zombie' || f.species === 'mummy') {

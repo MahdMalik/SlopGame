@@ -6,10 +6,14 @@ import type { Hex } from './hex.ts';
 import { BIOMES } from './biomes.ts';
 import type { BiomeId, WorldOptions } from './biomes.ts';
 import { Builder, blobPoints, blobRadius, inBlob } from './zone.ts';
-import type { Blob, EnemyKind, LootId, Zone } from './zone.ts';
+import { PART_IDS } from './zone.ts';
+import type { Blob, EnemyKind, LootId, PartId, Zone } from './zone.ts';
+import { BASES, DUNGEON, LIKELY } from './bases.ts';
+import type { Camp } from './bases.ts';
+import { GEAR_IDS } from '../sim/weapons.ts';
 import { ALL_WEAPONS } from '../sim/weapons.ts';
 
-export type BuildingKind = 'home' | 'bar' | 'hut' | 'castle' | 'house' | 'office' | 'tower' | 'pyramid' | 'shack';
+export type BuildingKind = 'home' | 'bar' | 'hut' | 'castle' | 'house' | 'office' | 'tower' | 'pyramid' | 'shack' | 'study';
 export interface Building {
   id: string;
   kind: BuildingKind;
@@ -35,11 +39,15 @@ export interface Overworld extends Zone {
   safe: (Vec & { r: number })[]; // where enemies can't go
   sealed: Set<number>; // hexes behind the wall of light, by index
   switchAt: { zone: string; where: string } | null; // what drops that wall
+  camps: Camp[]; // where the creatures live
+  study: string | null; // the zone with the note about the tower
+  plane: Vec | null; // the wreck
+  parts: { part: PartId; zone: string }[]; // what it is missing, and where that is
 }
 
 const LABELS: Record<BuildingKind, string> = {
   hut: 'Enter the hut', castle: 'Enter the castle', house: 'Enter the house', office: 'Enter the office',
-  tower: 'Enter the tower', home: 'Enter the ordinary house', bar: 'Enter the bar', pyramid: 'Enter the pyramid', shack: 'Enter the shack',
+  tower: 'Enter the tower', home: 'Enter the ordinary house', bar: 'Enter the bar', pyramid: 'Enter the pyramid', shack: 'Enter the shack', study: 'Enter the home with the antennas',
 };
 const EVERYTHING: Partial<Record<EnemyKind, number>> = { mutant: 3, modern: 2, zombie: 4, wolf: 2 };
 
@@ -212,6 +220,52 @@ class Region {
     this.loot(hex.biome === 'ocean' ? 20_000_000 : 11_000_000, { torch: 1 });
   }
 
+  /** The creatures' side of a biome: their base, and who else walks around in it. Its own dice again. */
+  war(seed: number, water: Overworld['water'], holes: Sinkhole[]): Camp[] {
+    const { b, hex } = this;
+    this.rng = new Rng(seed, `war${hex.index}`);
+    const { rng } = this;
+    const camps: Camp[] = [];
+    const theme = BASES[hex.biome];
+    if (theme) {
+      let p: Vec | null = null;
+      if (hex.biome === 'ocean') {
+        const deep = water.find((q) => q.deep && q.shallow.x === hex.x && q.shallow.y === hex.y)?.deep;
+        for (let i = 0; deep && !p && i < 400; i++) {
+          const q = this.spot(60, 0.05, 0.55, 1);
+          if (q && inBlob({ ...deep, r: deep.r * 0.9 }, q.x, q.y) && holes.every((s) => Math.hypot(s.x - q.x, s.y - q.y) > s.r * 0.8 + 60)) p = q;
+        }
+      } else p = this.spot(130, 0.35, 0.85, 200) ?? this.spot(80, 0.1, 0.95, 600) ?? this.spot(48, 0, 1, 2000);
+      if (p) {
+        const door = `b:${hex.index}`;
+        b.reserve({ x0: p.x - 80, y0: p.y - 80, x1: p.x + 80, y1: p.y + 80 });
+        b.paint({ k: 'lair', ...p, w: 130, h: 96, z: 4, v: hex.biome === 'ocean' ? 1 : 0, c: theme.floor });
+        b.portals.push({ id: door, ...p, label: theme.label, zone: `base:${hex.index}`, at: 'out' });
+        camps.push({ id: `base:${hex.index}`, faction: theme.faction, hex: hex.index, name: theme.name, door, ...p });
+      }
+    }
+    for (const q of this.world.buildings.values()) {
+      if (q.kind !== 'castle' || !q.id.startsWith(`${hex.index}.`)) continue;
+      camps.push({ id: `in:${q.id}:-1`, faction: 'knights', hex: hex.index, name: DUNGEON, door: `d:${q.id}`, x: q.x, y: q.y + q.h / 2 + 60 });
+    }
+    if (hex.biome === 'white') return camps;
+    // Knights turn up anywhere, and the sea has its own.
+    const group = (kind: EnemyKind, per: number, lo: number, hi: number) => {
+      let n = 0;
+      this.scatter(per, 60, (p) => {
+        for (let k = rng.int(lo, hi); k > 0; k--) {
+          const q = { x: p.x + rng.range(-80, 80), y: p.y + rng.range(-80, 80) };
+          if (this.inside(q.x, q.y) && b.free(q.x, q.y, 24)) b.spawns.push({ id: `w${hex.index}.${kind}${n++}`, ...q, kind });
+        }
+      });
+    };
+    if (hex.biome !== 'grass') group('knight', 24_000_000, 1, 2); // the start stays quiet
+    if (hex.biome === 'ocean') group('octopus', 5_000_000, 1, 2);
+    let n = 0;
+    this.scatter(12_000_000, 30, (p) => b.loot.push({ id: `w${hex.index}.l${n++}`, ...p, item: rng.pick(GEAR_IDS) }));
+    return camps;
+  }
+
   water(shallow: Blob, deep: Blob | null) {
     this.world.water.push({ shallow, deep });
   }
@@ -232,7 +286,7 @@ class Region {
       id: 'depths', x: pit.x, y: pit.y + 56, label: 'Go down into the depths', zone: 'depths:1', at: 'up',
     });
     // Every weapon and one of most other things lie around the start, for testing.
-    ([...ALL_WEAPONS, 'cure', 'medkit', 'torch', 'canteen', 'soda', 'bread', 'beans'] as const).forEach((item, i, all) => {
+    ([...ALL_WEAPONS, 'cure', 'medkit', 'torch', 'canteen', 'soda', 'bread', 'beans', ...GEAR_IDS] as const).forEach((item, i, all) => {
       const t = (i / all.length) * Math.PI * 2 - Math.PI / 2;
       b.loot.push({ id: `start.${item}`, x: start.x + Math.cos(t) * 170, y: start.y + Math.sin(t) * 170, item });
     });
@@ -752,14 +806,70 @@ export function makeOverworld(seed: number, options: WorldOptions): Overworld {
   const middle = { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 };
   const { pit } = regions.find((r) => r.hex.biome === 'grass')!;
   const towers = [...buildings.values()].filter((q) => q.kind === 'tower');
+  const camps = regions.flatMap((r) => r.war(seed, water, sinkholes));
+  const { plane, parts } = wreck(new Rng(seed, 'plane'), regions, camps, b);
+  const study = towers.length ? signalHome(new Rng(seed, 'study'), buildings, b) : null;
   const switchAt = pickLever(new Rng(seed, 'lever'), hexes, buildings, b.portals);
   return {
     ...b.finish('over', 'Outside', { outdoor: true }),
-    hexes, buildings, start, arrive, water, sinkholes, tunnelDoors, pit, middle, safe, switchAt,
+    hexes, buildings, start, arrive, water, sinkholes, tunnelDoors, pit, middle, safe, switchAt, camps, study, plane, parts,
     reach: Math.max(...hexes.hexes.map((h) => Math.hypot(h.x - middle.x, h.y - middle.y))) + hexes.outer + 200,
     spared: [{ ...pit, r: 260 }, ...towers.map((t) => ({ x: t.x, y: t.y, r: 480 }))],
     sealed: switchAt ? walledOff(hexes) : new Set(),
   };
+}
+
+/** One of the offices downtown is somebody's home instead. */
+function signalHome(rng: Rng, buildings: Map<string, Building>, b: Builder): string | null {
+  const offices = [...buildings.values()].filter((q) => q.kind === 'office');
+  if (!offices.length) return null;
+  const home = rng.pick(offices);
+  Object.assign(home, { kind: 'study', floors: 1 });
+  const look = b.features.all.find((f) => f.k === 'office' && f.x === home.x && f.y === home.y);
+  if (look) look.k = 'study';
+  const door = b.portals.find((q) => q.id === `d:${home.id}`);
+  if (door) door.label = LABELS.study;
+  return `in:${home.id}:0`;
+}
+
+/** A plane that came down long ago. What it lacks was carried off into the creatures' bases. */
+function wreck(rng: Rng, regions: Region[], camps: Camp[], b: Builder): Pick<Overworld, 'plane' | 'parts'> {
+  const places = rng.shuffle(regions.filter((r) => ['desert', 'tundra', 'forest', 'grass', 'oldtown', 'newtown'].includes(r.hex.biome)));
+  let plane: Vec | null = null;
+  let home: Region | null = null;
+  for (const size of [230, 180, 140]) {
+    for (const r of places) {
+      if (plane) break;
+      r.rng = new Rng(rng.int(1, 1e9), 'wreck');
+      plane = r.spot(size, 0.2, 0.9, 200);
+      home = r;
+    }
+  }
+  if (!plane || !home) return { plane: null, parts: [] };
+  b.line({ x: plane.x - 120, y: plane.y - 40 }, { x: plane.x + 120, y: plane.y - 40 }, 24, true);
+  b.reserve({ x0: plane.x - 210, y0: plane.y - 150, x1: plane.x + 210, y1: plane.y + 120 });
+  b.paint({ k: 'plane', x: plane.x, y: plane.y - 40, w: 330, h: 230, z: 6 });
+  // One from each base, so nobody has to clear the same one twice. Each lies where you'd expect it, if the map has such a place.
+  const site = (c: Camp) => (c.id.startsWith('in:') ? 'castle' : regions[c.hex].hex.biome);
+  const open = rng.shuffle(camps).sort((p, q) => Number(p.faction === 'deep') - Number(q.faction === 'deep') || Number(site(p) === 'downtown') - Number(site(q) === 'downtown'));
+  const parts: Overworld['parts'] = [];
+  PART_IDS.forEach((part) => {
+    const [first, ...rest] = LIKELY[part];
+    const order = rng.chance(0.65) ? [first, ...rest] : [rest[0], first, ...rest.slice(1)];
+    const place = order.find((o) => open.some((c) => site(c) === o));
+    const camp = place ? open.find((c) => site(c) === place) : open[0];
+    if (camp) {
+      open.splice(open.indexOf(camp), 1);
+      parts.push({ part, zone: camp.id });
+      return;
+    }
+    const p = home!.spot(40, 0, 1, 400);
+    if (p) {
+      parts.push({ part, zone: 'over' });
+      b.loot.push({ id: `part.${part}`, ...p, item: part });
+    }
+  });
+  return parts.length === PART_IDS.length ? { plane, parts } : { plane: null, parts: [] };
 }
 
 /** The switch is in the castle, the pyramid or the ice caverns. A map without any of them has no wall either. */

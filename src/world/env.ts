@@ -71,6 +71,36 @@ function segHits(s: Solid, seg: Seg, pad: number) {
   return lo < hi;
 }
 
+/** A way through a building or cave, as a row of close spots. Empty when there is none. */
+export function indoorWay(env: ZoneEnv, from: Vec, to: Vec): Vec[] {
+  const wide = crawl(env, from, to, 48);
+  return wide.length ? wide : crawl(env, from, to, 22); // narrow doors fall between the wide steps
+}
+function crawl(env: ZoneEnv, from: Vec, to: Vec, cell: number): Vec[] {
+  const seen = new Map<string, { p: Vec; back: string | null }>();
+  const at = (i: number, j: number) => ({ x: from.x + i * cell, y: from.y + j * cell });
+  const todo: [number, number][] = [[0, 0]];
+  seen.set('0,0', { p: at(0, 0), back: null });
+  for (let n = 0; n < todo.length && n < 12000; n++) {
+    const [i, j] = todo[n];
+    const key = `${i},${j}`;
+    const { p } = seen.get(key)!;
+    if (Math.hypot(p.x - to.x, p.y - to.y) < cell * 1.5) {
+      const path: Vec[] = [{ x: to.x, y: to.y }];
+      for (let k: string | null = key; k; k = seen.get(k)!.back) path.push(seen.get(k)!.p);
+      return path.reverse();
+    }
+    for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const k = `${i + di},${j + dj}`;
+      const q = at(i + di, j + dj);
+      if (seen.has(k) || !env.standable(q.x, q.y) || !env.clear(p, q)) continue;
+      seen.set(k, { p: q, back: key });
+      todo.push([i + di, j + dj]);
+    }
+  }
+  return [];
+}
+
 export class ZoneEnv implements Env {
   zone: Zone;
   private over: Overworld | null;
@@ -175,6 +205,7 @@ export class ZoneEnv implements Env {
   }
 
   depth(x: number, y: number): Depth {
+    if (this.zone.air) return this.zone.air.some((a) => Math.hypot(x - a.x, y - a.y) < a.r) ? 0 : 1;
     for (const w of this.over?.water ?? []) {
       if (Math.abs(x - w.shallow.x) > w.shallow.r * 1.2 || !inBlob(w.shallow, x, y)) continue;
       return w.deep && inBlob(w.deep, x, y) ? 2 : 1;

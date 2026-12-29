@@ -1,6 +1,6 @@
 // A zone is one continuous place: the overworld, a floor of a building, the tunnels or the void.
 import type { Vec } from '../sim/geometry.ts';
-import type { WeaponId } from '../sim/weapons.ts';
+import type { GearId, WeaponId } from '../sim/weapons.ts';
 import type { FoodId } from '../sim/survival.ts';
 import { Grid, around } from './grid.ts';
 import type { Box } from './grid.ts';
@@ -34,9 +34,13 @@ export interface Portal {
   locked?: string; // why it can't be used
 }
 
-export type EnemyKind = 'mutant' | 'modern' | 'zombie' | 'mummy' | 'wolf' | 'direwolf' | 'knight' | 'antlion' | 'contestant' | 'mastermind';
-export interface Spawn { id: string; x: number; y: number; kind: EnemyKind }
-export type LootId = WeaponId | 'cure' | 'medkit' | FoodId | 'soda' | 'canteen' | 'torch' | 'key';
+export type EnemyKind = 'mutant' | 'modern' | 'zombie' | 'mummy' | 'wolf' | 'direwolf' | 'knight' | 'octopus' | 'antlion' | 'contestant' | 'mastermind';
+export interface Spawn { id: string; x: number; y: number; kind: EnemyKind; chief?: boolean }
+/** What the plane is missing. */
+export type PartId = 'propeller' | 'fuel' | 'battery';
+export const PART_IDS: PartId[] = ['propeller', 'fuel', 'battery'];
+export const PART_NAMES: Record<PartId, string> = { propeller: 'propeller', fuel: 'can of aviation fuel', battery: 'aircraft battery' };
+export type LootId = WeaponId | 'cure' | 'medkit' | FoodId | 'soda' | 'canteen' | 'torch' | 'key' | GearId | PartId | 'beacon';
 export interface Loot { id: string; x: number; y: number; item: LootId }
 /** A corridor or cave room: anywhere within r of the line can be walked on. */
 export interface Walk { x1: number; y1: number; x2: number; y2: number; r: number }
@@ -60,6 +64,10 @@ export interface Zone {
   icicles: boolean;
   fires: Vec[]; // campfires: warmth, and a light for your torch
   haven: boolean; // no enemies, and your mind recovers fast
+  camp?: string; // the id of the creature base this is
+  air?: (Vec & { r: number })[]; // under water: the pockets where you can breathe
+  tint?: string; // the colour of a cave's ground
+  desk?: Vec; // papers worth reading
   lever: Vec | null; // the switch that drops the wall around downtown
   abyss: (Vec & { r: number }) | null; // the end of the depths
   /** A view of the overworld from above, painted behind the zone. */

@@ -1,7 +1,7 @@
 import * as Phaser from 'phaser';
 import { put } from '../data/storage.ts';
-import { DAY_END, DAY_START, LAST_DAY, MAX_DAY, SURVIVORS, clockText, SPECTATOR, completed, freshStory, intoWorld, oneOfEach, hostsOf, CLOCK } from '../data/types.ts';
-import type { Character, Pickup, Save, Snapshot, Story } from '../data/types.ts';
+import { DAY_END, DAY_START, LAST_DAY, MAX_DAY, MAX_STUFF, SURVIVORS, clockText, SPECTATOR, completed, freshStory, intoWorld, oneOfEach, hostsOf, CLOCK } from '../data/types.ts';
+import type { Character, Pickup, Save, Snapshot, Story, Stuff } from '../data/types.ts';
 import { CANTEEN, FOODS, FOOD_IDS, MEDKIT, TORCH_TIME, TWO_HANDED, drink, eat, emptyBag, freshVitals, rest, stepVitals } from '../sim/survival.ts';
 import type { Bag, FoodId, Vitals } from '../sim/survival.ts';
 import { AGGRO, Brain, LEASH, Squad } from '../sim/ai.ts';
@@ -13,19 +13,23 @@ import { BREAKS, nudge, readSociety } from '../minds/mind.ts';
 import type { Body, Break, Camp, Entry, EventNode, GameEvent, LoreNote, Mind, Result, Step, Talk } from '../minds/mind.ts';
 import { isAt, nearestPlace, placesOf, stageAt } from '../minds/events.ts';
 import { fill, pagesOf } from '../minds/scenes.ts';
-import { Society, TICK, freshSociety } from '../minds/society.ts';
+import { SEATS, Society, TICK, beyond, freshSociety } from '../minds/society.ts';
+import type { Quest } from '../minds/society.ts';
 import { letterView } from '../ui/letter.ts';
 import { exchangeView } from '../ui/exchange.ts';
 import { campfireView } from '../ui/campfire.ts';
 import { plainCamp, readCampReply, writeCamp } from '../minds/camp.ts';
-import { KINDS, wake } from '../sim/enemies.ts';
+import { KINDS, leaves, wake } from '../sim/enemies.ts';
+import { FACTIONS, factionOf } from '../sim/factions.ts';
+import { QUIET_DAYS, War, readWar, standings } from '../sim/war.ts';
+import type { Band } from '../sim/war.ts';
 import type { Awake } from '../sim/enemies.ts';
 import { angleTo, clamp, dist, wrap } from '../sim/geometry.ts';
 import type { Seg, Vec } from '../sim/geometry.ts';
 import { EDGE, Hazards, noDangers } from '../sim/hazards.ts';
 import type { Dangers } from '../sim/hazards.ts';
-import { ALL_WEAPONS, GUNS, isGun, isMelee } from '../sim/weapons.ts';
-import type { AttackKind } from '../sim/weapons.ts';
+import { ALL_WEAPONS, GEAR_IDS, GEAR_NAMES, GUNS, THROW, isGun, isMelee } from '../sim/weapons.ts';
+import type { AttackKind, GearId } from '../sim/weapons.ts';
 import { INFECTION_TIME, World, idleIntent, weaponOf } from '../sim/world.ts';
 import type { Cause, Fighter, Intent, SimEvent, Slot } from '../sim/world.ts';
 import { BIOMES, PLAYER_SPEED } from '../world/biomes.ts';
@@ -33,13 +37,14 @@ import type { BiomeId, PlaceId } from '../world/biomes.ts';
 import { CRATER, DOOM_DAY, MAX_CRATERS, Ship, VANISH_DAY, deadDepth, deadZone } from '../world/doom.ts';
 import type { Blast } from '../world/doom.ts';
 import { Rng } from '../world/rng.ts';
-import { ZoneEnv } from '../world/env.ts';
+import { ZoneEnv, indoorWay } from '../world/env.ts';
 import { TUNNEL_SCALE, makeZone, placeOf } from '../world/interiors.ts';
 import { holesAt, makeOverworld } from '../world/overworld.ts';
 import type { Overworld } from '../world/overworld.ts';
 import type { Box } from '../world/grid.ts';
-import type { Loot, LootId, Portal, Spawn, Zone } from '../world/zone.ts';
-import { drawAnglers, drawArrow, drawBlast, drawBlood, drawEnemy, drawFighter, drawFlame, drawHazards, drawItem, drawNote, drawRipples, drawShip, drawSkull } from '../render/actors.ts';
+import { PART_IDS, PART_NAMES } from '../world/zone.ts';
+import type { Feature, Solid, Loot, LootId, PartId, Portal, Spawn, Zone } from '../world/zone.ts';
+import { drawAnglers, drawArrow, drawBanner, drawBlast, drawBlood, drawBoom, drawEnemy, drawGadget, drawMark, drawFighter, drawFlame, drawHazards, drawItem, drawNote, drawRipples, drawShip, drawSkull } from '../render/actors.ts';
 import { Ground } from '../render/ground.ts';
 import { Light } from '../render/light.ts';
 import type { Shade } from '../render/light.ts';
@@ -54,7 +59,7 @@ import { controlsView } from '../ui/controls.ts';
 import { button, h, dialogue, show, ui } from '../ui/dom.ts';
 import { fitImage, loadPortraits } from './CutsceneScene.ts';
 import type { SceneData } from './CutsceneScene.ts';
-import { dreamLines, finaleLines, finaleOf, masterminds } from './finale.ts';
+import { aloneLines, dreamLines, finaleLines, finaleOf, flightLines, masterminds } from './finale.ts';
 import type { Line } from './finale.ts';
 
 const STEP = 1 / 120;
@@ -74,10 +79,12 @@ const TALK_RANGE = 75;
 const SHOUT_RANGE = 260; // somebody you are fighting can hear you from further away
 const EVENT_GAP = 30; // seconds between two events
 const GHOST_SPEED = 1100; // the camera of somebody who only watches
+const MAX_DROPS = 110; // weapons lying around on the whole map
+const BREATH = 15; // seconds you can stay under water
+const REPAIR = 50; // seconds of work on the plane, alone
 const BODILESS: Cause[] = ['fall', 'tentacle', 'kraken', 'sinkhole', 'crater', 'burn', 'laser', 'angler']; // deaths that leave nothing behind
 const BEAT_TIME = 4; // seconds the arrows of the hourly heartbeat stay
 const BEAT_DRIFT = 0.35; // how far off they can point, in radians. About 20 degrees
-const TETHER = 380; // how far you can stray from somebody you tag along with
 
 const DEAD_LAND = 'This area seems entirely devoid of life. What happened here? Is something preventing life from existing?';
 const TOO_FAR = 'You went too far.';
@@ -95,10 +102,13 @@ const DEATHS: Record<Cause, string> = {
   mind: 'Your mind gave out. You went insane.',
   burn: 'The dead land reached the walls. Everything went white.',
   laser: 'The sky opened, and there was only light.',
+  blast: 'The explosion got you.',
+  drowned: 'You ran out of air.',
   crater: 'The crater was much deeper than it looked. The fall killed you.',
 };
 
-interface Item { id: string | null; item: LootId; slot: Slot | null; x: number; y: number; label: Phaser.GameObjects.Text; drop: Pickup | null }
+interface Item { id: string | null; item: LootId; slot: Slot | null; x: number; y: number; label: Phaser.GameObjects.Text; drop: Pickup | null; stuff: Stuff | null }
+const label = (item: LootId) => PART_NAMES[item as PartId] ?? GEAR_NAMES[item as GearId] ?? item;
 
 export class GameScene extends Phaser.Scene {
   private save!: Save;
@@ -145,6 +155,19 @@ export class GameScene extends Phaser.Scene {
   private bed: [string, Vec] | null = null; // where you are really sleeping
   private wakeUp: (() => void) | null = null;
   private boss = false;
+  private war!: War;
+  private hull: { paint: Feature | null; solid: Solid | null } | null = null; // the plane, when it stands there
+  private way: Vec[] = []; // how raiders get from the door to the hall
+  private real = new Set<number>(); // bands that are fighters right now
+  private rows = 0; // makes the ids of a base's garrison unique
+  private fresh = false; // a restored moment: what lies around in the old world doesn't count
+  private booms: { x: number; y: number; r: number; t: number }[] = [];
+  private armed = new Set<string>(); // creatures that already threw their grenade
+  private breath = 1;
+  private fixing = false;
+  private hammered = 0; // the last day you heard somebody else work on the plane
+  private noiseT = 0;
+  private aloneT = 0;
   private warned = 0;
   private touchedWall = false;
   private awake = new Map<string, Awake>();
@@ -345,6 +368,8 @@ export class GameScene extends Phaser.Scene {
   /** Moves the player into a zone and sets it up. */
   private enterZone(id: string, at: Vec | string) {
     const zone = makeZone(this.save.seed, this.over, id) ?? this.over;
+    if (!this.fresh) this.stow();
+    this.fresh = false;
     this.bringFriends(zone);
     this.zone = zone;
     this.env = new ZoneEnv(zone);
@@ -357,6 +382,7 @@ export class GameScene extends Phaser.Scene {
     this.world = new World(0, 0, this.env);
     const old = this.player;
     const f = this.world.add({ name: old.name, team: PLAYER_TEAM, x: spot.x, y: spot.y, slots: old.slots, speed: this.pace() });
+    f.assist = true;
     Object.assign(f, { hp: old.hp, slot: old.slot, infected: old.infected, facing: old.facing, meter: old.meter });
     this.player = f;
     if (this.watching) { // only a camera, so nothing can see or touch it
@@ -373,6 +399,10 @@ export class GameScene extends Phaser.Scene {
       if (!x !== !y) return this.society.sly((x ?? y)!); // they leave the creature alone, and it leaves them alone
       return !!x && !!y && this.society.spares(x, y);
     };
+    this.world.edge = (by, to) => {
+      const [a, b] = [this.world.get(by), this.world.get(to)].map((x) => x && this.personOf(x));
+      return a && b ? this.society.edge(a, b) : 1;
+    };
     this.squad = new Squad();
     this.packs = new Map([[f.id, this.squad]]);
     this.hazards = new Hazards();
@@ -384,7 +414,17 @@ export class GameScene extends Phaser.Scene {
     this.hosts.forEach((x) => x.destroy());
     this.hosts = [];
     if (zone.abyss) this.placeHosts();
-    if (zone.id.endsWith(':top') && !this.dreaming) this.callShip();
+    if (zone.id.endsWith(':top') && !this.dreaming) {
+      if (!this.over.study) this.callShip();
+      else if (!this.story.ship && this.story.beacon !== this.save.playerId) this.flavour('Nothing up here but wind. In the middle of the roof there is a socket, as if something belongs in it. The cable that runs from it leads down to one of the buildings.');
+    }
+    this.breath = 1;
+    this.fixing = false;
+    this.booms = [];
+    this.armed.clear();
+    this.real.clear();
+    this.way = [];
+    if (zone.camp) this.garrison(zone);
     if (zone.id === 'void') this.hazards.enterVoid(spot);
     this.awake.clear();
     this.asleep.clear();
@@ -395,6 +435,12 @@ export class GameScene extends Phaser.Scene {
     this.items = [];
     for (const l of zone.loot) if (!this.taken.has(l.id)) this.addItem(l.item, null, l, l.id);
     for (const d of this.drops) if (d.zone === zone.id) this.addItem(d.weapon.id, d.weapon, d, null, d);
+    for (const s of this.story.stuff) if (s.zone === zone.id) this.addItem(s.item, null, s, null, null, s);
+    for (const l of this.story.laid) {
+      if (l.zone !== zone.id) continue;
+      const mine = l.owner === this.save.playerId && !this.watching;
+      this.world.gadgets.push({ kind: l.kind, zone: l.zone, owner: l.owner, by: mine ? f.id : -1, team: mine ? PLAYER_TEAM : -1, t: 9, x: l.x, y: l.y, vx: 0, vy: 0 });
+    }
     if (this.story.keyAt?.zone === zone.id) this.addItem('key', null, this.story.keyAt, null);
     this.people.forEach((p) => p.destroy());
     this.people = [];
@@ -407,6 +453,564 @@ export class GameScene extends Phaser.Scene {
     this.outside = false;
     this.cam = { x: f.x, y: f.y };
     this.playerImg.setPosition(f.x, f.y);
+  }
+
+  /** Mines and traps stay where they are when you leave. */
+  private stow() {
+    if (!this.world || !this.zone) return;
+    this.story.laid = [...this.story.laid.filter((l) => l.zone !== this.zone.id),
+      ...this.world.gadgets.flatMap((g) => (g.kind === 'grenade' ? [] : [{ kind: g.kind, zone: g.zone, owner: g.owner, x: g.x, y: g.y }]))].slice(-200);
+  }
+
+  // ---------- the creatures' war ----------
+
+  /** Fills a base with whoever holds it. */
+  private garrison(zone: Zone) {
+    const hold = this.war.hold(zone.id);
+    const posts = zone.spawns;
+    zone.spawns = [];
+    if (!hold.owner || this.day >= VANISH_DAY) return;
+    const row = ++this.rows;
+    const post = (k: number, chief = false) => {
+      const at = posts[chief ? 0 : 1 + (k % (posts.length - 1))];
+      const off = k >= posts.length - 1 ? 34 : 0;
+      const spot = this.env.standable(at.x + off, at.y) ? { x: at.x + off, y: at.y } : { x: at.x, y: at.y };
+      zone.spawns.push({ id: `hold:${row}.${chief ? 'chief' : k}`, ...spot, kind: chief ? FACTIONS[hold.owner!].kinds[0] : this.war.kindOf(hold.owner!, k), ...(chief ? { chief } : {}) });
+    };
+    if (hold.chief) post(0, true);
+    for (let k = 0; k < hold.men; k++) post(k);
+  }
+
+  private wage(state: unknown) {
+    this.war = new War(this.over, readWar(state, this.over), {
+      // The grasslands stay quiet for the first two days, and later nobody goes through them without a reason.
+      route: (a, b) => this.society.nav.search(a, b, (p) => (this.over.hexes.at(p.x, p.y)?.biome !== 'grass' ? 1 : this.day <= QUIET_DAYS ? 40 : 2.5)),
+      side: (p) => {
+        if (this.deadAt(p) > 0) return null;
+        return this.overEnv.walled && this.over.sealed.has(this.over.hexes.at(p.x, p.y)?.index ?? -1) ? 'in' : 'out';
+      },
+      now: () => ({ day: this.day, minutes: this.minutes }),
+      real: (id) => this.real.has(id),
+      inside: () => (this.zone.camp ? this.zone.id : null),
+      tell: (text) => {
+        this.say(text, 4);
+        this.noise('horn');
+      },
+      rng: Math.random,
+    });
+  }
+
+  /** Bands close to you are real fighters. Everybody else is a number on the map. */
+  private bands() {
+    const p = this.player;
+    const outside = this.zone === this.over;
+    const members = (id: number) => [...this.awake].filter(([k]) => k.startsWith(`war:${id}:`)).map(([, e]) => e);
+    const gone = (b: Band) => { // in through the door of a base
+      const at = b.target && this.war.camp(b.target);
+      return !!at && (b.job === 'raid' || b.job === 'home') && dist(b, at) < 170;
+    };
+    for (const b of [...this.war.state.bands]) {
+      const mine = members(b.id);
+      if (mine.length) {
+        if (outside) {
+          b.x = mine.reduce((n, e) => n + e.me.x, 0) / mine.length;
+          b.y = mine.reduce((n, e) => n + e.me.y, 0) / mine.length;
+        }
+        const busy = mine.some((e) => e.brain!.alert);
+        const far = mine.every((e) => dist(e.me, p) > SLEEP);
+        if (outside && (far || (!busy && gone(b)))) {
+          for (const e of mine) this.dismiss(e.spawn.id);
+          this.real.delete(b.id);
+          continue;
+        }
+        const to = outside ? this.war.heading(b) : null;
+        const end = this.way[this.way.length - 1];
+        const done = !outside && end && mine.find((e) => !e.brain!.alert && dist(e.me, end) < 130);
+        const rest = done && this.zone.spawns.filter((s) => dist(this.awake.get(s.id)?.me ?? s, done.me) > 160).sort((x, y) => dist(x, done.me) - dist(y, done.me))[0];
+        if (done && rest) this.way = indoorWay(this.env, done.me, this.awake.get(rest.id)?.me ?? rest); // on to the next room
+        for (const e of mine) {
+          e.brain!.march = outside ? to : this.ahead(e.me);
+          if (outside && !to && b.job !== 'guard') e.brain!.home = { x: b.x, y: b.y };
+        }
+        continue;
+      }
+      if (this.day >= VANISH_DAY) continue;
+      let at: Vec | null = null;
+      if (outside && dist(b, p) < WAKE && !gone(b)) at = b;
+      else if (this.zone.camp && b.job === 'raid' && b.target === this.zone.id && gone(b)) {
+        // They followed the noise in here, or came for the same thing as you.
+        at = this.zone.portals[0];
+        const goal = this.zone.spawns.find((s) => s.chief) ?? this.zone.spawns[0];
+        this.way = goal ? indoorWay(this.env, at, goal) : [];
+        this.say(`${FACTIONS[b.faction].name} are storming in!`, 4);
+        this.noise('horn');
+      }
+      if (!at) continue;
+      if (outside && this.deadAt(at) > 0) continue;
+      for (let k = 0; k < b.men; k++) {
+        let spot: Vec | null = null;
+        for (let t = 0; t < 14 && !spot; t++) {
+          const a = k * 2.4 + t * 0.9;
+          const r = 26 + k * 15 + t * 9;
+          const q = { x: at.x + Math.cos(a) * r, y: at.y + Math.sin(a) * r };
+          if (this.env.standable(q.x, q.y) && this.env.clear(at, q)) spot = q;
+        }
+        const e = wake(this.world, { id: `war:${b.id}:${k}`, ...(spot ?? at), kind: this.war.kindOf(b.faction, k) });
+        this.enlist(e);
+      }
+      this.real.add(b.id);
+    }
+    for (const id of this.real) if (!members(id).length) this.real.delete(id);
+  }
+
+  /** The farthest spot on the way to the hall that somebody can walk straight to. */
+  private ahead(me: Fighter): Vec | null {
+    const { way } = this;
+    let near = 0;
+    way.forEach((p, i) => { if (dist(p, me) < dist(way[near], me)) near = i; });
+    for (let i = Math.min(way.length - 1, near + 7); i > near; i--) if (this.env.clear(me, way[i])) return way[i];
+    return dist(way[near] ?? me, me) > 30 ? way[near] : null;
+  }
+
+  /** One of the creatures at war fell, wherever that was. */
+  private casualty(key: string, e: Awake) {
+    const [what, id] = key.split(':');
+    const { camp } = this.zone;
+    const before = camp && this.war.hold(camp).owner;
+    if (what === 'war' && this.war.band(Number(id))) this.war.lostFromBand(Number(id));
+    else if (camp) {
+      this.war.lostFromBase(camp, !!e.spawn.chief);
+      this.zone.spawns = this.zone.spawns.filter((s) => s.id !== key);
+    }
+    const now = camp && this.war.hold(camp).owner;
+    if (!camp || !now || now === before) return;
+    // The attackers won in front of your eyes. One of them takes over.
+    const next = [...this.awake].find(([k, x]) => k.startsWith('war:') && x.me.state !== 'dead' && factionOf(x.spawn.kind) === now)?.[1];
+    if (!next) return;
+    next.spawn = { ...next.spawn, chief: true };
+    next.me.big = true;
+    next.me.name = FACTIONS[now].chief;
+    next.me.hp = next.me.maxHp *= 2;
+    const hold = this.war.hold(camp);
+    hold.men = Math.max(0, hold.men - 1);
+  }
+
+  /** Modern mutants carry a grenade now and then, and so do some people. */
+  private lob() {
+    for (const [key, e] of this.awake) {
+      const person = key.startsWith('c:') ? key.slice(2) : null;
+      if ((!person && e.spawn.kind !== 'modern') || !e.brain || e.me.state !== 'idle' || this.armed.has(key)) continue;
+      // Whether they have one is decided once a day for people, and once for each creature.
+      const has = new Rng(this.save.seed, `lob:${key}:${person ? this.day : 0}`).next() < (person ? (this.day > 1 ? 0.25 : 0) : 0.35);
+      if (!has) {
+        this.armed.add(key);
+        continue;
+      }
+      let to: Fighter | undefined;
+      if (person) {
+        const foe = this.society.after(person);
+        to = foe === this.save.playerId ? this.player : foe ? this.awake.get(`c:${foe}`)?.me : this.threatTo(person) ?? undefined;
+      } else if (e.brain.alert) {
+        const id = [...this.packs].find(([, q]) => q.brains.includes(e.brain!))?.[0];
+        to = id === undefined ? undefined : this.world.get(id);
+      }
+      if (!to || to.state === 'dead' || to.hidden) continue;
+      const d = dist(to, e.me);
+      if (d < 190 || d > THROW.range || !this.world.sees(e.me, to) || Math.random() > 0.2) continue;
+      if (this.world.fighters.some((f) => f !== to && f !== e.me && f.state !== 'dead' && dist(f, to!) < 150 && (f.team === e.me.team || (person && this.world.spares?.(e.me, f))))) continue;
+      this.armed.add(key);
+      this.world.place(e.me, 'grenade', this.zone.id, person, to);
+      this.noise('swing', e.me);
+      if (dist(to, this.player) < 200) this.say('Grenade!');
+    }
+  }
+
+  // ---------- things to throw and lay ----------
+
+  private useGear(kind: GearId) {
+    const { gear } = this.bag;
+    const p = this.player;
+    if (!gear[kind]) return this.say(`You don't have a ${GEAR_NAMES[kind]}`);
+    if ((p.state !== 'idle' && p.state !== 'roll') || p.depth === 2) return;
+    gear[kind]--;
+    let at: Vec = p;
+    if (kind === 'grenade') {
+      const ptr = this.input.activePointer;
+      const far = this.controls.settings.aim === 'keys' ? 270 : dist(p, this.cameras.main.getWorldPoint(ptr.x, ptr.y));
+      const d = clamp(far, 60, THROW.range);
+      at = { x: p.x + Math.cos(this.aim) * d, y: p.y + Math.sin(this.aim) * d };
+    }
+    this.world.place(p, kind, this.zone.id, this.save.playerId, at);
+    this.noise(kind === 'grenade' ? 'swing' : 'clash');
+    if (kind !== 'grenade') this.say(`You ${kind === 'mine' ? 'laid a mine' : 'set a bear trap'}. It won't go off for you`);
+  }
+
+  /** Leaves something on the ground that stays there. */
+  private leaveItem(item: LootId, at: Vec, zone = this.zone.id) {
+    const s: Stuff = { item, x: Math.round(at.x), y: Math.round(at.y), zone };
+    this.story.stuff.push(s);
+    while (this.story.stuff.length > MAX_STUFF) {
+      const old = this.story.stuff.find((x) => x.item !== 'beacon' && !PART_IDS.includes(x.item as PartId));
+      if (!old) break;
+      this.forget(old);
+    }
+    if (zone === this.zone.id) this.addItem(item, null, s, null, null, s);
+  }
+
+  private forget(s: Stuff | Pickup) {
+    this.story.stuff = this.story.stuff.filter((x) => x !== s);
+    this.drops = this.drops.filter((x) => x !== s);
+    this.items = this.items.filter((i) => {
+      if (i.stuff !== s && i.drop !== s) return true;
+      i.label.destroy();
+      return false;
+    });
+  }
+
+  // ---------- the tower and the plane ----------
+
+  /** Picks the creature that carries the beacon. */
+  private mark() {
+    const { over, story } = this;
+    const from = this.mapSpot();
+    const open = over.spawns.filter((s) => s.kind !== 'antlion' && s.kind !== 'octopus' && !this.killed.has(s.id) && this.deadAt(s) <= 0 && !this.awake.has(s.id));
+    const good = open.filter((s) => dist(s, from) > 2500 && dist(s, from) < 11000);
+    const list = good.length ? good : open;
+    const s = list[Math.floor(Math.random() * list.length)];
+    if (s) {
+      story.marked = { id: s.id, kind: s.kind, x: s.x, y: s.y };
+      this.asleep.delete(s.id);
+    } else this.leaveItem('beacon', this.refuge(from), 'over'); // nothing is left to carry it
+  }
+
+  private readDesk() {
+    const you = this.save.playerId;
+    const first = !this.story.studied;
+    if (first) {
+      this.story.studied = true;
+      this.mark();
+      this.society.record('key', `${this.society.name(you)} found out how to call what lives in the clouds.`, [you]);
+      this.society.did('tower', null, 'found out what the tower is for');
+    }
+    const m = this.story.marked;
+    const where = m ? BIOMES[this.over.hexes.locate(m.x, m.y).hex.biome].toLowerCase() : null;
+    this.readNote({ title: 'Log of the signal keeper', by: null, place: null, x: null, y: null, read: true, from: null,
+      text: `Night 211. The tower isn't a lookout. It's an antenna. The socket on the roof wants the beacon, and without it you can climb up there and wave your arms all you like. They don't look down for one person.\n\nNight 214. I plugged it in for four seconds. The clouds moved. I pulled it out again and I haven't slept since.\n\nNight 219. It's gone. One of those things got in while I was hiding under the bed. It took the beacon and nothing else, as if it liked the humming. I put a tracer in the casing long ago, so I can see it walk around on my map all night.\n\nIf you are reading this and you still want to be seen by them: follow the tracer. ${m ? `(The dot on the map is a ${KINDS[m.kind].name}, last seen here: ${where}. You copy it onto your own map.)` : this.story.beacon || this.story.ship ? '(The dot on the map has stopped moving.)' : '(The dot on the map doesn\'t move anymore. Whatever carried it has dropped it. You copy the spot onto your own map.)'}` });
+  }
+
+  /** What another contestant still has to do for the tower. */
+  private quest(id: string): Quest | null {
+    const { story, over } = this;
+    if (!over.study || story.beacon === id) return null;
+    const none: Quest = { kind: 'none', at: over.start };
+    if (story.ship || story.beacon) return none;
+    if (!story.studied) {
+      const door = over.portals.find((p) => p.zone === over.study);
+      return door ? { kind: 'study', at: door } : none;
+    }
+    if (story.marked) {
+      const e = this.awake.get(story.marked.id);
+      return { kind: 'marked', at: e ? e.me : story.marked };
+    }
+    const lies = story.stuff.find((s) => s.item === 'beacon' && s.zone === 'over');
+    return lies ? { kind: 'beacon', at: lies } : none;
+  }
+
+  private quested(id: string, kind: Quest['kind']) {
+    const { story } = this;
+    const m = this.society.mind(id);
+    if (kind === 'study' && !story.studied) {
+      story.studied = true;
+      this.mark();
+      this.society.record('key', `${this.society.name(id)} found out how to call what lives in the clouds.`, [id]);
+    } else if (kind === 'marked' && story.marked && !this.awake.has(story.marked.id)) { // close to you they really have to fight it
+      if (Math.random() < 0.55) {
+        this.killed.add(story.marked.id);
+        story.marked = null;
+        story.beacon = id;
+        this.society.record('key', `${this.society.name(id)} took the beacon from a creature.`, [id]);
+      } else if (m) m.hp = Math.max(10, m.hp - 35);
+    } else if (kind === 'beacon') {
+      const s = story.stuff.find((x) => x.item === 'beacon');
+      if (!s) return;
+      this.forget(s);
+      story.beacon = id;
+      this.society.record('key', `${this.society.name(id)} found the beacon for the tower.`, [id]);
+    }
+  }
+
+  /** Something to do at the wreck. */
+  private atPlane(): { text: string; use: () => void } | null {
+    const at = this.over.plane;
+    const { plane, carrying } = this.story;
+    if (!at || this.zone !== this.over || plane.state === 'gone' || dist(at, this.player) > 135) return null;
+    const missing = PART_IDS.filter((p) => !plane.parts.includes(p));
+    const fits = carrying.filter((p) => missing.includes(p));
+    if (fits.length) {
+      return { text: `fit the ${PART_NAMES[fits[0]]} to the plane`, use: () => {
+        plane.seen = true;
+        plane.parts.push(fits[0]);
+        this.story.carrying = carrying.filter((p) => p !== fits[0]);
+        this.noise('clash');
+        const left = missing.length - 1;
+        this.say(left ? `It fits. Still missing: ${missing.filter((p) => p !== fits[0]).map((p) => PART_NAMES[p]).join(', ')}` : 'Everything is there. Now it has to be put back together', 4);
+      } };
+    }
+    if (missing.length) {
+      return { text: 'look at the plane', use: () => {
+        plane.seen = true;
+        const where = missing.map((p) => {
+          const z = this.over.parts.find((q) => q.part === p)?.zone;
+          return `the ${PART_NAMES[p]}${z && z !== 'over' ? ` (${this.war.camp(z).name.toLowerCase()})` : ' (somewhere close by)'}`;
+        });
+        this.flavour(`An old plane. It could fly again, but creatures have carried parts of it into their homes. The tracks are still there. Missing: ${where.join(', ')}. The map shows where to look.`);
+      } };
+    }
+    if (plane.state === 'ready') return { text: 'climb into the plane', use: () => this.boardPlane() };
+    if (this.fixing) return null;
+    return { text: plane.work > 0 ? 'go on repairing the plane' : 'repair the plane (this will be loud)', use: () => {
+      this.fixing = true;
+      this.noiseT = 4;
+      this.say('Stay close to the plane until it is done', 4);
+    } };
+  }
+
+  /** Hammering, and an engine that coughs. Everything around hears it. */
+  private repair() {
+    const { plane } = this.story;
+    const at = this.over.plane;
+    if (!at || plane.state !== 'broken') return;
+    if (this.fixing && (this.zone !== this.over || dist(at, this.player) > 230)) {
+      this.fixing = false;
+      this.say('You stopped working on the plane');
+    }
+    const others = this.society.menders();
+    if (!this.fixing && !others.length) return;
+    const hands = this.society.state.minds.filter((m) => others.includes(m) || (this.fixing && m.withPlayer && !m.inside && dist(m, at) < 400)).length - (this.fixing ? 0 : 1);
+    plane.work = Math.min(1, plane.work + ((1 + 0.4 * Math.min(3, hands)) * 0.25) / REPAIR);
+    this.noiseT -= 0.25;
+    if (this.noiseT <= 0) {
+      this.noiseT = 15;
+      const here = this.zone === this.over && dist(at, this.player) < 1500;
+      this.noise(plane.work > 0.5 ? 'engine' : 'clash', this.fixing ? null : at);
+      const coming = this.war.rally(at, plane.work > 0.5 ? 2 : 1);
+      if (this.fixing && coming) this.say('Something heard that. They are coming', 4);
+      else if (!this.fixing && this.hammered !== this.day) {
+        this.hammered = this.day;
+        this.say(here ? 'Somebody is hammering on metal close by' : 'Far away, somebody is hammering on metal', 4);
+      }
+      // Close to you the creatures really have to get there.
+      if (coming && !here) for (const m of others) if (!this.awake.has(`c:${m.id}`) && Math.random() < 0.5) this.society.harried(m);
+    }
+    if (plane.work < 1) return;
+    plane.state = 'ready';
+    if (!this.fixing) {
+      const names = others.map((m) => this.society.name(m.id));
+      this.noise('engine');
+      this.society.omen('engine');
+      this.society.flock(at);
+      this.society.mended(others);
+      this.society.record('event', `${names.join(' and ')} got the old plane to work.`, others.map((m) => m.id));
+      this.flavour(`${this.watching ? names.join(' and ') : 'Somebody'} got an engine to run. It coughs, catches, and roars, and the whole map must have heard it. Whoever that is won't wait for long.`);
+      return;
+    }
+    this.fixing = false;
+    this.noise('engine');
+    this.society.omen('engine');
+    this.society.flock(this.over.plane!);
+    this.society.record('event', `${this.society.name(this.save.playerId)} got the old plane to work.`, [this.save.playerId]);
+    this.flavour('The engine catches, coughs, and runs. They must have heard it on the whole map. Others may want a seat, and not all of them will ask.');
+  }
+
+  /** Whoever stands at the plane and has nothing against you. */
+  private passengers(): Mind[] {
+    return this.society.state.minds.filter((m) => !m.mad && !m.inside && !m.noticed.includes('noseat') && dist(this.awake.get(`c:${m.id}`)?.me ?? m, this.over.plane!) < 420 && m.bonds[this.save.playerId]?.relation !== 'hostile'
+      && (m.withPlayer || m.party || m.plan[m.step]?.do === 'board')).sort((a, b) => Number(!!b.withPlayer) - Number(!!a.withPlayer));
+  }
+
+  private boardPlane() {
+    if (this.society.row) return this.say('Not while they are fighting over it');
+    if (this.hunters > 0) return this.say('Not while something is after you');
+    const pilot = this.society.state.minds.find((m) => m.noticed.includes('built') && this.passengers().includes(m));
+    if (pilot) return this.society.playerOut ? this.say('You have given up your seat') : this.askSeat(pilot);
+    this.pickSeats(this.passengers().slice(0, SEATS).map((m) => m.id));
+  }
+
+  /** It is your plane, so you decide who gets a seat. */
+  private pickSeats(chosen: string[]) {
+    const all = this.passengers().map((m) => m.id);
+    const aboard = chosen.filter((id) => all.includes(id));
+    const names = (list: string[]) => list.map((id) => this.society.name(id)).join(', ');
+    this.paused = true;
+    this.controls.release();
+    const toggle = (id: string) => {
+      if (aboard.includes(id)) this.pickSeats(aboard.filter((x) => x !== id));
+      else if (aboard.length < SEATS) this.pickSeats([...aboard, id]);
+    };
+    this.overlay('The plane', `The engine is running. ${all.length ? `There are ${SEATS} seats besides yours, and ${names(all)} want${all.length > 1 ? '' : 's'} to come. Choose who does.` : 'Nobody is here to come with you.'} There is no telling what lies behind the white, and there is only fuel for one try.`,
+      ...all.map((id) => {
+        const b = button(`${aboard.includes(id) ? '\u2713 ' : ''}${this.society.name(id)}: ${aboard.includes(id) ? 'comes along' : 'stays here'}`, () => toggle(id));
+        b.disabled = !aboard.includes(id) && aboard.length >= SEATS;
+        return b;
+      }),
+      button(aboard.length ? `Take off with ${names(aboard)}` : 'Take off alone', () => this.launch(aboard, all.filter((id) => !aboard.includes(id))), 'primary'),
+      button('Not yet', () => this.resume()));
+  }
+
+  private speech(lines: { id: string; text: string }[]): Line[] {
+    return lines.map((l) => ({ who: this.save.config.contestants.find((c) => c.id === l.id) ?? null, text: l.text }));
+  }
+
+  /** The others hear what you decided. Unless somebody won't stand for it, you take off. */
+  private launch(aboard: string[], left: string[]) {
+    const { society } = this;
+    const { lines, begs, grab } = society.plea(this.save.playerId, aboard, left);
+    this.hud.overlay.replaceChildren();
+    this.talk(this.speech(lines.filter((l) => !begs.includes(l.id))), () => {
+      this.scripted = false;
+      if (grab) {
+        this.resume();
+        society.startRow(grab.by, grab.target);
+        return;
+      }
+      const plead = (i: number) => {
+        const m = society.mind(begs[i] ?? '');
+        if (!m) return this.fly(aboard.map((id) => society.mind(id)).filter((x): x is Mind => !!x));
+        this.answer(m.id, lines.find((l) => l.id === m.id)!.text, [
+          ['There is no seat for you. I\'m sorry.', () => plead(i + 1)],
+          [aboard.length < SEATS ? 'Alright. Get in.' : 'Alright. Somebody else has to stay, then.', () => {
+            if (aboard.length >= SEATS) return this.pickSeats(aboard);
+            aboard.push(m.id);
+            plead(i + 1);
+          }],
+        ]);
+      };
+      plead(0);
+    });
+  }
+
+  /** Somebody says something, and you have to answer. */
+  private answer(id: string, says: string, options: [string, () => void][]) {
+    this.paused = true;
+    this.controls.release();
+    this.noise('talk', null, this.voice(id));
+    this.hud.overlay.replaceChildren(h('div', { class: 'talk choices' }, dialogue(this.society.who(id), h('p', { class: 'says' }, says), h('div', { class: 'answers' }, ...options.map(([text, go]) => button(text, go))))));
+    this.hud.overlay.querySelector('button')?.focus();
+  }
+
+  /** It is somebody else's plane, and they decide. You can still beg, make room, argue or fight. */
+  private askSeat(pilot: Mind, tried: string[] = []) {
+    const { society } = this;
+    const me = this.save.playerId;
+    const { aboard, left } = society.seating(pilot, true);
+    const name = (id: string) => society.name(id);
+    const both = (ids: string[]) => ids.map(name).join(' and ');
+    const go = () => this.fly([pilot, ...aboard.filter((id) => id !== me).map((id) => society.mind(id)!)]);
+    const again = (what: string) => {
+      const said = society.spoken;
+      society.spoken = [];
+      this.talk(this.speech(said), () => {
+        this.scripted = false;
+        if (society.row) this.resume();
+        else this.askSeat(pilot, [...tried, what]);
+      });
+    };
+    const others = aboard.filter((id) => id !== me);
+    const quit = (to: string | null) => {
+      society.forgo(to);
+      this.resume();
+    };
+    if (aboard.includes(me)) {
+      if (!left.length) return go();
+      return this.answer(pilot.id, `We can't take everybody. There is no seat for ${both(left)}.`, [
+        ['Then we go without them.', () => {
+          const { lines, grab } = society.plea(pilot.id, aboard, left);
+          this.talk(this.speech(lines), () => {
+            this.scripted = false;
+            if (!grab) return go();
+            this.resume();
+            society.startRow(grab.by, grab.target);
+          });
+        }],
+        ...left.slice(0, 2).map((id): [string, () => void] => [`${name(id)} can have my seat.`, () => quit(id)]),
+        ...(tried.includes('swap') ? [] : others.slice(-2).map((id): [string, () => void] => [`Leave ${name(id)} here, and take ${name(left[0])}.`, () => {
+          const yes = society.swap(pilot, id, left[0]);
+          society.spoken.unshift({ id: pilot.id, text: yes ? `...Fine. ${name(id)}, you heard it.` : `No. ${name(id)} is coming. That isn't yours to decide.` });
+          again('swap');
+        }])),
+        ['Wait. Not yet.', () => this.resume()],
+      ]);
+    }
+    this.answer(pilot.id, `It's full. ${both(aboard)} ${aboard.length > 1 ? 'have' : 'has'} the seats. I'm sorry.`, [
+      ...(tried.includes('beg') ? [] : [['Please. Don\'t leave me here.', () => {
+        const yes = society.beseech(pilot);
+        society.spoken.unshift(yes ?? { id: pilot.id, text: 'I can\'t. There is nothing I can do. Don\'t look at me like that.' });
+        again('beg');
+      }] as [string, () => void]]),
+      ['Then go. Get out of here.', () => quit(null)],
+      ...others.slice(-2).map((id): [string, () => void] => [`[Attack] I'm taking ${name(id)}'s seat.`, () => {
+        this.resume();
+        society.startRow(me, id);
+      }]),
+      ['Wait. Not yet.', () => this.resume()],
+    ]);
+  }
+
+  private fly(aboard: Mind[]) {
+    const you = this.save.playerId;
+    const who = aboard.map((m) => this.save.config.contestants.find((c) => c.id === m.id)!);
+    const traitor = aboard.find((m) => m.moral < 28);
+    const rest = this.society.state.minds.filter((m) => !aboard.includes(m));
+    const left = rest.filter((m) => m.withPlayer || this.passengers().includes(m)).map((m) => this.society.name(m.id));
+    this.story.plane.state = 'gone';
+    this.placePlane();
+    this.noise('engine');
+    this.society.record('event', `${this.society.name(you)} took off in the plane${aboard.length ? ` with ${aboard.map((m) => this.society.name(m.id)).join(' and ')}` : ', alone'}.`, [you, ...aboard.map((m) => m.id)]);
+    this.hud.overlay.replaceChildren();
+    this.paused = this.scripted = true;
+    this.cameras.main.flash(3500, 255, 255, 255);
+    const cruel = traitor && this.save.config.contestants.find((c) => c.id === traitor.id)!;
+    this.talk(flightLines(who, cruel ?? null, left), () => {
+      this.paused = this.scripted = true;
+      if (cruel) this.end('One seat too many', `${cruel.name} never wanted to share. The door was open for only a moment. The plane went on without you, and it didn't get anywhere either.`);
+      else this.end('You flew away', `${rest.length ? `Behind you, ${rest.length === 1 ? `${this.society.name(rest[0].id)} was` : `${rest.length} people were`} still alive. ` : ''}The needle stands at empty. Below you is a ring of people in the grass, and they are just waking up. You land, because there is nowhere else to land.`);
+    });
+  }
+
+  /** Somebody took the plane while you were away. */
+  private stolen(id: string, riders: string[]) {
+    const { plane } = this.story;
+    if (plane.state !== 'ready') return;
+    plane.state = 'gone';
+    this.placePlane();
+    this.noise('engine');
+    // Whoever travels with them gets in too.
+    const aboard = [id, ...riders];
+    const names = aboard.map((x) => this.society.name(x)).join(' and ');
+    this.society.record('event', `${names} took the plane and flew into the white.`, aboard);
+    for (const x of aboard) this.swallowed(x, { ...this.over.plane! });
+    this.society.grounded();
+    this.society.abandoned(aboard);
+    this.flavour(`An engine howls. The plane climbs over the map, turns towards the white, and goes in. ${names} left${this.watching ? '' : ' without you'}. You never hear it come down.`);
+  }
+
+  /** Everybody else is dead. */
+  private crown() {
+    this.story.crowned = true;
+    const kills = this.society.state.log.filter((e) => e.kind === 'kill' && e.who[0] === this.save.playerId).length;
+    const cast = this.day >= VANISH_DAY ? [] : hostsOf(this.save.config);
+    this.talk(aloneLines(cast, kills, this.save.config.contestants.length - 1), () => {
+      this.paused = this.scripted = true;
+      this.overlay('The last one', 'You are the only one left. That is what winning looks like. Do you take your prize?',
+        button('Take the prize', () => this.end('You won', cast.length
+          ? `They shake your hand. They give you new clothes, and a list of names, and a chair at the edge of the grass. In the morning a new ring of people wakes up. One of them looks right at you and asks what is going on. You hear yourself start the speech.`
+          : 'Nobody comes to give it to you. You sit down in the grass where it started, and count the places where the others stood.'), 'primary'),
+        button('Refuse, and keep going', () => {
+          this.scripted = false;
+          this.resume();
+          this.flavour('"As you like," says the wind, or somebody in it. "It is all yours." It is very quiet now.');
+        }));
+    });
   }
 
   /** Companions come through the door with you. Somebody you follow waits outside, unless they went in first. */
@@ -440,6 +1044,7 @@ export class GameScene extends Phaser.Scene {
   private doorstep(id = this.zone.id): Vec | null {
     const [kind, which] = id.split(':');
     if (kind === 'cave') return this.over.portals.find((p) => p.id === `c:${which}`) ?? null;
+    if (kind === 'base') return this.war.camp(id) ?? null;
     const b = kind === 'in' ? this.over.buildings.get(which) : undefined;
     return b && b.kind !== 'tower' ? b : null;
   }
@@ -451,7 +1056,7 @@ export class GameScene extends Phaser.Scene {
   /** Why a way in or out can't be used right now, if it can't. */
   private lockOf(p: Portal): string | null {
     if (p.locked) return p.locked;
-    if (p.id === 'depths' && !this.story.opened) return `A heavy grate. It opens when ${SURVIVORS} or fewer contestants are left. There are ${this.alive()}.`;
+    if (p.id === 'depths' && !this.story.opened) return `A heavy grate. It opens when ${SURVIVORS} or fewer contestants are left. ${this.society.state.alive ? `Last night there were ${this.society.state.alive}.` : 'Nobody has told you yet how many there are.'}`;
     if (this.zone === this.over || this.zone.id === 'tunnels') {
       const door = this.over.tunnelDoors.find((d) => d.id === p.id);
       if (door && this.deadAt(door) > 0) return 'The tunnel has caved in. It will never open again.';
@@ -463,6 +1068,9 @@ export class GameScene extends Phaser.Scene {
     const step = this.doorstep(p.zone);
     if (step && this.deadAt(step) > 0) return 'There is only white light behind it.';
     if (kind === 'in' && this.over.buildings.get(which)?.kind === 'tower' && !this.story.hasKey && !this.keyNear()) {
+      // Somebody who died today without you noticing doesn't get given away here.
+      const { bodies, known } = this.society.state;
+      if (bodies.some((b) => b.day === this.day && !known.includes(b.id))) return 'Locked. One of the other contestants should have the key.';
       return this.story.keyAt ? 'Locked. The key fell where its owner died.' : this.society.mind(this.society.state.key ?? '') ? 'Locked. One of the other contestants has the key.' : 'Locked. Whoever had the key is dead. It must still be on the body.';
     }
     return null;
@@ -475,7 +1083,7 @@ export class GameScene extends Phaser.Scene {
     this.society.rush();
     this.flavour(how === 'laser' ? 'The beam tore the grate off the depths. The way down is open.'
       : how === 'late' ? 'Every sound has stopped. Every enemy is gone. In the grasslands, the way down stands open.'
-        : `${this.alive()} contestants left. Somewhere in the grasslands, a grate slides open.`);
+        : 'Somewhere in the grasslands, a grate slides open.');
     if (this.zone === this.over) {
       this.people.forEach((x) => x.destroy());
       this.people = [];
@@ -500,21 +1108,38 @@ export class GameScene extends Phaser.Scene {
     const who = this.save.config.contestants.find((c) => c.id === id)!;
     const left = this.alive();
     const saw = you || this.watching || killer === this.save.playerId || (here && dist(at, this.player) < 700);
-    const dead = saw ? `${who.name} is dead` : 'Somewhere, somebody has died';
+    const dead = `${who.name} is dead`;
     if (saw && !you) this.shock(killer === this.save.playerId ? 10 : 8);
-    this.noise('toll');
+    // Nobody hears about a death they didn't see. The dream at night has the number.
+    const report = (text: string) => { if (saw) this.say(this.watching ? `${text}. ${left} left.` : text); };
+    if (saw) this.noise('toll');
     // The key stays on the body until somebody searches it. Without a body to reach, it falls somewhere safe.
     const { state } = this.society;
     const spot = here && this.zone !== this.over ? at : this.outOfHoles(this.over.hexes.at(at.x, at.y) ? at : this.over.arrive[this.over.hexes.locate(at.x, at.y).hex.index]);
     if (state.key === id && state.bodies.some((b) => b.id === id) && dist(spot, at) < 5) {
-      this.say(saw ? `${dead}. Something metal glints on the body. ${left} left.` : `${dead}. ${left} left.`);
+      report(`${dead}. Something metal glints on the body`);
     } else if (state.key === id) {
       state.key = null;
       this.story.keyAt = { x: spot.x, y: spot.y, zone: here ? this.zone.id : 'over' };
       if (this.zone.id === this.story.keyAt.zone) this.addItem('key', null, this.story.keyAt, null);
-      this.say(saw ? `${dead}, and dropped a key. ${left} left.` : `${dead}. ${left} left.`);
-    } else this.say(`${dead}. ${left} left.`);
+      report(`${dead}, and dropped a key`);
+    } else report(dead);
+    if (this.story.beacon === id) {
+      this.story.beacon = null;
+      this.leaveItem('beacon', { x: spot.x + 30, y: spot.y + 20 }, here ? this.zone.id : 'over');
+    }
+    if (you && this.story.carrying.length) {
+      const parts = this.story.carrying;
+      this.story.carrying = [];
+      this.spill(parts, spot, here ? this.zone.id : 'over');
+    }
     if (left <= SURVIVORS) this.openDepths('few');
+  }
+
+  /** Parts of the plane fall where somebody died. They matter too much to end up out of reach. */
+  private spill(parts: PartId[], at: Vec, zone = 'over') {
+    const spot = zone !== 'over' ? at : this.outOfHoles(this.over.hexes.at(at.x, at.y) ? at : this.over.arrive[this.over.hexes.locate(at.x, at.y).hex.index]);
+    parts.forEach((p, i) => this.leaveItem(p, { x: spot.x - 30 + i * 28, y: spot.y + 24 }, zone));
   }
 
   private callShip(by = '') {
@@ -534,6 +1159,24 @@ export class GameScene extends Phaser.Scene {
       if (m.withPlayer && m.inside && m.inside === this.zone.id) continue; // they share your fate instead
       const ruined = m.inside && this.story.ruins.includes(m.inside.split(':')[1]);
       if (ruined || this.white.some((q) => dist(q, m) < q.r) || this.deadAt(m) > 40) this.lose(m);
+    }
+    const { story } = this;
+    const lies = story.stuff.find((s) => s.item === 'beacon' && s.zone !== this.zone.id);
+    const door = lies && (lies.zone === 'over' ? lies : this.doorstep(lies.zone));
+    if (lies && door && this.deadAt(door) > 0) { // the white never takes it for good
+      this.forget(lies);
+      this.leaveItem('beacon', this.refuge(door), 'over');
+    }
+    if (story.marked && !this.awake.has(story.marked.id) && (this.day >= VANISH_DAY || this.deadAt(story.marked) > 0)) {
+      const at = this.refuge(story.marked);
+      story.marked = null;
+      this.leaveItem('beacon', at, 'over');
+    }
+    if (this.over.plane && story.plane.state !== 'gone' && this.deadAt(this.over.plane) > 0) {
+      story.plane.state = 'gone';
+      this.fixing = false;
+      this.placePlane();
+      this.society.grounded();
     }
     if (this.watching) {
       this.foes = 0;
@@ -736,6 +1379,13 @@ export class GameScene extends Phaser.Scene {
       wet: p.depth > 0, fire: this.byFire(), torch: !!torch?.held && torch.lit > 0,
       foes: this.hunters, dread: id === 'void' ? 2 : deep > 0 ? 1 : 0, haven: this.inHaven(), wear: this.wear(),
     });
+    if (this.zone.air) {
+      this.breath = clamp(this.breath + (p.depth > 0 ? -STEP / BREATH : STEP / 2), 0, 1);
+      if (!this.breath) {
+        this.world.harm(p, 14 * STEP, 'drowned');
+        if (p.hp <= 0) return;
+      }
+    }
     if (gone === 'mind') return this.crack();
     if (gone) {
       this.world.slay(p, gone);
@@ -948,6 +1598,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private snapshot(): Snapshot {
+    this.stow();
     for (const m of this.society.state.minds) {
       const e = this.awake.get(`c:${m.id}`);
       if (e && this.society.zoneOf(m) === this.zone.id) this.society.sync(m, e.me);
@@ -956,7 +1607,7 @@ export class GameScene extends Phaser.Scene {
     return structuredClone({
       day: this.day, minutes: this.minutes, zone: this.zone.id, player: { x, y, hp, slots, slot, infected, cures: this.cures, medkits: this.medkits },
       pickups: this.drops, taken: [...this.taken], killed: [...this.killed], visited: [...this.visited],
-      vitals: this.vitals, bag: this.bag, story: this.story, society: this.society.state,
+      vitals: this.vitals, bag: this.bag, story: this.story, society: this.society.state, war: this.war.state,
     });
   }
 
@@ -990,6 +1641,9 @@ export class GameScene extends Phaser.Scene {
     this.acc = 0;
     this.awake.clear(); // or their old selves would overwrite the restored ones
     this.gather(s);
+    this.wage(s.war);
+    this.fresh = true;
+    this.placePlane();
     this.flavour('');
     this.enterZone(s.zone, { x: s.player.x, y: s.player.y });
     if (!s.society) this.society.plot(this.save.seed);
@@ -1146,6 +1800,7 @@ export class GameScene extends Phaser.Scene {
     this.day++;
     this.minutes = DAY_START;
     this.killed.clear(); // the dead are replaced overnight
+    this.war.dawn();
     if (!buried) {
       this.player.hp = this.player.maxHp;
       // Dying always sends you back to this moment, so it has to be one you can survive.
@@ -1235,7 +1890,7 @@ export class GameScene extends Phaser.Scene {
     this.hud.help.replaceChildren(...[
       `${k('up')}, ${k('left')}, ${k('down')}, ${k('right')}: move`, aiming,
       `${k('thrust')}: thrust or shoot, hold to draw a bow`, `${k('slash')}: slash`,
-      `${k('block')}: hold to block, tap to parry`, `${k('roll')}: roll`, `${k('pickup')}: pick up, trade or enter`, `${k('talk')}: talk to somebody`,
+      `${k('block')}: hold to block, tap to parry`, `${k('roll')}: dash, you can attack during it`, `${k('grenade')}: grenade, ${k('mine')}: mine, ${k('trap')}: bear trap`, `${k('pickup')}: pick up, trade or enter`, `${k('talk')}: talk to somebody`,
       `${k('swap')} or wheel: swap weapon and gun`, `${k('eat')}: eat, ${k('drink')}: drink, ${k('torch')}: torch`, `${k('cure')}: take a cure, ${k('medkit')}: use a medkit`, `${k('map')}: map`, 'Esc: pause and save',
       ...(this.save.cheats ? [`Cheats: ${k('heal')}: full heal, ${k('fast')}: super speed, ${k('skip')}: next morning, ${k('spawner')}: spawner`] : []),
     ].map((t) => h('div', {}, t)));
@@ -1340,9 +1995,9 @@ export class GameScene extends Phaser.Scene {
     this.hud.overlay.replaceChildren();
   }
 
-  private say(text: string) {
+  private say(text: string, secs = 2.5) {
     this.note = text;
-    this.noteT = 2.5;
+    this.noteT = secs;
   }
 
   /** Slow, centred text for the strange places. */
@@ -1360,6 +2015,7 @@ export class GameScene extends Phaser.Scene {
     const [kind, which] = id.split(':');
     if (kind === 'in') return this.over.buildings.get(which)!;
     if (kind === 'cave') return this.over.hexes.hexes[Number(which)];
+    if (kind === 'base') return this.war.camp(id);
     return this.player;
   }
 
@@ -1385,6 +2041,14 @@ export class GameScene extends Phaser.Scene {
     const size = inner / 5700; // text and lines are sized for normal biomes
     const jumps = this.watching || !!this.save.cheats;
     const me = this.mapSpot();
+    const { story } = this;
+    const marked = story.marked && (this.awake.get(story.marked.id)?.me ?? story.marked);
+    const lies = story.stuff.find((s) => s.item === 'beacon');
+    const spot = (p: Vec, name: string, fill: string) => svg('g', { 'pointer-events': 'none' },
+      svg('path', { d: `M${p.x} ${p.y - 420 * size}l${420 * size} ${420 * size}l${-420 * size} ${420 * size}l${-420 * size} ${-420 * size}Z`, fill, stroke: '#14110f', 'stroke-width': 90 * size }),
+      svg('text', { class: 'name', transform: `translate(${p.x} ${p.y - 800 * size}) scale(${size * 0.62})` }, name));
+    const sides = standings(this.over, this.war.state);
+    const news = this.war.state.news.slice(-3).reverse();
     const map = svg('svg', { viewBox: box, class: 'map', role: 'group', 'aria-label': 'Map' },
       ...hexes.map((q) => {
         const seen = this.watching || this.visited.has(q.index);
@@ -1420,9 +2084,20 @@ export class GameScene extends Phaser.Scene {
         g.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Enter') go(); });
         return g;
       }) : []),
+      ...this.over.camps.filter((c) => this.watching || this.visited.has(c.hex) || (story.plane.seen && this.over.parts.some((q) => q.zone === c.id))).map((c) => {
+        const { owner } = this.war.hold(c.id);
+        return svg('g', {}, svg('title', {}, `${c.name}: ${owner ? FACTIONS[owner].name : 'nobody'}`),
+          svg('path', { d: `M${c.x - 300 * size} ${c.y + 600 * size}v${-1700 * size}l${1500 * size} ${450 * size}l${-1500 * size} ${450 * size}`, fill: owner ? `#${FACTIONS[owner].color.toString(16).padStart(6, '0')}` : '#8a857c', stroke: '#14110f', 'stroke-width': 90 * size }));
+      }),
+      ...this.war.state.bands.filter((b) => b.job !== 'guard' && (this.watching || dist(b, me) < 3200)).map((b) => svg('circle', { cx: b.x, cy: b.y, r: (90 + b.men * 14) * size, fill: `#${FACTIONS[b.faction].color.toString(16).padStart(6, '0')}`, stroke: '#14110f', 'stroke-width': 40 * size, 'pointer-events': 'none' })),
+      ...(this.over.plane && story.plane.state !== 'gone' && (this.watching || story.plane.seen) ? [spot(this.over.plane, story.plane.state === 'ready' ? 'Plane (it runs)' : 'Plane', '#e9e4d8')] : []),
+      ...(marked ? [spot(marked, 'Marked creature', '#ffd56b')] : []),
+      ...(lies && story.studied ? [spot(lies.zone === 'over' ? lies : this.doorstep(lies.zone) ?? this.over.start, 'Beacon', '#7fe0ff')] : []),
       svg('circle', { cx: me.x, cy: me.y, r: (this.watching ? 210 : 330) * size, fill: '#c8473a', stroke: '#fff', 'stroke-width': 110 * size, 'pointer-events': 'none' }));
     this.hud.overlay.replaceChildren(h('div', { class: 'overlay' }, h('h1', {}, 'Map'),
       map as unknown as HTMLElement, h('p', { class: 'dim' }, this.watching ? 'The red dot is where you are looking. Click a person to follow them, or a biome to look there.' : jumps ? 'The red dot is you. Click a biome to jump there (cheat).' : 'The red dot is you.'),
+      h('p', { class: 'sides' }, ...sides.map((s) => h('span', { style: `color:#${FACTIONS[s.faction].color.toString(16).padStart(6, '0')}` }, `${FACTIONS[s.faction].name}: ${s.out ? 'wiped out' : `${s.bases.length} ${s.bases.length === 1 ? 'base' : 'bases'}`}`))),
+      ...news.map((n) => h('p', { class: 'dim' }, `Day ${n.day}, ${clockText(n.at)}: ${n.text}`)),
       button('Close', () => this.resume(), 'primary')));
     ui().querySelector<HTMLButtonElement>('.overlay > button')?.focus();
   }
@@ -1491,6 +2166,8 @@ export class GameScene extends Phaser.Scene {
     else if (action === 'eat') this.eatSomething();
     else if (action === 'drink') this.drinkSomething();
     else if (action === 'torch') this.toggleTorch();
+    else if (action === 'grenade' || action === 'mine') this.useGear(action);
+    else if (action === 'trap') this.useGear('beartrap');
     else if (action === 'map') this.openMap();
     else if (['heal', 'skip', 'fast', 'spawner'].includes(action) && !this.save.cheats) this.say('Cheats are off. You can turn them on in the pause menu');
     else if (action === 'heal') {
@@ -1570,6 +2247,21 @@ export class GameScene extends Phaser.Scene {
         this.society.record('key', `${this.society.name(this.save.playerId)} dropped the wall around downtown.`, [this.save.playerId]);
       } };
     }
+    if (this.zone.desk && dist(this.zone.desk, p) < 80) return { text: 'read the papers on the desk', use: () => this.readDesk() };
+    if (this.zone.id.endsWith(':top') && !this.dreaming && !this.story.ship && this.over.study) {
+      const { beacon } = this.story;
+      const pal = beacon && this.society.mind(beacon)?.withPlayer ? beacon : null;
+      if (beacon === this.save.playerId || pal) {
+        return { text: pal ? `have ${this.society.name(pal)} put the beacon into the socket` : 'put the beacon into the socket', use: () => {
+          this.story.beacon = null;
+          this.noise('gate');
+          this.society.record('key', `${this.society.name(this.save.playerId)} lit the beacon on top of the tower.`, [this.save.playerId]);
+          this.callShip();
+        } };
+      }
+    }
+    const plane = this.atPlane();
+    if (plane) return plane;
     const { state } = this.society;
     const { keyAt } = this.story;
     // In older saves the key fell next to the body.
@@ -1653,6 +2345,19 @@ export class GameScene extends Phaser.Scene {
       this.story.keyAt = null;
       this.society.record('key', `${this.society.name(this.save.playerId)} picked up the key to the tower.`, [this.save.playerId]);
       this.say('Picked up the key to the tower');
+    } else if (p.item === 'beacon') {
+      this.story.beacon = this.save.playerId;
+      this.society.did('tower', null, 'found what the tower needs');
+      this.society.record('key', `${this.society.name(this.save.playerId)} picked up the beacon for the tower.`, [this.save.playerId]);
+      this.say('Picked up the beacon. It hums. It belongs on top of the tower', 4);
+    } else if (PART_IDS.includes(p.item as PartId)) {
+      this.story.carrying.push(p.item as PartId);
+      this.story.plane.seen = true;
+      this.say(`Picked up the ${label(p.item)}. It belongs to a plane. The map shows where that is`, 4);
+    } else if (p.item in GEAR_NAMES) {
+      const kind = p.item as GearId;
+      this.bag.gear[kind]++;
+      this.say(`Picked up a ${label(kind)}. Press ${bindingText(this.controls.settings, kind === 'beartrap' ? 'trap' : kind)} to ${kind === 'grenade' ? 'throw' : 'lay'} it`);
     } else if (p.item === 'torch') {
       if (this.bag.torch) return this.say('You already have a torch');
       this.bag.torch = { lit: 0, held: false };
@@ -1678,7 +2383,8 @@ export class GameScene extends Phaser.Scene {
       this.society.did('weapon', null, `found a ${id}`);
       this.say(old ? `Swapped your ${old.id} for the ${id}` : `Picked up the ${id}`);
     }
-    this.noise(p.item === 'key' ? 'key' : 'pickup');
+    this.noise(p.item === 'key' || p.item === 'beacon' ? 'key' : 'pickup');
+    if (p.stuff) this.story.stuff = this.story.stuff.filter((s) => s !== p.stuff);
     p.label.destroy();
     this.items.splice(this.items.indexOf(p), 1);
     if (p.id) this.taken.add(p.id);
@@ -1697,6 +2403,23 @@ export class GameScene extends Phaser.Scene {
     if (this.save.startItems !== false) over.loot.push(...this.ring);
   }
 
+  /** The plane is there until somebody leaves in it. */
+  private placePlane() {
+    const { over } = this;
+    this.hull ??= { paint: over.features.all.find((f) => f.k === 'plane') ?? null, solid: over.plane && (over.solids.all.find((s) => s.k === 'line' && Math.abs((s.x1 + s.x2) / 2 - over.plane!.x) < 1 && Math.abs(s.y1 - over.plane!.y + 40) < 1 && s.r === 24) ?? null) };
+    const { paint, solid } = this.hull;
+    if (!paint || !solid || solid.k !== 'line') return;
+    const here = over.features.all.includes(paint);
+    if ((this.story.plane.state !== 'gone') === here) return;
+    if (here) {
+      over.features.remove(paint);
+      over.solids.remove(solid);
+    } else {
+      over.features.add(paint, { x0: paint.x - paint.w / 2, y0: paint.y - paint.h / 2, x1: paint.x + paint.w / 2, y1: paint.y + paint.h / 2 });
+      over.solids.add(solid, { x0: solid.x1 - 24, y0: solid.y1 - 24, x1: solid.x2 + 24, y1: solid.y2 + 24 });
+    }
+  }
+
   private toggleRing() {
     this.save.startItems = this.save.startItems === false;
     this.placeRing();
@@ -1709,10 +2432,10 @@ export class GameScene extends Phaser.Scene {
     if (this.save.startItems) for (const l of this.ring) if (!this.taken.has(l.id)) this.addItem(l.item, null, l, l.id);
   }
 
-  private addItem(item: LootId, slot: Slot | null, at: Vec, id: string | null, drop: Pickup | null = null) {
+  private addItem(item: LootId, slot: Slot | null, at: Vec, id: string | null, drop: Pickup | null = null, stuff: Stuff | null = null) {
     this.items.push({
-      id, item, slot, x: at.x, y: at.y, drop,
-      label: this.add.text(at.x, at.y + 16, item, { fontSize: '12px', color: '#f1d9a6', stroke: '#000', strokeThickness: 3, resolution: 2 })
+      id, item, slot, x: at.x, y: at.y, drop, stuff,
+      label: this.add.text(at.x, at.y + 16, label(item), { fontSize: '12px', color: '#f1d9a6', stroke: '#000', strokeThickness: 3, resolution: 2 })
         .setOrigin(0.5, 0).setDepth(3),
     });
   }
@@ -1737,22 +2460,28 @@ export class GameScene extends Phaser.Scene {
         this.asleep.delete(s.id);
         this.world.fighters.push(dozing.me);
         this.enlist(dozing);
-      } else this.enlist(wake(this.world, s));
+      } else {
+        const e = wake(this.world, s);
+        if (s.id === this.story.marked?.id) e.me.hp = e.me.maxHp = Math.round(e.me.maxHp * 1.8);
+        this.enlist(e);
+      }
     }
     for (const [id, e] of this.awake) {
       const m = id.startsWith('c:') ? this.society.mind(id.slice(2)) : null;
       const left = !!m && this.society.zoneOf(m) !== this.zone.id; // went through a door
-      if (!left && (dist(e.me, p) < SLEEP || id.startsWith('boss'))) continue;
+      if (id.startsWith('war:') || (!left && (dist(e.me, p) < SLEEP || id.startsWith('boss')))) continue;
       if (m && !left) this.society.sync(m, e.me);
       this.dismiss(id);
       e.brain?.forget();
       if (!id.startsWith('debug') && !id.startsWith('c:')) this.asleep.set(id, e);
     }
     for (const i of this.items) i.label.setVisible(!holes.some((q) => dist(q, i) < q.r));
+    this.bands();
   }
 
   private enlist(e: Awake) {
     this.awake.set(e.spawn.id, e);
+    if (e.spawn.chief) e.me.name = FACTIONS[factionOf(e.spawn.kind)!].chief;
     if (e.brain && e.spawn.kind !== 'contestant') this.squad.brains.push(e.brain);
     const [kind, who] = [e.spawn.kind, e.spawn.id.slice(e.spawn.id.indexOf(':') + 1)];
     if (kind !== 'contestant' && kind !== 'mastermind') return;
@@ -1796,13 +2525,16 @@ export class GameScene extends Phaser.Scene {
     const p = this.player;
     const people = [...this.awake.values()].filter((e) => e.spawn.kind === 'contestant' && e.me.state !== 'dead' && !this.society.sly(e.spawn.id.slice(2))).map((e) => e.me);
     if (p.state !== 'dead' && !p.hidden) people.push(p);
+    // Creatures of different sides hate each other as much as they hate you.
+    const beasts = [...this.awake].filter(([k, e]) => e.brain && e.spawn.kind !== 'contestant' && !k.startsWith('boss') && e.me.state !== 'dead' && !e.me.hidden).map(([, e]) => e.me);
+    const all = [...people, ...beasts];
     const hunters: Hunter[] = [];
     const time = this.world.time;
     for (const [key, e] of this.awake) {
       const b = e.brain;
       if (!b || e.spawn.kind === 'contestant' || key.startsWith('boss') || e.me.state === 'dead') continue;
       const pack = [...this.packs].find(([, q]) => q.brains.includes(b));
-      const prey = (pack && people.find((f) => f.id === pack[0])) || null;
+      const prey = (pack && all.find((f) => f.id === pack[0])) || null;
       if (pack && !prey && pack[0] !== p.id) {
         // Whoever it was after is gone or can't be touched right now.
         pack[1].brains = pack[1].brains.filter((x) => x !== b);
@@ -1811,10 +2543,10 @@ export class GameScene extends Phaser.Scene {
       }
       const grudge = this.grudges.get(e.me.id);
       if (grudge) for (const [id, n] of grudge.by) grudge.by.set(id, n * 0.96);
-      hunters.push({ brain: b, prey, settled: time < (this.swaps.get(e.me.id) ?? 0), anger: (f) => grudge?.by.get(f.id) ?? 0 });
+      hunters.push({ brain: b, prey, enemy: (f) => f.team !== e.me.team, settled: time < (this.swaps.get(e.me.id) ?? 0), anger: (f) => grudge?.by.get(f.id) ?? 0 });
       if (!pack) this.squad.brains.push(b); // nobody in particular yet
     }
-    for (const [b, next] of share(hunters, people, (x, y) => this.world.sees(x, y))) {
+    for (const [b, next] of share(hunters, all, (x, y) => this.world.sees(x, y))) {
       const chasing = b.alert;
       for (const q of this.packs.values()) if (q.brains.includes(b)) q.brains = q.brains.filter((x) => x !== b);
       b.forget();
@@ -1825,19 +2557,20 @@ export class GameScene extends Phaser.Scene {
       if (!this.packs.has(next.id)) this.packs.set(next.id, new Squad());
       this.packs.get(next.id)!.brains.push(b);
     }
-    this.lookAround(people);
+    this.lookAround(all);
   }
 
   /** Tells everybody who fights who else is close by, on both sides. */
-  private lookAround(people: Fighter[]) {
+  private lookAround(targets: Fighter[]) {
     const all = [...this.awake].filter(([, e]) => e.brain && e.me.state !== 'dead');
     const creatures = all.filter(([k]) => !k.startsWith('c:')).map(([, e]) => e.brain!);
     const angry = creatures.filter((b) => b.alert);
+    const nests = this.lions().map((e) => e.me);
     const others = all.filter(([k]) => k.startsWith('c:'));
     for (const b of creatures) {
       if (!b.alert) continue;
-      b.foes = around(b.me, people, (f) => f);
-      b.mates = around(b.me, angry, (x) => x.me);
+      b.foes = around(b.me, targets.filter((f) => f.team !== b.me.team), (f) => f);
+      b.mates = around(b.me, angry.filter((x) => x.me.team === b.me.team), (x) => x.me);
     }
     for (const [key, e] of others) {
       const m = this.society.mind(key.slice(2));
@@ -1845,7 +2578,7 @@ export class GameScene extends Phaser.Scene {
       // People only ever hit creatures and whoever they are fighting.
       const foe = this.society.after(m.id);
       const rival = foe === this.save.playerId ? this.player : foe ? this.awake.get(`c:${foe}`)?.me : null;
-      e.brain!.foes = around(e.me, [...angry.map((b) => b.me), ...(rival ? [rival] : [])], (f) => f);
+      e.brain!.foes = around(e.me, [...angry.map((b) => b.me), ...nests, ...(rival ? [rival] : [])], (f) => f);
       e.brain!.mates = around(e.me, others.filter(([k, o]) => o !== e && this.society.together(m.id, k.slice(2))).map(([, o]) => o.brain!), (b) => b.me);
       e.brain!.backup = this.society.together(m.id, this.save.playerId) && this.player.state !== 'dead' && dist(this.player, e.me) < AWARE ? 1 : 0;
     }
@@ -1873,7 +2606,7 @@ export class GameScene extends Phaser.Scene {
       minutes: () => this.minutes,
       player: () => {
         const p = this.player;
-        return { id: this.save.playerId, x: p.x, y: p.y, zone: this.zone.id, alive: p.state !== 'dead' && !this.watching, hidden: p.hidden, weapon: weaponOf(p) };
+        return { id: this.save.playerId, x: p.x, y: p.y, zone: this.zone.id, alive: p.state !== 'dead' && !this.watching, hidden: p.hidden, weapon: weaponOf(p), hp: (p.hp / p.maxHp) * 100 };
       },
       story: () => this.story,
       taken: () => this.taken,
@@ -1886,7 +2619,8 @@ export class GameScene extends Phaser.Scene {
         return m && this.society.zoneOf(m) !== this.zone.id ? null : this.awake.get(`c:${id}`)?.me ?? null;
       },
       threat: (id) => this.threatTo(id),
-      prey: () => [...this.packs].filter(([, q]) => q.brains.some((b) => b.alert && b.me.state !== 'dead')).flatMap(([id]) => {
+      reach: () => this.reach(),
+      prey: () => [...[...this.packs].filter(([, q]) => q.brains.some((b) => b.alert && b.me.state !== 'dead')).map(([id]) => id), ...this.lions().flatMap((e) => e.antlion!.prey?.id ?? [])].flatMap((id) => {
         const f = this.world.get(id);
         const who = f && f.state !== 'dead' && this.personOf(f);
         return who ? [who] : [];
@@ -1899,7 +2633,25 @@ export class GameScene extends Phaser.Scene {
         if (!this.stocks.has(zone)) this.stocks.set(zone, makeZone(this.save.seed, this.over, zone)?.loot ?? []);
         return this.stocks.get(zone)!;
       },
-      summon: (id) => this.callShip(this.society.name(id)),
+      summon: (id) => {
+        if (this.over.study && this.story.beacon !== id) return;
+        this.story.beacon = null;
+        this.callShip(this.society.name(id));
+      },
+      quest: (id) => this.quest(id),
+      quested: (id, kind) => this.quested(id, kind),
+      flew: (id, aboard) => this.stolen(id, aboard),
+      guards: (zone) => {
+        const h = this.war.hold(zone);
+        return h?.owner ? h.men + (h.chief ? 2 : 0) : 0;
+      },
+      thin: (zone, men) => { for (let i = 0; i < men; i++) if (this.war.hold(zone)?.men) this.war.lostFromBase(zone, false); },
+      spill: (parts, at) => this.spill(parts, at),
+      pocket: (part) => {
+        const s = this.story.stuff.find((x) => x.item === part && x.zone === 'over');
+        if (s) this.forget(s);
+        return !!s;
+      },
       creature: (m) => this.creatureBy(m),
       shout: (id, text) => this.shout(id, text),
       tell: (text) => this.say(text),
@@ -1910,8 +2662,9 @@ export class GameScene extends Phaser.Scene {
         const m = this.society.mind(id);
         if (!m) return;
         const { name } = this.society.who(id);
+        const saw = this.watching || (this.zone === this.over && dist(m, this.player) < 900);
         this.swallowed(id, { x: m.x, y: m.y });
-        this.say(`${name} ran into the fog and is gone. ${this.alive()} left.`);
+        if (saw) this.say(`${name} ran into the fog and is gone`);
       },
     });
     this.society.settleNotes(this.save.seed);
@@ -1945,7 +2698,7 @@ export class GameScene extends Phaser.Scene {
       this.travel('over', door && dist(door, m) < 250 ? door.id : { x: m.x, y: m.y });
       return true;
     }
-    if (!m || !f || this.moving || this.paused || this.lost || p.state !== 'idle' || this.hunters > 0 || dist(f, p) > TETHER + 60) return false;
+    if (!m || !f || this.moving || this.paused || this.lost || p.state !== 'idle' || this.hunters > 0 || beyond(f, p, this.reach()) > 60) return false;
     const door = this.zone.portals.find((q) => q.zone === zone) ?? this.over.portals.find((q) => q.zone === zone);
     if (!door) return false;
     this.say(`You follow ${f.name} inside`);
@@ -1970,9 +2723,15 @@ export class GameScene extends Phaser.Scene {
     const packs = [this.packs.get(me.id)];
     const relation = m?.bonds[this.save.playerId]?.relation;
     if ((m?.withPlayer || relation === 'ally' || relation === 'friendly') && dist(me, this.player) < 450) packs.push(this.squad);
-    return packs.flatMap((q) => q?.brains ?? []).filter((b) => b.alert && b.me.state !== 'dead' && dist(b.me, me) < 450)
-      .sort((a, b) => dist(a.me, me) - dist(b.me, me))[0]?.me ?? null;
+    const ours = packs.includes(this.squad);
+    return [...packs.flatMap((q) => q?.brains ?? []).filter((b) => b.alert && b.me.state !== 'dead' && dist(b.me, me) < 450).map((b) => b.me),
+      // Ant lions spit at whoever is closest, and everybody in their sight can be next.
+      ...this.lions().filter((e) => (dist(e.me, me) < 460 || (ours && e.antlion!.prey === this.player && dist(e.me, me) < 500)) && this.world.sees(me, e.me)).map((e) => e.me)]
+      .sort((a, b) => dist(a, me) - dist(b, me))[0] ?? null;
   }
+
+  /** Every ant lion that has come out of the ground. */
+  private lions() { return [...this.awake.values()].filter((e) => e.antlion && !e.me.hidden && e.me.state !== 'dead'); }
 
   /** A creature this contestant can see, awake or not. */
   private creatureBy(m: Mind): string | null {
@@ -2123,9 +2882,19 @@ export class GameScene extends Phaser.Scene {
     const written = talk === m.talk ? m.planned === this.day : m.plan.some((s) => s.talk === talk);
     const last = (says: string) => page(says, [[fighting() ? 'Keep fighting' : 'Leave', close]]);
     const tag = (how: 'follows' | 'leads') => {
-      const { line, news } = society.tag(m.id, how);
+      const { line, news, voices } = society.tag(m.id, how);
       if (news) this.say(news);
-      last(line);
+      if (!voices.length) return last(line);
+      // The leaders have their say, one after another.
+      const hear = (i: number) => {
+        const v = voices[i];
+        const on: [string, () => void] = i < voices.length - 1 ? ['Continue', () => hear(i + 1)] : ['Leave', close];
+        this.noise('talk', null, this.voice(v.id));
+        this.talkNext = on[1];
+        this.hud.overlay.replaceChildren(h('div', { class: 'talk choices' }, dialogue(society.who(v.id), h('p', { class: 'says' }, v.line), h('div', { class: 'answers' }, button(...on)))));
+        this.hud.overlay.querySelector('button')?.focus();
+      };
+      page(line, [['Continue', () => hear(0)]]);
     };
     const open = (name: string) => {
       const node = talk[name];
@@ -2190,6 +2959,12 @@ export class GameScene extends Phaser.Scene {
             ignored = false;
             society.backDown(m, other);
             this.say(`You let ${foe} go`);
+          } else if (o.act === 'wait') {
+            society.holdOn(m);
+          } else if (o.act === 'fly') {
+            close();
+            if (this.story.plane.state === 'ready' && this.zone === this.over && this.passengers().includes(m)) this.askSeat(m);
+            return;
           } else if (o.act === 'fight') {
             ignored = false;
             society.provoke(m, me);
@@ -2218,8 +2993,9 @@ export class GameScene extends Phaser.Scene {
             society.part(m, null);
             last(m.lines.goodbye);
           }]);
-        } else {
-          answers.push(['Wanna tag along?', () => tag('follows')]);
+        } else if (!society.band().includes(m)) {
+          const way = society.way(me);
+          answers.push([way === 'plane' ? 'I have a plane that runs. Come with me.' : way === 'depths' ? 'There is a way out, down in the depths. Come with me.' : 'Wanna tag along?', () => tag('follows')]);
           if (!society.leader()) answers.push(['Can I tag along?', () => tag('leads')]);
         }
         const group = society.band();
@@ -2289,10 +3065,10 @@ export class GameScene extends Phaser.Scene {
     this.eventT -= TICK;
     if (this.watching || this.lost) return;
     const p = this.player;
-    if (this.eventT > 0 || this.zone !== this.over || this.foes > 0 || p.state !== 'idle' || p.hidden || this.story.ship) return;
+    if (this.eventT > EVENT_GAP - 8 || this.zone !== this.over || this.foes > 0 || p.state !== 'idle' || p.hidden || this.story.ship) return;
     if (this.society.state.minds.some((m) => this.society.run(m).foe === this.save.playerId)) return;
     const { x0, y0, x1, y1 } = this.view();
-    const e = this.society.eventAt(p, (m) => !m.inside && m.x > x0 - 60 && m.x < x1 + 60 && m.y > y0 - 60 && m.y < y1 + 60);
+    const e = this.society.eventAt(p, (m) => !m.inside && m.x > x0 - 60 && m.x < x1 + 60 && m.y > y0 - 60 && m.y < y1 + 60, this.eventT > 0);
     if (!e) return;
     const open = (q: Vec) => this.env.standable(q.x, q.y, 4) && this.env.depth(q.x, q.y) === 0 && !this.pits.some((c) => dist(c, q) < c.r + 40)
       && !this.white.some((c) => dist(c, q) < c.r + 80) && this.deadAt(q, 5) <= 0 && ![...this.awake.values()].some((x) => dist(x.me, q) < 45);
@@ -2415,8 +3191,8 @@ export class GameScene extends Phaser.Scene {
   private ambush(id: string, victims = 1) {
     const victim = this.awake.get(`c:${id}`);
     if (!victim) return;
-    const kind = ({ tundra: 'direwolf', desert: 'mummy', oldtown: 'knight', newtown: 'zombie', downtown: 'zombie', grass: 'wolf', forest: 'wolf', ocean: 'mutant' } as Record<string, Spawn['kind']>)[this.biome() ?? ''] ?? 'mutant';
-    const count = Math.ceil(((kind === 'knight' || kind === 'direwolf' ? 1 : 2) + (this.day >= 4 ? 1 : 0) + (this.day >= 6 ? 1 : 0)) / victims);
+    const kind = ({ tundra: 'direwolf', desert: 'mummy', oldtown: 'mutant', newtown: 'zombie', downtown: 'zombie', grass: 'wolf', forest: 'wolf', ocean: 'octopus' } as Record<string, Spawn['kind']>)[this.biome() ?? ''] ?? 'mutant';
+    const count = Math.ceil(((kind === 'octopus' || kind === 'direwolf' ? 1 : 2) + (this.day >= 4 ? 1 : 0) + (this.day >= 6 ? 1 : 0)) / victims);
     victim.me.tough = 0.7; // this time they need somebody
     for (let i = 0; i < count; i++) {
       for (let t = 0; t < 24; t++) {
@@ -2522,7 +3298,7 @@ export class GameScene extends Phaser.Scene {
     i.block = c.held('block');
     i.hold = c.held('thrust');
     i.attack = this.pressed;
-    // Rolls follow your movement keys, or the way you're aiming when you stand still.
+    // Dashes follow your movement keys, or the way you're aiming when you stand still.
     if (this.rollPressed) i.roll = i.mx || i.my ? Math.atan2(i.my, i.mx) : i.aim;
     // A torch takes one hand, so it goes away when a weapon needs both.
     if (this.bag.torch?.held && TWO_HANDED.includes(weaponOf(this.player))) {
@@ -2534,6 +3310,12 @@ export class GameScene extends Phaser.Scene {
     this.pressed = null;
     this.rollPressed = false;
     return i;
+  }
+
+  /** Half the size of the screen, in the world. Nobody who travels together gets further apart than this. */
+  private reach(): Vec {
+    const { zoom } = this.cameras.main;
+    return { x: Math.min(950, this.scale.width / zoom / 2), y: this.scale.height / zoom / 2 };
   }
 
   private view(): Box {
@@ -2566,6 +3348,8 @@ export class GameScene extends Phaser.Scene {
       }
       this.beams.forEach((b) => { b.ttl -= dt; });
       this.beams = this.beams.filter((b) => b.ttl > 0);
+      this.booms.forEach((b) => { b.t += dt; });
+      this.booms = this.booms.filter((b) => b.t < 0.4);
       const k = 1 - Math.exp(-9 * dt);
       this.cam.x += (this.player.x - this.cam.x) * k;
       this.cam.y += (this.player.y - this.cam.y) * k;
@@ -2676,6 +3460,12 @@ export class GameScene extends Phaser.Scene {
       for (const [k, e] of this.awake) if (k.startsWith('c:') && e.me.tough > 0.22 && !this.threatTo(k.slice(2))) e.me.tough = 0.22;
       this.witness();
       this.society.tick();
+      this.war.tick(TICK);
+      this.lob();
+      this.repair();
+      this.aloneT = this.save.config.contestants.length > 1 && !this.watching && !this.lost && !this.story.crowned && !this.dreaming && !this.scripted && !this.zone.abyss
+        && this.alive() <= 1 && !this.hunters && p.state !== 'dead' ? this.aloneT + TICK : 0;
+      if (this.aloneT > 4) return this.crown();
       this.items = this.items.filter((i) => {
         const gone = i.item === 'key' ? !this.story.keyAt : !!i.id && this.taken.has(i.id); // somebody else got there first
         if (gone) i.label.destroy();
@@ -2771,17 +3561,24 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  /** Tagging along means staying close. */
+  /** Following somebody means staying close, for you and for everybody else. */
   private pullAlong() {
+    for (const [id, { me: f }] of this.awake) {
+      const to = id.startsWith('c:') && f.state !== 'dead' && this.zone === this.over ? this.society.tug(id.slice(2), f) : null;
+      if (to) this.haul(f, to);
+    }
     const m = this.society.state.minds.find((x) => x.withPlayer === 'leads');
     if (!m) return;
     const f = this.awake.get(`c:${m.id}`)?.me;
     if (!f) return; // too far apart after the map jump or super speed. They come and find you
-    const p = this.player;
-    const d = dist(f, p);
-    if (d < TETHER || p.state === 'dead') return;
+    if (this.player.state !== 'dead') this.haul(this.player, f);
+  }
+
+  private haul(p: Fighter, f: Vec) {
+    const off = beyond(f, p, this.reach());
+    if (!off) return;
     const a = angleTo(p, f);
-    const pull = Math.min(420, (d - TETHER) * 4) * 9 * STEP;
+    const pull = Math.min(420, off * 4) * 9 * STEP;
     p.kx += Math.cos(a) * pull;
     p.ky += Math.sin(a) * pull;
   }
@@ -2838,6 +3635,9 @@ export class GameScene extends Phaser.Scene {
   }
 
   private hear(e: SimEvent) {
+    if (e.type === 'boom') return this.noise('boom', e);
+    if (e.type === 'snap' || e.type === 'grab') return this.noise(e.type, e);
+    if (e.type === 'bite') return this.noise('eat', e, 0.7);
     const f = this.world.get(e.id);
     if (!f) return;
     const big = f.maxHp > 110 ? 0.7 : 1; // bigger things sound deeper
@@ -2853,7 +3653,15 @@ export class GameScene extends Phaser.Scene {
 
   private react(e: SimEvent) {
     this.hear(e);
-    if (e.type === 'beam') this.beams.push({ seg: e.seg, ttl: 0.12 });
+    if (e.type === 'boom') {
+      this.booms.push({ x: e.x, y: e.y, r: e.r, t: 0 });
+      const d = dist(e, this.player);
+      if (d < 700) this.cameras.main.shake(260, 0.014 * (1 - d / 800));
+      if (d < 260) this.shock(5);
+    } else if (e.type === 'snap' || e.type === 'grab') {
+      this.float(e.x, e.y, e.type === 'snap' ? 'TRAPPED' : 'GRABBED', '#d9a8e8');
+      if (e.id === this.player.id && e.type === 'grab') this.shock(4);
+    } else if (e.type === 'beam') this.beams.push({ seg: e.seg, ttl: 0.12 });
     else if (e.type === 'hit') {
       this.float(e.x, e.y, `-${Math.ceil(e.damage)}`, e.id === this.player.id ? '#ff8a73' : '#ffffff');
       if (e.id === this.player.id) {
@@ -2863,7 +3671,7 @@ export class GameScene extends Phaser.Scene {
       const [who, by] = [this.world.get(e.id), this.world.get(e.by)];
       const [victim, doer] = [who && this.personOf(who), by && this.personOf(by)];
       if (victim && doer) this.society.hurt(victim, doer, isMelee(weaponOf(by!)), { x: e.x, y: e.y }, this.zone.id);
-      else if (who && doer) this.provoked(who, by!, e.damage);
+      else if (who && by && !victim && by.team !== who.team) this.provoked(who, by, e.damage);
     } else if (e.type === 'infected' && e.id === this.player.id) {
       this.float(this.player.x, this.player.y - 20, 'INFECTED', '#b6d957');
       this.say(this.cures ? `Infected! Press ${bindingText(this.controls.settings, 'cure')} to take a cure` : 'Infected! Find a cure before you turn');
@@ -2882,7 +3690,7 @@ export class GameScene extends Phaser.Scene {
       for (const x of this.awake.values()) {
         if (!x.brain || x.me === f) continue;
         // Creatures also watch the people they aren't after right now. Their main target is handled by their pack.
-        if (x.spawn.kind === 'contestant' || (person && x.brain.alert && !this.packs.get(f.id)?.brains.includes(x.brain))) x.brain.onPlayerAttack(f, this.world.time);
+        if (x.spawn.kind === 'contestant' || ((person || x.me.team !== f.team) && x.brain.alert && !this.packs.get(f.id)?.brains.includes(x.brain))) x.brain.onPlayerAttack(f, this.world.time);
       }
     } else if (e.type === 'death') {
       if (e.id === this.player.id) this.die(this.world.get(e.by), e.cause);
@@ -2893,6 +3701,10 @@ export class GameScene extends Phaser.Scene {
   /** A creature remembers who hurts it, and who it was after when that started. */
   private provoked(creature: Fighter, by: Fighter, damage: number) {
     const e = [...this.awake.values()].find((x) => x.me === creature);
+    if (e?.antlion) { // it can't get angry, but whoever it was spitting at remembers this
+      (this.helpers[creature.id] ??= new Set()).add(by.id);
+      if (!this.grudges.has(creature.id)) this.grudges.set(creature.id, { prey: e.antlion.prey?.id ?? null, by: new Map() });
+    }
     if (!e?.brain) return;
     let g = this.grudges.get(creature.id);
     if (!g) {
@@ -2904,7 +3716,7 @@ export class GameScene extends Phaser.Scene {
     e.brain.struck(by, this.world.time);
     // Its own kind close by wakes up too, so they can't be picked off one at a time.
     for (const x of this.awake.values()) {
-      if (!x.brain || x.brain.alert || x.spawn.kind !== e.spawn.kind || dist(x.me, creature) > 240 || dist(x.me, by) > AGGRO || !this.world.sees(x.me, creature)) continue;
+      if (!x.brain || x.brain.alert || x.me.team !== creature.team || dist(x.me, creature) > 240 || dist(x.me, by) > AGGRO || !this.world.sees(x.me, creature)) continue;
       x.brain.alert = true;
       const own = this.packs.get(by.id) ?? new Squad();
       this.packs.set(by.id, own);
@@ -2941,10 +3753,29 @@ export class GameScene extends Phaser.Scene {
         const hero = f && this.personOf(f);
         if (hero && hero !== who) this.society.saved(who as string, hero);
       }
-      if (!key.startsWith('debug') && !key.startsWith('boss')) this.killed.add(key);
+      if (!key.startsWith('boss')) this.spoils(e);
+      if (key.startsWith('war:') || key.startsWith('hold:')) this.casualty(key, e);
+      else if (!key.startsWith('debug') && !key.startsWith('boss')) this.killed.add(key);
+      if (key === this.story.marked?.id) {
+        const mine = !!by && this.personOf(by);
+        this.story.marked = null;
+        this.leaveItem('beacon', this.zone === this.over ? this.outOfHoles(e.me) : e.me);
+        this.say(mine === this.save.playerId ? 'It dropped the beacon' : 'The marked creature is dead. It dropped the beacon', 4);
+        this.noise('key');
+      }
       this.dismiss(key);
       return;
     }
+  }
+
+  /** What a creature carried is yours to take. */
+  private spoils(e: Awake) {
+    const { me } = e;
+    if (this.zone === this.over && (this.deadAt(me) > 0 || this.pits.some((q) => dist(q, me) < q.r) || this.holes().some((q) => dist(q, me) < q.r))) return;
+    const { arms, item } = leaves(e);
+    this.dropArms(arms, { x: me.x - 34, y: me.y - 18, zone: this.zone.id });
+    while (this.drops.length > MAX_DROPS) this.forget(this.drops[0]);
+    if (item) this.leaveItem(item, this.env.standable(me.x - 26, me.y + 10) ? { x: me.x - 26, y: me.y + 10 } : me);
   }
 
   private die(by?: Fighter, cause?: Cause) {
@@ -3037,10 +3868,25 @@ export class GameScene extends Phaser.Scene {
 
     const bob = p.state === 'idle' && !p.depth && Math.hypot(p.vx, p.vy) > 5 ? Math.abs(Math.sin(time * 11)) * 4 : 0;
     this.playerImg.setPosition(p.x, p.y - bob);
-    this.playerImg.rotation = p.state === 'roll' ? (p.t / 0.28) * Math.PI * 2 * (Math.cos(p.rollDir) < 0 ? -1 : 1) : 0;
     if (!this.scripted) this.playerImg.setAlpha(p.state === 'dead' ? 0.35 : 1);
     this.playerImg.setVisible(!this.watching);
     if (!p.depth && !this.watching) under.fillStyle(0x000000, 0.3).fillEllipse(p.x, p.y + 18, 34, 12);
+    for (const f of this.world.fighters) {
+      if (!f.dash || f.state === 'dead' || f.hidden) continue;
+      const [cx, cy] = [Math.cos(f.rollDir), Math.sin(f.rollDir)];
+      for (const k of [-12, 0, 12]) under.lineStyle(4, 0xffffff, 0.35).lineBetween(f.x - cx * 24 - cy * k, f.y - cy * 24 + cx * k, f.x - cx * (62 - Math.abs(k)) - cy * k, f.y - cy * (62 - Math.abs(k)) + cx * k);
+    }
+    if (this.zone === this.over) {
+      for (const c of this.over.camps) {
+        if (dist(c, this.cam) > 1500) continue;
+        const { owner } = this.war.hold(c.id);
+        drawBanner(top, c.x + 62, c.y + 6, owner && FACTIONS[owner].color, time);
+      }
+    }
+    for (const d of this.world.gadgets) drawGadget(d.kind === 'grenade' ? top : under, d, time);
+    const target = this.story.marked && this.awake.get(this.story.marked.id);
+    if (target) drawMark(top, target.me.x, target.me.y, time);
+    for (const b of this.booms) drawBoom(glow, b);
     drawHazards(under, top, this.hazards, time);
     if (!this.watching) drawRipples(top, p, time);
     p.lowered = this.lowered.has(p.id);
@@ -3183,7 +4029,9 @@ export class GameScene extends Phaser.Scene {
       this.updateWatch();
       return;
     }
-    set('sick', p.infected === null ? '' : `Infected. You turn in ${Math.floor(p.infected / 60)}h ${Math.floor(p.infected % 60)}m.`);
+    set('sick', [p.infected === null ? '' : `Infected. You turn in ${Math.floor(p.infected / 60)}h ${Math.floor(p.infected % 60)}m.`,
+      this.zone.air && this.breath < 1 ? (this.breath ? `Air left: ${Math.ceil(this.breath * BREATH)}s` : 'You are drowning. Get to a pocket of air') : '',
+      this.fixing ? `Repairing the plane: ${Math.floor(this.story.plane.work * 100)}%` : ''].filter(Boolean).join(' '));
     set('hpText', `${p.name}  ${Math.ceil(p.hp)} / ${p.maxHp}`);
     this.hud.hp.style.width = `${(p.hp / p.maxHp) * 100}%`;
     this.hud.guard.style.width = `${100 - p.meter}%`;
@@ -3203,8 +4051,8 @@ export class GameScene extends Phaser.Scene {
     const pals = this.society.band();
     set('company', pals.map((m) => (m.withPlayer === 'follows' ? `${this.society.name(m.id)} is with you` : m.withPlayer ? `Tagging along with ${this.society.name(m.id)}` : `${this.society.name(m.id)} is with ${this.society.name(m.party!)}`)).join(', ')
       + this.society.state.ideas.filter((i) => this.society.mind(i.who)?.withPlayer === 'follows').map((i) => `\n${{ open: '\u2022', done: '\u2713', broken: '\u2717' }[i.state]} ${this.society.name(i.who)}: ${i.text}`).join(''));
-    set('note', this.noteT > 0 ? this.note : this.lost ? '' : here ? `${e}: ${here.text}` : item ? `${e}: pick up the ${item.item}` : portal ? `${e}: ${portal.label.toLowerCase()}` : person ? `${bindingText(this.controls.settings, 'talk')}: talk to ${this.society.name(person.id)}` : '');
-    const key = `${p.slots.map((s) => `${s.id}${s.ammo}`).join()}${p.slot}/${this.cures}/${this.medkits}/${JSON.stringify({ ...this.bag, torch: this.bag.torch && [this.bag.torch.held, Math.ceil(this.bag.torch.lit)] })}${this.story.hasKey}`;
+    set('note', this.noteT > 0 ? this.note : this.lost ? '' : here ? `${e}: ${here.text}` : item ? `${e}: pick up the ${label(item.item)}` : portal ? `${e}: ${portal.label.toLowerCase()}` : person ? `${bindingText(this.controls.settings, 'talk')}: talk to ${this.society.name(person.id)}` : '');
+    const key = `${p.slots.map((s) => `${s.id}${s.ammo}`).join()}${p.slot}/${this.cures}/${this.medkits}/${JSON.stringify({ ...this.bag, torch: this.bag.torch && [this.bag.torch.held, Math.ceil(this.bag.torch.lit)] })}${this.story.hasKey}${this.story.beacon === this.save.playerId}${this.story.carrying.join()}`;
     if (this.hud.slots.dataset.key !== key) {
       this.hud.slots.dataset.key = key;
       this.hud.slots.replaceChildren(...p.slots.map((s, i) =>
@@ -3215,7 +4063,10 @@ export class GameScene extends Phaser.Scene {
       ...(this.bag.sodas ? [h('span', {}, `sodas: ${this.bag.sodas}`)] : []),
       ...(this.bag.canteen !== null ? [h('span', {}, `canteen: ${this.bag.canteen} of ${CANTEEN}`)] : []),
       ...(this.bag.torch ? [h('span', { class: this.bag.torch.held ? 'on' : '' }, this.bag.torch.lit > 0 ? `torch: ${Math.ceil(this.bag.torch.lit)}s` : this.bag.torch.held ? 'torch: unlit' : 'torch')] : []),
-      ...(this.story.hasKey ? [h('span', {}, 'tower key')] : []));
+      ...GEAR_IDS.filter((g) => this.bag.gear[g]).map((g) => h('span', {}, `${bindingText(this.controls.settings, g === 'beartrap' ? 'trap' : g)} ${GEAR_NAMES[g]}: ${this.bag.gear[g]}`)),
+      ...this.story.carrying.map((x) => h('span', {}, PART_NAMES[x])),
+      ...(this.story.hasKey ? [h('span', {}, 'tower key')] : []),
+      ...(this.story.beacon === this.save.playerId ? [h('span', { class: 'on' }, 'beacon')] : []));
     }
   }
 }

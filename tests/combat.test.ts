@@ -51,12 +51,12 @@ test('a thrust hits once, damages and knocks back', () => {
   assert.ok(b.x > 560);
 });
 
-test('held block: double stun, blocker keeps blocking but cannot attack', () => {
+test('held block: the attacker is back on their feet first, and the blocker cannot hit back yet', () => {
   const { a, b, run } = duel();
   const log = run(0.55, (t) => ({ a: { attack: once(t, 0.3) ? 'thrust' : null }, b: { block: true } }));
   assert.ok(types(log).includes('blocked'));
   assert.equal(b.hp, 100);
-  assert.equal(a.state, 'stun');
+  assert.equal(a.state, 'idle');
   assert.equal(b.state, 'block');
   assert.ok(b.attackLock > 0);
 });

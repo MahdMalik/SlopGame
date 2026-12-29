@@ -1,5 +1,5 @@
 // All combat tuning lives here. Times are seconds, distances are pixels from the body centre.
-export type MeleeId = 'fists' | 'dagger' | 'sword' | 'spear';
+export type MeleeId = 'fists' | 'dagger' | 'sword' | 'spear' | 'tentacle';
 export type GunId = 'pistol' | 'shotgun' | 'rifle';
 export type WeaponId = MeleeId | 'bow' | GunId;
 export type AttackKind = 'thrust' | 'slash';
@@ -41,7 +41,23 @@ export const MELEE: Record<MeleeId, Record<AttackKind, MeleeAttack>> = {
     thrust: { windup: 0.2, active: 0.1, recover: 0.26, range: 124, arc: 0, damage: 22, knockback: 330 },
     slash: { windup: 0.23, active: 0.14, recover: 0.27, range: 100, arc: 2, damage: 9, knockback: 240 },
   },
+  // Only for what grew them. The thrust grabs whoever it touches (see GRASP), the slash swats them away.
+  tentacle: {
+    thrust: { windup: 0.42, active: 0.16, recover: 0.5, range: 185, arc: 0, damage: 5, knockback: 0 },
+    slash: { windup: 0.26, active: 0.16, recover: 0.34, range: 96, arc: 2.4, damage: 13, knockback: 380 },
+  },
 };
+
+/** Being pulled in by a tentacle. Hurting whatever holds you lets you go. */
+export const GRASP = { pull: 390, near: 46, time: 0.95, bite: 22 };
+
+/** Things you throw or leave on the ground. */
+export type GearId = 'grenade' | 'mine' | 'beartrap';
+export const GEAR_IDS: GearId[] = ['grenade', 'mine', 'beartrap'];
+export const GEAR_NAMES: Record<GearId, string> = { grenade: 'grenade', mine: 'mine', beartrap: 'bear trap' };
+export const THROW = { range: 400, flight: 0.6, fuse: 1.35 };
+export const BLASTS = { grenade: { r: 135, damage: 80 }, mine: { r: 105, damage: 70 } };
+export const TRAP = { damage: 24, arm: 0.7 };
 
 export const CHIP = 0.3; // share of the damage that gets through a bare-handed block
 

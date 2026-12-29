@@ -7,6 +7,7 @@ import { Grid } from './grid.ts';
 import type { Box } from './grid.ts';
 import type { Building, BuildingKind, Overworld } from './overworld.ts';
 import type { PlaceId } from './biomes.ts';
+import { base, partsIn } from './bases.ts';
 
 const WALL = 16;
 const GAP = 68; // doorway width
@@ -20,6 +21,7 @@ const LOOKS: Record<BuildingKind, Look> = {
   house: { floor: '#8a8078', wall: '#463f4a', dark: 0.3, w: 680, h: 520, rooms: 5, name: 'House' },
   office: { floor: '#6f747a', wall: '#34383d', dark: 0.35, w: 1000, h: 720, rooms: 5, name: 'Office' },
   tower: { floor: '#a89c84', wall: '#5d5344', dark: 0, w: 330, h: 330, rooms: 1, name: 'The tower' },
+  study: { floor: '#5d5a52', wall: '#2a2f38', dark: 0.5, w: 620, h: 430, rooms: 2, name: 'The signal keeper\'s home' },
   castle: { floor: '#66625d', wall: '#2f2c2a', dark: 0.45, w: 1400, h: 1040, rooms: 1, name: 'Castle' },
   pyramid: { floor: '#a98d57', wall: '#5c4825', dark: 0.7, w: 1040, h: 860, rooms: 7, name: 'Pyramid' },
 };
@@ -203,6 +205,7 @@ function buildingFloor(seed: number, over: Overworld, b: Building, n: number): Z
   };
 
   if (b.kind === 'home' || b.kind === 'bar') return haven(f, b);
+  if (b.kind === 'study') return study(f, b);
   if (b.kind === 'shack') f.hearth(w / 2, 20);
   if (b.kind === 'castle' && !cellar) {
     // A ring of corridor around a closed courtyard.
@@ -235,7 +238,8 @@ function buildingFloor(seed: number, over: Overworld, b: Building, n: number): Z
       f.enemies(rng.int(5, 7), { knight: 4, mummy: 1 });
       f.loot(1, { rifle: 1, shotgun: 1 });
       f.loot(1, { cure: 1 });
-      return finish('Castle dungeon');
+      const zone = finish('Castle dungeon');
+      return garrison(seed, over, f, zone);
     }
     for (const r of rooms) f.furnish(r, 'crate', 50, 50, 3);
     f.enemies(rng.int(0, 2), { zombie: 1 });
@@ -286,6 +290,41 @@ function buildingFloor(seed: number, over: Overworld, b: Building, n: number): Z
       f.loot(0.5, { pistol: 3, shotgun: 1, cure: 3, medkit: 3 });
       return finish(`${look.name}, ${floorName(n)}`);
   }
+}
+
+/** The knights live down here. The first post is their commander's. */
+function garrison(seed: number, over: Overworld, f: Floor, zone: Zone): Zone {
+  f.rng = new Rng(seed, `${f.id}:garrison`);
+  const door = zone.portals[0];
+  const far = [...f.rooms].sort((a, b) => Math.hypot(b.x0 - door.x, b.y0 - door.y) - Math.hypot(a.x0 - door.x, a.y0 - door.y))[0];
+  const seat = f.spot(far);
+  const old = zone.spawns.splice(0);
+  if (seat) zone.spawns.push({ id: `${f.id}.chief`, ...seat, kind: 'knight', chief: true });
+  zone.spawns.push(...old.map((s) => ({ ...s, kind: 'knight' as const })));
+  for (let i = 0; zone.spawns.length < 15 && i < 40; i++) {
+    const p = f.spot(f.rng.pick(f.rooms));
+    if (p && Math.hypot(p.x - door.x, p.y - door.y) > 260) zone.spawns.push({ id: `${f.id}.g${i}`, ...p, kind: 'knight' });
+  }
+  for (const [i, item] of (['medkit', f.rng.pick(['grenade', 'mine', 'beartrap']), ...partsIn(over, f.id)] as LootId[]).entries()) {
+    const p = f.spot(far) ?? f.spot(f.rooms[0]);
+    if (p) zone.loot.push({ id: i > 1 ? `part.${item}` : `${f.id}.h${i}`, ...p, item });
+  }
+  zone.camp = f.id;
+  return zone;
+}
+
+/** Somebody lived here and listened to the sky. What they wrote is still on the desk. */
+function study(f: Floor, b: Building): Zone {
+  const { w } = f.look;
+  f.b.rect(w / 2, 60, 130, 44, true);
+  f.b.paint({ k: 'desk', x: w / 2, y: 60, w: 130, h: 50, z: 5 });
+  f.b.reserve(boxAt(w / 2, 110, 150, 90));
+  f.keepClear(w / 2, 60);
+  f.divide(f.look.rooms, 200);
+  f.rooms.forEach((r, i) => { for (const k of i ? ['bed', 'shelf'] : ['shelf', 'dresser', 'tv']) f.furnish(r, k, 74, k === 'bed' ? 100 : 38, 1); });
+  f.loot(1, { cure: 1, medkit: 1 });
+  f.loot(1, { beans: 1, soda: 1 });
+  return f.finish(f.look.name, b.biome, { desk: { x: w / 2, y: 112 } });
 }
 
 /** The ordinary house and the bar. Nothing ever happens here, which is the point. */
@@ -381,7 +420,7 @@ function walkGrid(walks: Walk[]) {
   return walk;
 }
 
-function walkZone(b: Builder, walks: Walk[], id: string, name: string, extra: Partial<Zone>): Zone {
+export function walkZone(b: Builder, walks: Walk[], id: string, name: string, extra: Partial<Zone>): Zone {
   for (const w of walks) {
     const pts = [{ x: w.x1, y: w.y1 }, { x: w.x2, y: w.y2 }];
     b.paint({ k: 'path', x: 0, y: 0, w: w.r * 2 + 22, h: 0, z: 1, pts, c: 'edge' });
@@ -391,7 +430,7 @@ function walkZone(b: Builder, walks: Walk[], id: string, name: string, extra: Pa
 }
 
 /** A crooked corridor between two points. */
-function crooked(rng: Rng, a: Vec, b: Vec, r: number, sway: number): Walk[] {
+export function crooked(rng: Rng, a: Vec, b: Vec, r: number, sway: number): Walk[] {
   const len = Math.hypot(b.x - a.x, b.y - a.y);
   const n = Math.max(1, Math.round(len / 170));
   const nx = -(b.y - a.y) / (len || 1);
@@ -570,6 +609,8 @@ export function makeZone(seed: number, over: Overworld, id: string): Zone | null
   if (id === 'tunnels') return over.tunnelDoors.length ? tunnels(seed, over) : null;
   const [kind, which, floor] = id.split(':');
   if (kind === 'cave') return over.hexes.hexes[Number(which)]?.biome === 'tundra' ? cave(seed, over, Number(which)) : null;
+  const camp = kind === 'base' ? over.camps.find((c) => c.id === id) : undefined;
+  if (camp) return base(seed, over, camp);
   if (kind === 'depths') return ['1', '2', '3'].includes(which) ? depths(seed, Number(which)) : null;
   const b = kind === 'in' ? over.buildings.get(which) : undefined;
   if (!b) return null;

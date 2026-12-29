@@ -1,6 +1,6 @@
 // Staying alive between fights: hunger, thirst, temperature and mind, and what is in your bag.
 import { clamp } from './geometry.ts';
-import type { WeaponId } from './weapons.ts';
+import type { GearId, WeaponId } from './weapons.ts';
 
 /** How much each food fills you up, out of 100. */
 export const FOODS = { apple: 12, bread: 22, jerky: 28, beans: 40 } as const;
@@ -21,8 +21,9 @@ export interface Bag {
   sodas: number;
   canteen: number | null; // sips left, or null without one
   torch: { lit: number; held: boolean } | null; // seconds of fire left
+  gear: Record<GearId, number>;
 }
-export const emptyBag = (): Bag => ({ foods: { apple: 0, bread: 0, jerky: 0, beans: 0 }, sodas: 0, canteen: null, torch: null });
+export const emptyBag = (): Bag => ({ foods: { apple: 0, bread: 0, jerky: 0, beans: 0 }, sodas: 0, canteen: null, torch: null, gear: { grenade: 0, mine: 0, beartrap: 0 } });
 
 /** What you can't use with a torch in your other hand. */
 export const TWO_HANDED: readonly WeaponId[] = ['spear', 'bow', 'shotgun', 'rifle'];

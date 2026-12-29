@@ -1,19 +1,22 @@
 // Combat rules, with no rendering. The player and the AI drive fighters through the same Intent.
-import { BOW, CHIP, GUNS, MELEE, SPIT, isGun, isMelee } from './weapons.ts';
-import type { AttackKind, MeleeAttack, WeaponId } from './weapons.ts';
-import { clamp, pointSegDist, segDist } from './geometry.ts';
+import { BLASTS, BOW, CHIP, GRASP, GUNS, MELEE, SPIT, THROW, TRAP, isGun, isMelee } from './weapons.ts';
+import type { AttackKind, GearId, MeleeAttack, WeaponId } from './weapons.ts';
+import { clamp, dist, pointSegDist, segDist } from './geometry.ts';
 import type { Seg, Vec } from './geometry.ts';
 
 export const RADIUS = 16;
 export const PARRY_WINDOW = 0.15;
+export const ASSIST_WINDOW = 0.25; // yours. Everybody else has to be quicker
 export const METER_MAX = 100;
 export const INFECTION_TIME = 200; // seconds from a zombie hit to turning. Shorter than a day, because every morning starts it over
 export const WATER_SPEED = [1, 0.75, 0.45]; // dry, wading, swimming
 const TAP = 0.2; // releasing block sooner than this counts as a parry attempt
-const ROLL_TIME = 0.28;
+export const ROLL_TIME = 0.28; // a "roll" is a dash: you can swing and shoot on the way
 const ROLL_SPEED = 540;
 const ROLL_COOLDOWN = 0.45;
-const STUN = { hit: 0.16, clash: 0.4, whiff: 0.32, parried: 0.85, broken: 1.2 };
+const STUN = { hit: 0.16, clash: 0.4, rebound: 0.14, whiff: 0.32, parried: 0.85, broken: 1.2, grabbed: GRASP.time + 0.1, snared: 2.6 };
+const LOCKED = 0.5; // how long a blocked hit keeps the blocker from hitting back. Longer than the next swing takes, so pressure pays off
+const ASSIST_GUARD = 0.6; // your guard takes less wear
 
 export type StunKind = keyof typeof STUN;
 export type State = 'idle' | 'attack' | 'roll' | 'block' | 'draw' | 'stun' | 'dead';
@@ -21,7 +24,7 @@ export type State = 'idle' | 'attack' | 'roll' | 'block' | 'draw' | 'stun' | 'de
 export type Depth = 0 | 1 | 2;
 /** Things that kill without a weapon. */
 export type Cause = 'tentacle' | 'kraken' | 'sinkhole' | 'fall' | 'icicle' | 'infection' | 'angler'
-  | 'hunger' | 'thirst' | 'cold' | 'mind' | 'burn' | 'laser' | 'crater';
+  | 'hunger' | 'thirst' | 'cold' | 'mind' | 'burn' | 'laser' | 'crater' | 'blast' | 'drowned';
 
 /** The ground the fight happens on. Without one, the world is an empty box. */
 export interface Env {
@@ -70,6 +73,7 @@ export interface Fighter {
   stunFor: number;
   rollDir: number;
   rollCd: number;
+  dash: number; // seconds of the dash left, even while attacking out of it
   gunCd: number;
   attackLock: number;
   meter: number;
@@ -89,6 +93,9 @@ export interface Fighter {
   noise: number; // recent noise, decays
   depth: Depth;
   lowered?: boolean; // hangs at their side while they talk. Only for show
+  big?: boolean; // leads the others, and looks like it
+  assist?: boolean; // the player: a longer parry, and a guard that holds longer
+  let?: number; // seconds of guard left after letting go of the button too early
   tough: number; // multiplies what monsters and falling things do to it. Below 1 it can't be infected either
 }
 
@@ -98,7 +105,20 @@ export interface Arrow {
   damage: number; spit: boolean;
 }
 
+/** Something lying around or flying through the air that is about to hurt somebody. */
+export interface Gadget extends Vec {
+  kind: GearId;
+  zone: string;
+  owner: string | null; // the person who put it there. The world only cares about the fighter below
+  by: number;
+  team: number;
+  t: number;
+  vx: number; vy: number;
+}
+
 export type SimEvent =
+  | { type: 'boom'; id: number; x: number; y: number; r: number }
+  | { type: 'snap' | 'grab' | 'bite'; id: number; by: number; x: number; y: number }
   | { type: 'attack'; id: number; kind: AttackKind }
   | { type: 'shot'; id: number }
   | { type: 'beam'; id: number; seg: Seg }
@@ -116,6 +136,7 @@ const PEOPLE = ['person', 'contestant'];
 const solid = (f: Fighter) => f.state !== 'dead' && !f.hidden;
 const canParry = (f: Fighter) => weaponOf(f) !== 'fists';
 export const weaponOf = (f: Fighter) => f.slots[f.slot].id;
+export const parryWindow = (f: Fighter) => (f.assist ? ASSIST_WINDOW : PARRY_WINDOW);
 
 export function attackOf(f: Fighter): MeleeAttack | null {
   const w = weaponOf(f);
@@ -170,6 +191,8 @@ export class World {
   time = 0;
   fighters: Fighter[] = [];
   arrows: Arrow[] = [];
+  gadgets: Gadget[] = [];
+  grabs: { by: number; to: number; t: number }[] = [];
   events: SimEvent[] = [];
   env: Env | null;
   /** People choose who they fight. Says when an attack should pass somebody by. */
@@ -191,7 +214,7 @@ export class World {
       id: this.nextId++, team: opts.team, name: opts.name, x: opts.x, y: opts.y,
       vx: 0, vy: 0, kx: 0, ky: 0, facing: 0, speed: opts.speed ?? 190, hp, maxHp: hp,
       slots: opts.slots ?? [{ id: 'fists', ammo: 0 }], slot: 0, state: 'idle', t: 0, kind: 'thrust',
-      hit: new Set(), stun: 'hit', stunFor: 0, rollDir: 0, rollCd: 0, gunCd: 0, attackLock: 0,
+      hit: new Set(), stun: 'hit', stunFor: 0, rollDir: 0, rollCd: 0, dash: 0, gunCd: 0, attackLock: 0,
       meter: 0, meterRest: 0, buffered: null, bufferT: 0, guardT: 0, guardSpent: false,
       species: opts.species ?? 'person', power: opts.power ?? 1, infectious: opts.infectious ?? false, infected: null,
       fixed: opts.fixed ?? false, armored: false, hidden: false, unbound: false, noise: 0, depth: 0, tough: 1,
@@ -232,7 +255,9 @@ export class World {
     }
     this.separate();
     this.resolveMelee();
+    this.stepGrabs(dt);
     this.stepArrows(dt);
+    this.stepGadgets(dt);
   }
 
   /** Kills outright, for everything that isn't a weapon. */
@@ -261,6 +286,7 @@ export class World {
   private enter(f: Fighter, state: State) {
     f.state = state;
     f.t = 0;
+    if (state === 'stun' || state === 'dead') f.dash = f.let = 0;
   }
 
   private stunFighter(f: Fighter, kind: StunKind) {
@@ -273,6 +299,7 @@ export class World {
 
   private advance(f: Fighter, i: Intent, dt: number) {
     f.t += dt;
+    f.dash = Math.max(0, f.dash - dt);
     f.rollCd -= dt;
     f.gunCd -= dt;
     f.attackLock -= dt;
@@ -280,10 +307,18 @@ export class World {
     f.bufferT -= dt;
     f.noise *= Math.exp(-0.8 * dt);
     f.depth = this.env?.depth(f.x, f.y) ?? 0;
-    const swimming = f.depth === 2;
+    const native = f.species === 'octopus'; // at home in the water
+    const swimming = f.depth === 2 && !native;
+    if (native) f.noise = 0;
+    if (swimming) f.dash = 0;
+    // Letting go too early still guards until the moment for a parry is over.
+    if (f.assist && f.state === 'block' && !i.block && !f.let && !f.guardSpent && f.guardT < ASSIST_WINDOW && canParry(f)) f.let = ASSIST_WINDOW - f.guardT;
+    const early = !!f.let;
+    if (f.let) f.let = Math.max(0, f.let - dt);
+    const holding = i.block || (!!f.let && f.state === 'block');
     if (f.infected !== null && (f.infected -= dt) <= 0) return this.slay(f, 'infection');
     if (f.meterRest <= 0) f.meter = Math.max(0, f.meter - (f.state === 'block' ? 8 : 26) * dt);
-    const guard = i.block && !f.guardSpent;
+    const guard = holding && !f.guardSpent;
     if (i.attack) {
       f.buffered = i.attack;
       f.bufferT = 0.15;
@@ -302,11 +337,12 @@ export class World {
       const w = weaponOf(f);
       if (i.roll !== null && f.rollCd <= 0 && !swimming) {
         this.enter(f, 'roll');
+        f.dash = ROLL_TIME;
         f.rollDir = i.roll;
         this.events.push({ type: 'roll', id: f.id, dir: i.roll });
       } else if (f.state === 'block') {
         if (!guard) {
-          if (f.guardT < TAP && canParry(f)) this.stunFighter(f, 'whiff');
+          if ((f.guardT < TAP || early) && canParry(f)) this.stunFighter(f, f.assist ? 'hit' : 'whiff');
           else this.enter(f, 'idle');
         }
       } else if (guard) {
@@ -317,34 +353,25 @@ export class World {
           if (f.t >= BOW.drawTime) this.shootArrow(f);
           this.enter(f, 'idle');
         }
-      } else if (f.attackLock <= 0) {
-        if (w === 'bow') {
-          if (i.hold) this.enter(f, 'draw');
-        } else if (f.buffered) {
-          if (isMelee(w)) {
-            f.kind = f.buffered;
-            f.hit.clear();
-            this.enter(f, 'attack');
-            f.noise += 1;
-            this.events.push({ type: 'attack', id: f.id, kind: f.kind });
-          } else if (f.gunCd <= 0) this.shootGun(f);
-          f.buffered = null;
-        }
-      }
+      } else this.begin(f, i, w);
+    } else if (f.state === 'roll') {
+      f.facing = i.aim;
+      this.begin(f, i, weaponOf(f));
+      if (f.state !== 'roll') f.rollCd = f.dash + ROLL_COOLDOWN; // the dash goes on underneath the attack
     } else if (atk && f.state === 'attack' && f.t < atk.windup * 0.7 && guard) {
       // Blocking early in the windup cancels the attack, which is how feints work.
       this.enter(f, 'block');
       this.events.push({ type: 'guard', id: f.id });
     }
 
-    f.guardT = i.block ? f.guardT + dt : 0;
+    f.guardT = holding ? f.guardT + dt : 0;
     if (!i.block) f.guardSpent = false;
 
     const slow = { idle: 1, block: 0.45, draw: 0.45, attack: 0.35, stun: 0, roll: 0, dead: 0 }[f.state];
     const len = Math.max(1, Math.hypot(i.mx, i.my));
     f.vx = (i.mx / len) * f.speed * slow;
     f.vy = (i.my / len) * f.speed * slow;
-    if (f.state === 'roll') {
+    if (f.dash > 0) {
       f.vx = Math.cos(f.rollDir) * ROLL_SPEED;
       f.vy = Math.sin(f.rollDir) * ROLL_SPEED;
     }
@@ -352,9 +379,10 @@ export class World {
       f.kx = f.ky = f.vx = f.vy = 0;
       return;
     }
-    f.vx *= WATER_SPEED[f.depth];
-    f.vy *= WATER_SPEED[f.depth];
-    if (f.depth && Math.hypot(f.vx, f.vy) > 5) f.noise += 0.65 * dt;
+    const wade = native ? 1 : WATER_SPEED[f.depth];
+    f.vx *= wade;
+    f.vy *= wade;
+    if (f.depth && !native && Math.hypot(f.vx, f.vy) > 5) f.noise += 0.65 * dt;
     const pull = this.env?.drift(f.x, f.y) ?? { x: 0, y: 0 };
     const mx = (f.vx + f.kx + pull.x) * dt;
     const my = (f.vy + f.ky + pull.y) * dt;
@@ -369,6 +397,24 @@ export class World {
       f.y += my / steps;
       this.confine(f, x, y);
     }
+  }
+
+  /** Starts an attack if one was asked for. */
+  private begin(f: Fighter, i: Intent, w: WeaponId) {
+    if (f.attackLock > 0) return;
+    if (w === 'bow') {
+      if (i.hold) this.enter(f, 'draw');
+      return;
+    }
+    if (!f.buffered) return;
+    if (isMelee(w)) {
+      f.kind = f.buffered;
+      f.hit.clear();
+      this.enter(f, 'attack');
+      f.noise += 1;
+      this.events.push({ type: 'attack', id: f.id, kind: f.kind });
+    } else if (f.gunCd <= 0) this.shootGun(f);
+    f.buffered = null;
   }
 
   private confine(f: Fighter, px: number, py: number) {
@@ -401,8 +447,12 @@ export class World {
     }
   }
 
+  /** Lets the game tilt a fight: how much of its damage a hit does. */
+  edge?: (by: number, to: number) => number;
+
   private hurt(f: Fighter, by: number, damage: number, angle: number, knockback: number, stagger = true) {
     if (f.tough < 1 && !PEOPLE.includes(this.get(by)?.species ?? '')) damage *= f.tough;
+    damage *= this.edge?.(by, f.id) ?? 1;
     f.hp -= damage;
     if (f.armored) {
       knockback *= 0.2;
@@ -420,7 +470,7 @@ export class World {
 
   private loadMeter(f: Fighter, amount: number, by: number) {
     f.meter += amount;
-    f.meterRest = 1;
+    f.meterRest = 1.2;
     if (f.meter < METER_MAX) return;
     f.meter = 0;
     this.stunFighter(f, 'broken');
@@ -466,32 +516,121 @@ export class World {
     for (const [a, b, atk] of hits) {
       if (b.state === 'dead') continue;
       this.hurt(b, a.id, Math.round(atk.damage * a.power), Math.atan2(b.y - a.y, b.x - a.x), atk.knockback);
-      if (a.infectious && b.tough >= 1 && b.infected === null && b.hp > 0) {
+      if (weaponOf(a) === 'tentacle' && a.kind === 'thrust' && b.hp > 0 && !b.fixed && !this.grabs.some((g) => g.to === b.id)) {
+        b.armored = false;
+        this.stunFighter(b, 'grabbed');
+        this.grabs.push({ by: a.id, to: b.id, t: 0 });
+        this.events.push({ type: 'grab', id: b.id, by: a.id, x: b.x, y: b.y });
+      }
+      if (a.infectious && PEOPLE.includes(b.species) && b.tough >= 1 && b.infected === null && b.hp > 0) {
         b.infected = INFECTION_TIME;
         this.events.push({ type: 'infected', id: b.id });
       }
     }
   }
 
+  /** Whoever a tentacle got hold of is dragged in and bitten. */
+  private stepGrabs(dt: number) {
+    this.grabs = this.grabs.filter((g) => {
+      const [a, b] = [this.get(g.by), this.get(g.to)];
+      const held = b?.state === 'stun' && b.stun === 'grabbed';
+      if (!a || !b || a.state === 'dead' || a.state === 'stun' || !held) {
+        if (held) this.enter(b!, 'idle');
+        return false;
+      }
+      g.t += dt;
+      const d = dist(a, b);
+      if (d > GRASP.near && g.t < GRASP.time) {
+        const { x, y } = b;
+        b.x += ((a.x - x) / d) * GRASP.pull * dt;
+        b.y += ((a.y - y) / d) * GRASP.pull * dt;
+        this.confine(b, x, y);
+        return true;
+      }
+      this.enter(b, 'idle');
+      if (d < GRASP.near * 1.6) {
+        this.hurt(b, a.id, Math.round(GRASP.bite * a.power), Math.atan2(b.y - a.y, b.x - a.x), 160);
+        this.events.push({ type: 'bite', id: b.id, by: a.id, x: b.x, y: b.y });
+      }
+      return false;
+    });
+  }
+
+  /** Throws a grenade at a spot, or leaves a mine or a trap where somebody stands. */
+  place(f: Fighter, kind: GearId, zone: string, owner: string | null, at: Vec = f): Gadget {
+    const d = dist(f, at);
+    const k = kind === 'grenade' ? Math.min(1, THROW.range / (d || 1)) / THROW.flight : 0;
+    const g: Gadget = { kind, zone, owner, by: f.id, team: f.team, t: 0, x: f.x, y: f.y, vx: (at.x - f.x) * k, vy: (at.y - f.y) * k };
+    this.gadgets.push(g);
+    return g;
+  }
+
+  private stepGadgets(dt: number) {
+    const spent = new Set<Gadget>();
+    for (const g of [...this.gadgets]) {
+      g.t += dt;
+      const owner = this.get(g.by);
+      const on = (r: number) => this.fighters.find((f) => solid(f) && !f.fixed && dist(f, g) < r && this.foes(owner, g.team, f));
+      if (g.kind === 'grenade') {
+        if (g.t < THROW.flight) {
+          const to = { x: g.x + g.vx * dt, y: g.y + g.vy * dt };
+          if (this.sees(g, to)) Object.assign(g, to);
+          else g.vx = g.vy = 0;
+        }
+        if (g.t < THROW.fuse) continue;
+      } else {
+        const who = g.t > TRAP.arm && on(g.kind === 'mine' ? 30 : 20);
+        if (!who) continue;
+        if (g.kind === 'beartrap') {
+          spent.add(g);
+          this.hurt(who, g.by, TRAP.damage, 0, 0, false);
+          this.events.push({ type: 'snap', id: who.id, by: g.by, x: g.x, y: g.y });
+          if (who.hp > 0) {
+            Object.assign(who, { x: g.x, y: g.y, kx: 0, ky: 0 });
+            this.stunFighter(who, 'snared');
+          }
+          continue;
+        }
+      }
+      spent.add(g);
+      this.explode(g, BLASTS[g.kind].r, BLASTS[g.kind].damage);
+    }
+    if (spent.size) this.gadgets = this.gadgets.filter((g) => !spent.has(g));
+  }
+
+  /** Hurts everybody who isn't behind something, whoever threw it included. */
+  private explode(g: Gadget, r: number, damage: number) {
+    this.events.push({ type: 'boom', id: g.by, x: g.x, y: g.y, r });
+    for (const f of this.fighters) {
+      const d = dist(f, g);
+      if (!solid(f) || d > r + RADIUS || !this.sees(g, f)) continue;
+      const k = 1 - 0.65 * clamp(d / r, 0, 1);
+      this.hurt(f, g.by, Math.round(damage * k), Math.atan2(f.y - g.y, f.x - g.x), 700 * k);
+    }
+    // One mine sets off the next.
+    for (const o of this.gadgets) if (o !== g && o.kind === 'mine' && dist(o, g) < r) Object.assign(o, { kind: 'grenade', t: THROW.fuse - 0.12 });
+  }
+
   private guardContact(a: Fighter, b: Fighter, atk: MeleeAttack) {
     const g = guardSeg(b);
     const at = { x: (g.x1 + g.x2) / 2, y: (g.y1 + g.y2) / 2 };
-    if (b.guardT <= PARRY_WINDOW && canParry(b)) {
+    if (b.guardT <= parryWindow(b) && canParry(b)) {
       this.stunFighter(a, 'parried');
       b.guardSpent = true;
       this.enter(b, 'idle');
       this.events.push({ type: 'parried', id: b.id, by: a.id, ...at });
       return;
     }
-    // Double stun: the attacker staggers and the blocker keeps blocking but can't attack yet.
-    this.stunFighter(a, 'clash');
-    b.attackLock = STUN.clash;
+    // The attacker bounces off and can swing again before the blocker can hit back. Only your own guard staggers them for longer.
+    this.stunFighter(a, b.assist ? 'clash' : 'rebound');
+    b.attackLock = b.assist ? STUN.clash : LOCKED;
     this.events.push({ type: 'blocked', id: b.id, by: a.id, ...at });
     if (weaponOf(b) === 'fists') {
       this.hurt(b, a.id, Math.max(1, Math.round(atk.damage * a.power * CHIP)), Math.atan2(b.y - a.y, b.x - a.x), 60, false);
       if (b.hp <= 0) return;
     }
-    this.loadMeter(b, atk.damage * a.power * 1.5, a.id);
+    // Quick weapons wear a guard down too: three to five hits, whatever you hold.
+    this.loadMeter(b, (atk.damage * a.power * 1.2 + 10) * (b.assist ? ASSIST_GUARD : 1), a.id);
   }
 
   shootArrow(f: Fighter, spit = false) {
@@ -518,7 +657,7 @@ export class World {
         const angle = Math.atan2(a.vy, a.vx);
         if (f.state === 'block' && segDist(seg, guardSeg(f)) < 5) {
           a.life = 0;
-          if (f.guardT <= PARRY_WINDOW && canParry(f)) {
+          if (f.guardT <= parryWindow(f) && canParry(f)) {
             f.guardSpent = true;
             this.enter(f, 'idle');
             this.events.push({ type: 'parried', id: f.id, by: a.owner, x: a.x, y: a.y });

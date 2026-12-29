@@ -36,10 +36,12 @@ export const STYLES = {
   // Not people: zombies just walk at you, wolves dart in and out.
   shambler: { aggression: 0.5, block: 0, parry: 0, roll: 0, feint: 0, circle: 0, patience: 0, punish: 0.3 },
   hunter: { aggression: 0.75, block: 0, parry: 0, roll: 0.5, feint: 0, circle: 0.8, patience: 0.1, punish: 0.9 },
+  // Tentacles: grabs from afar, swats whatever gets close.
+  grabber: { aggression: 0.6, block: 0, parry: 0, roll: 0, feint: 0, circle: 0.4, patience: 0.2, punish: 0.6 },
 } satisfies Record<string, Style>;
 export type StyleName = keyof typeof STYLES;
 /** The styles people fight with. */
-export const STYLE_NAMES = (Object.keys(STYLES) as StyleName[]).filter((s) => s !== 'shambler' && s !== 'hunter');
+export const STYLE_NAMES = (Object.keys(STYLES) as StyleName[]).filter((s) => !['shambler', 'hunter', 'grabber'].includes(s));
 
 const GROUPS = {
   response: ['block', 'parry', 'roll', 'counter', 'none'],
@@ -126,6 +128,9 @@ export class Brain {
   home: Vec | null = null;
   /** Something is listening in the water, so keep still. Set by the scene, and only smart enemies care. */
   hush = false;
+  /** Somewhere it has been sent. It goes there, and only stops for enemies. */
+  march: Vec | null = null;
+  private graspCd = 0.8;
   private mindless: boolean;
   private beast: boolean; // can't block
   los = true; // nothing solid between it and the player
@@ -153,7 +158,7 @@ export class Brain {
     this.rng = rng;
     this.spin = rng() < 0.5 ? 1 : -1;
     this.mindless = styleName === 'shambler';
-    this.beast = this.mindless || styleName === 'hunter';
+    this.beast = this.mindless || styleName === 'hunter' || styleName === 'grabber';
     this.was = { x: me.x, y: me.y };
     this.pace = me.speed;
     this.senseT = rng() * 0.15;
@@ -317,6 +322,14 @@ export class Brain {
 
   private idle(out: Intent, dt: number): Intent {
     const m = this.me;
+    if (this.march && dist(m, this.march) > 26) {
+      out.aim = angleTo(m, this.march);
+      const pace = Math.min(1, 170 / m.speed); // everybody marches at about the same speed
+      out.mx = Math.cos(out.aim) * pace;
+      out.my = Math.sin(out.aim) * pace;
+      this.lastPlan = 'march';
+      return out;
+    }
     this.wanderT -= dt;
     if (this.wanderT <= 0) {
       this.wanderT = 2 + this.rng() * 4;
@@ -387,6 +400,7 @@ export class Brain {
       return out;
     }
     if (this.mindless) return this.shamble(out, d, p, allies, dt);
+    if (this.styleName === 'grabber') return this.grapple(out, d, p, allies, dt);
 
     const dodge = this.dodgeArrow(world, out);
     if (dodge) return dodge;
@@ -458,6 +472,21 @@ export class Brain {
     const wary = this.kited > 0.4 && this.burst <= 0 && isMelee(weaponOf(p));
     this.orbit(p, allies, out, wary ? reachOf(weaponOf(p), 'thrust') + 30 : 34, angleTo(p, m));
     this.lastPlan = 'shamble';
+    return out;
+  }
+
+  /** Keeps you at arm's length, which is a long way. */
+  private grapple(out: Intent, d: number, p: Fighter, allies: Brain[], dt: number): Intent {
+    const m = this.me;
+    this.graspCd -= dt;
+    if (m.state !== 'idle') return out;
+    if (this.los && d < reachOf('tentacle', 'slash') - 6 && this.cooldown <= 0) return this.strike(out, 'slash', p, false, 'swat');
+    if (this.los && d > 85 && d < reachOf('tentacle', 'thrust') - 12 && this.graspCd <= 0 && this.cooldown <= 0.3) {
+      this.graspCd = 3 + this.rng() * 1.6;
+      return this.strike(out, 'thrust', p, false, 'grasp');
+    }
+    this.orbit(p, allies, out, this.graspCd > 1.2 ? 72 : 140, angleTo(p, m) + this.spin * 0.4);
+    this.lastPlan = 'loom';
     return out;
   }
 
@@ -813,7 +842,7 @@ export class Squad {
   coordinate(p: Fighter, dt: number) {
     this.brains = this.brains.filter((b) => b.me.state !== 'dead');
     // Zombies don't take turns.
-    const melee = this.brains.filter((b) => b.alert && b.styleName !== 'shambler' && isMelee(weaponOf(b.me)));
+    const melee = this.brains.filter((b) => b.alert && b.styleName !== 'shambler' && b.styleName !== 'grabber' && isMelee(weaponOf(b.me)));
     this.tokenT -= dt;
     const last = this.trail[this.trail.length - 1];
     if (!last || dist(last, p) > 40) {

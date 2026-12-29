@@ -25,6 +25,7 @@ export interface Hunter {
   brain: Brain;
   prey: Fighter | null; // who it is after now
   settled: boolean; // changed its mind only a moment ago
+  enemy?: (f: Fighter) => boolean; // not one of its own
   anger: (f: Fighter) => number; // how much that person has hurt it lately
 }
 
@@ -41,7 +42,7 @@ export function share(hunters: Hunter[], people: Fighter[], sees: (a: Fighter, b
     const { me } = h.brain;
     const chasing = !!h.prey && h.brain.alert && dist(h.prey, me) < LEASH;
     if (chasing && h.settled) continue;
-    const near = people.filter((f) => dist(f, me) < ((chasing && f === h.prey) || h.anger(f) > 1 ? LEASH : AGGRO));
+    const near = people.filter((f) => f !== me && (!h.enemy || h.enemy(f)) && dist(f, me) < ((chasing && f === h.prey) || h.anger(f) > 1 ? LEASH : AGGRO));
     if (!near.length || (near.length === 1 && near[0] === h.prey)) continue;
     const pack = hunting.filter((o) => dist(o.brain.me, me) < LEASH).length + (chasing ? 0 : 1);
     const fair = pack / near.length;

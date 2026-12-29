@@ -110,11 +110,14 @@ export class Nav {
     return spare < 0 ? [] : [spare];
   }
 
-  search(from: Vec, to: Vec) { return new Search(this, from, to); }
+  /** `shun` makes some ground cost more, for whoever would rather walk around it. */
+  search(from: Vec, to: Vec, shun: ((p: Vec) => number) | null = null) { return Object.assign(new Search(this, from, to), { shun }); }
+  spot(j: number) { return this.at(j); }
 }
 
 /** One A* search. When there is no way, it ends as close as it can get. */
 export class Search {
+  shun: ((p: Vec) => number) | null = null;
   done = false;
   path: Vec[] = [];
   reached = false;
@@ -197,7 +200,7 @@ export class Search {
       for (let k = 0; k < 8; k++) {
         const j = this.nav.linked(i, k);
         if (j < 0 || this.closed.has(j)) continue;
-        const cost = g + (DIRS[k][0] && DIRS[k][1] ? Math.SQRT2 : 1) * CELL * this.nav.weight(j) * (this.nav.unsafe(j) ? 30 : 1);
+        const cost = g + (DIRS[k][0] && DIRS[k][1] ? Math.SQRT2 : 1) * CELL * this.nav.weight(j) * (this.nav.unsafe(j) ? 30 : 1) * (this.shun?.(this.nav.spot(j)) ?? 1);
         if (cost >= (this.g.get(j) ?? Infinity)) continue;
         this.g.set(j, cost);
         this.back.set(j, i);

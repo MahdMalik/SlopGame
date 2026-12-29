@@ -1,6 +1,7 @@
 import { isGun } from '../sim/weapons.ts';
 import type { Slot } from '../sim/world.ts';
 import type { Vec } from '../sim/geometry.ts';
+import type { EnemyKind, LootId, PartId } from '../world/zone.ts';
 import { defaultWorld } from '../world/biomes.ts';
 import { emptyBag, freshVitals } from '../sim/survival.ts';
 import type { Bag, Vitals } from '../sim/survival.ts';
@@ -87,6 +88,7 @@ export interface Snapshot {
   bag?: Bag;
   story?: Story;
   society?: SocietyState; // the other contestants
+  war?: unknown; // the creatures' war. Read by readWar, which knows the map
 }
 
 /** Everything about the endgame that can't be worked out from the seed and the clock. */
@@ -99,14 +101,26 @@ export interface Story {
   ship: boolean;
   craters: Vec[];
   ruins: string[]; // ids of destroyed buildings
+  studied: boolean; // somebody read the note about the tower
+  marked: { id: string; kind: EnemyKind; x: number; y: number } | null; // the creature that carries the beacon
+  beacon: string | null; // the contestant who has it
+  plane: { parts: PartId[]; work: number; state: 'broken' | 'ready' | 'gone'; seen: boolean }; // what is fitted, and how far along the repairs are, 0 to 1
+  carrying: PartId[]; // parts you have on you
+  stuff: Stuff[]; // things creatures dropped
+  laid: Laid[]; // mines and traps
+  crowned: boolean; // you have been told that you are the last one
 }
-export const freshStory = (): Story => ({ fallen: [], gate: false, hasKey: false, keyAt: null, opened: null, ship: false, craters: [], ruins: [] });
+export interface Stuff extends Vec { item: LootId; zone: string }
+export interface Laid extends Vec { kind: 'mine' | 'beartrap'; zone: string; owner: string | null }
+export const MAX_STUFF = 80;
+export const freshStory = (): Story => ({ fallen: [], gate: false, hasKey: false, keyAt: null, opened: null, ship: false, craters: [], ruins: [],
+  studied: false, marked: null, beacon: null, plane: { parts: [], work: 0, state: 'broken', seen: false }, carrying: [], stuff: [], laid: [], crowned: false });
 
 /** Fills in what older saves lack. If you had already been downtown, its wall stays down so you can't be trapped behind it. */
 export function completed(s: Snapshot, sealed: Set<number>): Snapshot & { vitals: Vitals; bag: Bag; story: Story } {
   return {
-    ...s, vitals: s.vitals ?? freshVitals(), bag: s.bag ?? emptyBag(),
-    story: s.story ?? { ...freshStory(), gate: s.visited.some((i) => sealed.has(i)) },
+    ...s, vitals: s.vitals ?? freshVitals(), bag: { ...emptyBag(), ...s.bag },
+    story: s.story ? { ...freshStory(), ...s.story } : { ...freshStory(), gate: s.visited.some((i) => sealed.has(i)) },
   };
 }
 

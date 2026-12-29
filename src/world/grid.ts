@@ -30,6 +30,13 @@ export class Grid<T> {
     }
   }
 
+  remove(item: T) {
+    const drop = (list: T[]) => { const i = list.indexOf(item); if (i >= 0) list.splice(i, 1); };
+    drop(this.all);
+    for (const cell of this.cells.values()) drop(cell);
+    this.big = this.big.filter((b) => b.item !== item);
+  }
+
   /** Calls fn for everything near the box. An item on a cell border can come up twice. */
   each(box: Box, fn: (item: T) => void) {
     const x1 = Math.floor(box.x1 / CELL);

@@ -5,7 +5,7 @@ import type { BiomeId } from '../world/biomes.ts';
 import type { Overworld } from '../world/overworld.ts';
 import type { Rng } from '../world/rng.ts';
 import type { EventNode, EventPlace, GameEvent, Mind, Result } from './mind.ts';
-import { EVENT_PLACES } from './mind.ts';
+import { EVENT_PLACES, schedule } from './mind.ts';
 
 const NEAR = 650; // how close to a building counts as being there
 
@@ -285,7 +285,8 @@ export function plotsFor(rng: Rng, everybody: Mind[], names: (id: string) => str
       if (!p) break;
       const order = rng.shuffle([...group]);
       const other = p.other ? calm[i % calm.length].id : '';
-      out.push({ ...p.write(order, names, player, other), place: rng.pick(places), from: p.grim ? (day < 5 ? 840 : 660) : 0, until: 1440, cast: [...order, ...(other ? [other] : [])], group: [...group], ...(p.grim ? { finds: true } : {}) });
+      const hour = 570 + Math.round((i * 780) / many) + rng.int(0, many > 2 ? 150 : 270);
+      out.push({ ...p.write(order, names, player, other), place: null, from: p.grim ? Math.max(day < 5 ? 840 : 660, hour) : hour, until: 1440, cast: [...order, ...(other ? [other] : [])], group: [...group] });
     }
   }
   for (const p of plots) {
@@ -301,7 +302,7 @@ export function plotsFor(rng: Rng, everybody: Mind[], names: (id: string) => str
     if (cast.length < p.cast) continue;
     out.push({ ...p.write(cast, cast.map(names), player, luck), place: rng.pick(places), from: p.grim ? (day < 3 ? 1020 : day < 5 ? 840 : 660) : 0, until: 1440, cast, ...(p.grim ? { finds: true } : {}) });
   }
-  return out;
+  return schedule(out);
 }
 
 /** Where everyone stands: in a small ring, somewhere open that the player can see. Null when there is no room. */
