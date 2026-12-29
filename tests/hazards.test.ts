@@ -299,13 +299,25 @@ test('brains without a home still hunt straight away', () => {
   assert.ok(Math.hypot(b.think(w, p, [b], DT).mx) > 0.3);
 });
 
-test('contestants just stand there and can be killed', () => {
+test('contestants shrug off monsters, but not people', () => {
   const s = scene('contestant', { x: 1000, y: 1000 }, { x: 1045, y: 1000 });
-  s.run(3);
-  assert.deepEqual([s.p.hp, s.e.me.x, s.e.brain], [100, 1000, null]);
-  s.run(20, (t) => ({ aim: Math.atan2(s.e.me.y - s.p.y, s.e.me.x - s.p.x), mx: s.e.me.x - s.p.x - 40, attack: once(t % 0.5) ? 'thrust' : null }));
-  assert.equal(s.e.me.state, 'dead');
-  assert.equal(s.p.hp, 100);
+  const { me } = s.e;
+  const zombie = wake(s.w, { id: 'z', x: 1040, y: 1000, kind: 'zombie' }).me;
+  const hitBy = (f: Fighter) => {
+    const before = me.hp;
+    Object.assign(f, { x: me.x + 40, y: me.y, state: 'idle', attackLock: 0 });
+    for (let t = 0; t < 0.4; t += DT) s.w.step(DT, new Map([[f.id, { ...idleIntent(Math.PI), attack: once(t) ? 'thrust' as const : null }]]));
+    return before - me.hp;
+  };
+  s.p.x = 3000;
+  const claw = hitBy(zombie);
+  assert.ok(claw > 0 && claw < 3, `${claw}`);
+  assert.equal(me.infected, null);
+  zombie.x = 3000;
+  s.w.spares = () => true;
+  assert.equal(hitBy(s.p), 0, 'spared');
+  s.w.spares = null;
+  assert.ok(hitBy(s.p) >= 9);
 });
 
 test('enemies lose track of you in a safe place', () => {

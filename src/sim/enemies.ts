@@ -27,14 +27,15 @@ export const KINDS: Record<EnemyKind, Kind> = {
   direwolf: { name: 'tundra wolf', hp: 90, speed: 312, power: 1.8, weapons: ['fists'], styles: ['hunter'] },
   knight: { name: 'undead knight', hp: 110, speed: 150, power: 1.15, weapons: ['sword', 'sword', 'spear', 'spear', 'dagger'], styles: ['turtle', 'duelist', 'punisher', 'aggressive'] },
   antlion: { name: 'ant lion', hp: 60, speed: 0, weapons: ['fists'], styles: ['shambler'] },
-  // Other people in the battle royale. For now they only stand there and can be killed.
-  contestant: { name: 'contestant', hp: 100, speed: 0, weapons: ['fists'], styles: STYLE_NAMES },
+  // Other people in the battle royale. The society decides what they do.
+  contestant: { name: 'contestant', hp: 100, speed: 235, weapons: ['fists'], styles: STYLE_NAMES },
   mastermind: { name: 'mastermind', hp: 240, speed: 215, power: 1.25, weapons: ['sword', 'spear'], styles: ['duelist', 'trickster', 'aggressive', 'punisher'] },
 };
 
 const ENEMY_TEAM = 1;
 const ANTLION_TEAM = 2; // it eats anything, not just you
-const CONTESTANT_TEAM = 3; // everyone for themselves
+const CONTESTANT_TEAM = 3;
+const TOUGH = 0.22; // contestants shouldn't fall to every wolf they meet
 
 /** Buried until something walks by, then it rises and spits. */
 export class Antlion {
@@ -84,9 +85,11 @@ export function wake(world: World, spawn: Spawn, rng: () => number = Math.random
   if (isGun(w)) world.give(me, w);
   me.facing = rng() * Math.PI * 2 - Math.PI;
   if (lion) return { spawn, me, brain: null, antlion: new Antlion(me) };
-  if (spawn.kind === 'contestant') return { spawn, me, brain: null, antlion: null };
   const brain = new Brain(me, pick(k.styles), rng);
   brain.los = false; // until it has looked
-  brain.home = { x: spawn.x, y: spawn.y };
+  if (spawn.kind === 'contestant') {
+    me.team = CONTESTANT_TEAM + me.id; // everyone for themselves
+    me.tough = TOUGH;
+  } else brain.home = { x: spawn.x, y: spawn.y };
   return { spawn, me, brain, antlion: null };
 }

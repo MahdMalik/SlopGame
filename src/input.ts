@@ -3,7 +3,7 @@
 export const ACTIONS = {
   up: 'Move up', left: 'Move left', down: 'Move down', right: 'Move right',
   thrust: 'Thrust, shoot, draw bow', slash: 'Slash', block: 'Block and parry', roll: 'Roll',
-  pickup: 'Pick up, trade or enter', weapon: 'Use weapon', gun: 'Use gun', swap: 'Swap weapon and gun',
+  pickup: 'Pick up, trade or enter', talk: 'Talk to somebody', weapon: 'Use weapon', gun: 'Use gun', swap: 'Swap weapon and gun',
   cure: 'Take a cure', eat: 'Eat', drink: 'Drink', torch: 'Hold or put away the torch', map: 'Map',
   aimUp: 'Aim up', aimLeft: 'Aim left', aimDown: 'Aim down', aimRight: 'Aim right',
   spawner: 'Enemy spawner on or off (debug)', heal: 'Heal (debug)', fast: 'Super speed on or off (debug)', skip: 'Skip to the next morning (debug)',
@@ -23,7 +23,7 @@ export const defaults = (): Settings => ({
   keys: {
     up: ['KeyW', ''], left: ['KeyA', ''], down: ['KeyS', ''], right: ['KeyD', ''],
     thrust: ['Mouse0', 'KeyF'], slash: ['Mouse2', 'KeyR'], block: ['ShiftLeft', 'ShiftRight'], roll: ['Space', ''],
-    pickup: ['KeyE', ''], weapon: ['Digit1', ''], gun: ['Digit2', ''], swap: ['KeyQ', ''],
+    pickup: ['KeyE', ''], talk: ['KeyB', ''], weapon: ['Digit1', ''], gun: ['Digit2', ''], swap: ['KeyQ', ''],
     cure: ['KeyC', ''], eat: ['KeyX', ''], drink: ['KeyZ', ''], torch: ['KeyV', ''], map: ['KeyM', ''],
     aimUp: ['ArrowUp', ''], aimLeft: ['ArrowLeft', ''], aimDown: ['ArrowDown', ''], aimRight: ['ArrowRight', ''],
     spawner: ['KeyT', ''], heal: ['KeyH', ''], fast: ['KeyG', ''], skip: ['KeyN', ''],

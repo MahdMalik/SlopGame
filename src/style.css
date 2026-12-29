@@ -115,3 +115,17 @@ textarea { resize: vertical; }
 .talk { position: absolute; inset: 0; pointer-events: auto; cursor: pointer; }
 .talk .dialogue { padding-bottom: 20px; }
 .talk .dialogue button { justify-self: end; font-size: 15px; }
+.letter { width: min(680px, 100vw - 48px); display: grid; gap: 14px; text-align: left; }
+.letter h1 { font-size: 40px; }
+.dropping { outline: 4px dashed #e2a03a; outline-offset: -14px; }
+.letter details > * + * { margin-top: 10px; }
+.letter ol, .letter ul { margin: 0; padding-left: 22px; }
+.letter summary { cursor: pointer; }
+.letter textarea { font: 13px/1.4 ui-monospace, monospace; }
+.letter .check { display: flex; gap: 8px; align-items: center; }
+.letter .check input { width: auto; }
+.talk.choices { cursor: default; }
+.talk .answers { display: grid; gap: 6px; margin-top: 10px; }
+.talk .dialogue .answers button { justify-self: stretch; text-align: left; font-size: 16px; padding: 6px 12px; }
+.talk.choices .dialogue { max-height: calc(100% - 48px); overflow-y: auto; }
+.hud .company:not(:empty) { width: fit-content; background: #000a; padding: 2px 10px; color: #9fd3a4; }

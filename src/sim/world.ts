@@ -87,6 +87,7 @@ export interface Fighter {
   hidden: boolean; // underground, so nothing can touch it
   noise: number; // recent noise, decays
   depth: Depth;
+  tough: number; // multiplies what monsters and falling things do to it. Below 1 it can't be infected either
 }
 
 export interface Arrow {
@@ -109,6 +110,7 @@ export type SimEvent =
   | { type: 'infected'; id: number }
   | { type: 'death'; id: number; by: number; cause?: Cause };
 
+const PEOPLE = ['person', 'contestant'];
 const solid = (f: Fighter) => f.state !== 'dead' && !f.hidden;
 const canParry = (f: Fighter) => weaponOf(f) !== 'fists';
 export const weaponOf = (f: Fighter) => f.slots[f.slot].id;
@@ -168,6 +170,8 @@ export class World {
   arrows: Arrow[] = [];
   events: SimEvent[] = [];
   env: Env | null;
+  /** People choose who they fight. Says when an attack should pass somebody by. */
+  spares: ((a: Fighter, b: Fighter) => boolean) | null = null;
   private nextId = 1;
 
   constructor(width: number, height: number, env: Env | null = null) {
@@ -188,7 +192,7 @@ export class World {
       hit: new Set(), stun: 'hit', stunFor: 0, rollDir: 0, rollCd: 0, gunCd: 0, attackLock: 0,
       meter: 0, meterRest: 0, buffered: null, bufferT: 0, guardT: 0, guardSpent: false,
       species: opts.species ?? 'person', power: opts.power ?? 1, infectious: opts.infectious ?? false, infected: null,
-      fixed: opts.fixed ?? false, armored: false, hidden: false, noise: 0, depth: 0,
+      fixed: opts.fixed ?? false, armored: false, hidden: false, noise: 0, depth: 0, tough: 1,
     };
     this.fighters.push(f);
     return f;
@@ -246,6 +250,10 @@ export class World {
 
   sees(a: Vec, b: Vec) {
     return !this.env || this.env.cast(a, b) >= 1;
+  }
+
+  private foes(a: Fighter | undefined, team: number, b: Fighter) {
+    return b.team !== team && !(a && this.spares?.(a, b));
   }
 
   private enter(f: Fighter, state: State) {
@@ -392,6 +400,7 @@ export class World {
   }
 
   private hurt(f: Fighter, by: number, damage: number, angle: number, knockback: number, stagger = true) {
+    if (f.tough < 1 && !PEOPLE.includes(this.get(by)?.species ?? '')) damage *= f.tough;
     f.hp -= damage;
     if (f.armored) {
       knockback *= 0.2;
@@ -424,7 +433,7 @@ export class World {
       for (let j = i + 1; j < act.length; j++) {
         const a = act[i];
         const b = act[j];
-        if (a.team === b.team || a.state !== 'attack' || b.state !== 'attack') continue;
+        if (!this.foes(a, a.team, b) || !this.foes(b, b.team, a) || a.state !== 'attack' || b.state !== 'attack') continue;
         const sa = weaponSeg(a);
         const sb = weaponSeg(b);
         if (segDist(sa, sb) > 6) continue;
@@ -439,7 +448,7 @@ export class World {
       const seg = weaponSeg(a);
       const atk = attackOf(a)!;
       for (const b of this.fighters) {
-        if (b.team === a.team || !solid(b) || a.hit.has(b.id)) continue;
+        if (!solid(b) || a.hit.has(b.id) || !this.foes(a, a.team, b)) continue;
         if (b.state === 'block' && segDist(seg, guardSeg(b)) < 5) {
           a.hit.add(b.id);
           this.guardContact(a, b, atk);
@@ -455,7 +464,7 @@ export class World {
     for (const [a, b, atk] of hits) {
       if (b.state === 'dead') continue;
       this.hurt(b, a.id, Math.round(atk.damage * a.power), Math.atan2(b.y - a.y, b.x - a.x), atk.knockback);
-      if (a.infectious && b.infected === null && b.hp > 0) {
+      if (a.infectious && b.tough >= 1 && b.infected === null && b.hp > 0) {
         b.infected = INFECTION_TIME;
         this.events.push({ type: 'infected', id: b.id });
       }
@@ -496,13 +505,14 @@ export class World {
 
   private stepArrows(dt: number) {
     for (const a of this.arrows) {
+      const owner = this.get(a.owner);
       const seg = { x1: a.x, y1: a.y, x2: a.x + a.vx * dt, y2: a.y + a.vy * dt };
       a.x = seg.x2;
       a.y = seg.y2;
       a.life -= dt;
       if (this.env ? !this.sees({ x: seg.x1, y: seg.y1 }, a) : a.x < 0 || a.y < 0 || a.x > this.width || a.y > this.height) a.life = 0;
       for (const f of this.fighters) {
-        if (f.team === a.team || !solid(f) || a.life <= 0) continue;
+        if (!solid(f) || a.life <= 0 || !this.foes(owner, a.team, f)) continue;
         const angle = Math.atan2(a.vy, a.vx);
         if (f.state === 'block' && segDist(seg, guardSeg(f)) < 5) {
           a.life = 0;
@@ -544,7 +554,7 @@ export class World {
       let reach = gun.range * (this.env?.cast(f, end) ?? 1);
       let target: Fighter | null = null;
       for (const b of this.fighters) {
-        if (b.team === f.team || !solid(b)) continue;
+        if (!solid(b) || !this.foes(f, f.team, b)) continue;
         const along = (b.x - f.x) * c + (b.y - f.y) * s;
         const off = Math.abs((b.y - f.y) * c - (b.x - f.x) * s);
         if (along > 0 && along < reach && off < RADIUS) {

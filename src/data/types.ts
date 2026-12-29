@@ -5,6 +5,7 @@ import { defaultWorld } from '../world/biomes.ts';
 import { emptyBag, freshVitals } from '../sim/survival.ts';
 import type { Bag, Vitals } from '../sim/survival.ts';
 import type { WorldOptions } from '../world/biomes.ts';
+import type { SocietyState } from '../minds/mind.ts';
 
 export const MAX_CONTESTANTS = 20;
 export const MAX_OTHERS = 5;
@@ -79,6 +80,7 @@ export interface Snapshot {
   vitals?: Vitals;
   bag?: Bag;
   story?: Story;
+  society?: SocietyState; // the other contestants
 }
 
 /** Everything about the endgame that can't be worked out from the seed and the clock. */

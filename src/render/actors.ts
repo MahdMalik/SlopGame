@@ -70,6 +70,11 @@ export function drawItem(g: Pen, item: LootId, x: number, y: number) {
   else if (item === 'bread') { box(0xb87a3d, 28, 16, 7); for (const k of [-7, 0, 7]) g.lineStyle(2, 0xe8bd80).lineBetween(x + k - 2, y - 5, x + k + 2, y + 3); } else if (item === 'jerky') { box(0x7a3324, 26, 11, 3); g.lineStyle(2, 0xb0604a).lineBetween(x - 10, y - 2, x + 9, y + 2); } else if (item === 'beans') { box(0xa9b2b8, 17, 22, 3); g.fillStyle(0xc8473a).fillRect(x - 8, y - 5, 17, 11); } else if (item === 'soda') { box(0x3f8fd0, 14, 22, 3); g.fillStyle(0xffffff).fillRect(x - 7, y - 3, 14, 5).fillStyle(0xd8dde0).fillRect(x - 5, y - 12, 10, 3); } else if (item === 'canteen') { g.fillStyle(0x4f6b4a).fillCircle(x, y + 1, 11).fillStyle(0x89a583).fillCircle(x, y + 1, 6).fillStyle(0x2b2b2b).fillRect(x - 3, y - 14, 6, 6); } else if (item === 'torch') { g.lineStyle(5, 0x7a4e2a).lineBetween(x - 13, y + 8, x + 8, y - 5).fillStyle(0x3a332c).fillCircle(x + 11, y - 7, 6); } else if (item === 'key') { g.lineStyle(4, 0xffd56b).strokeCircle(x - 9, y, 6).lineBetween(x - 3, y, x + 14, y).lineBetween(x + 8, y, x + 8, y + 7).lineBetween(x + 14, y, x + 14, y + 7); } else drawWeapon(g, item, { x1: x - 16, y1: y, x2: x + 18, y2: y }, 0);
 }
 
+/** Blood on somebody's clothes. More people's blood, more of it. */
+export function drawBlood(g: Pen, f: { x: number; y: number }, amount: number) {
+  for (let i = 0; i < Math.min(7, 2 + amount * 2); i++) g.fillStyle(0x8f1a16, 0.9).fillCircle(f.x - 9 + ((i * 11) % 19), f.y + 2 + ((i * 7) % 15), 2 + (i % 3));
+}
+
 export function drawFlame(g: Pen, x: number, y: number, time: number, size = 1) {
   const f = Math.sin(time * 13) * 2;
   g.fillStyle(0xffa63d, 0.18).fillCircle(x, y, 26 * size).fillStyle(0xe0752c).fillEllipse(x, y, 13 * size, (18 + f) * size).fillStyle(0xffd56b).fillEllipse(x, y + 2, 7 * size, (10 + f) * size);

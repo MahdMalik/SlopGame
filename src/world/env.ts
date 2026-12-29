@@ -120,7 +120,7 @@ export class ZoneEnv implements Env {
         f.y = py;
       }
     }
-    if (this.over && f.team !== 0 && !f.fixed) {
+    if (this.over && f.team !== 0 && !f.fixed && f.species !== 'contestant') {
       for (const s of this.over.safe) {
         if (dist(s, f) < s.r && Math.hypot(px - s.x, py - s.y) >= s.r) {
           f.x = px;

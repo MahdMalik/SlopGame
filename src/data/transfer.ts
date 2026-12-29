@@ -8,6 +8,7 @@ import { INFECTION_TIME } from '../sim/world.ts';
 import { CROSSINGS, MAX_BIOMES, MIN_BIOMES, MUSIC_IDS, defaultWorld, halve } from '../world/biomes.ts';
 import type { WorldOptions } from '../world/biomes.ts';
 import type { Slot } from '../sim/world.ts';
+import { readSociety } from '../minds/mind.ts';
 import { DAY_END, MAX_DAY, MAX_CONTESTANTS, MAX_OTHERS, OLD_ARENA, ROLES, hostsOf, newId } from './types.ts';
 import type { Character, Config, Outsider, Role, Save, Snapshot, Story } from './types.ts';
 
@@ -15,7 +16,7 @@ export type Kind = 'config' | 'save';
 export type ItemOf<K extends Kind> = K extends 'config' ? Config : Save;
 
 const APP = 'slopgame';
-const VERSION = 3; // 1 had no world, fists or music; 2 had no survival or endgame
+const VERSION = 4; // 1 had no world, fists or music; 2 had no survival or endgame; 3 had no thinking contestants
 
 /** Music by track id, as data URLs. */
 export type Tracks = Record<string, string>;
@@ -130,13 +131,14 @@ function story(v: unknown): Story {
   };
 }
 
-function snapshot(v: unknown): Snapshot | null {
+function snapshot(v: unknown, people: string[]): Snapshot | null {
   if (v === null) return null;
   const s = obj(v, 'the saved moment is missing');
   const p = obj(s.player, 'the player is missing');
   const slots = arr(p.slots, 20, 'the weapons are wrong').map(slot);
   const at = (x: unknown) => num(x, -1e6, 1e6, 'a position is wrong');
   const zone = s.zone === undefined ? OLD_ARENA : name(s.zone, 60, 'the place is wrong');
+  const society = readSociety(s.society, people);
   const ids = (v: unknown) => (v === undefined ? [] : arr(v, 20000, 'the progress is wrong').map((x) => str(x, 60, 'the progress is wrong')));
   return {
     day: Math.floor(num(s.day, 1, MAX_DAY, 'the day is wrong')), minutes: num(s.minutes, 0, DAY_END, 'the time is wrong'),
@@ -152,6 +154,7 @@ function snapshot(v: unknown): Snapshot | null {
     ...(s.vitals === undefined ? {} : { vitals: vitals(s.vitals) }),
     ...(s.bag === undefined ? {} : { bag: bag(s.bag) }),
     ...(s.story === undefined ? {} : { story: story(s.story) }),
+    ...(society ? { society } : {}),
   };
 }
 
@@ -160,8 +163,9 @@ function save(v: unknown): Save {
   const cfg = config(s.config);
   const playerId = str(s.playerId, 100, 'the player is missing');
   if (!cfg.contestants.some((c) => c.id === playerId)) fail('the player is not one of the contestants');
-  const now = snapshot(s.now);
-  const dayStart = snapshot(s.dayStart);
+  const people = cfg.contestants.map((c) => c.id);
+  const now = snapshot(s.now, people);
+  const dayStart = snapshot(s.dayStart, people);
   if (!now !== !dayStart) fail('part of the progress is missing');
   return {
     id: newId(), name: name(s.name, 60, 'the save has no name'), config: cfg, playerId,
