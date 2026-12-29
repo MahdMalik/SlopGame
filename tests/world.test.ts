@@ -2,13 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BIOME_IDS, defaultWorld } from '../src/world/biomes.ts';
 import { ZoneEnv } from '../src/world/env.ts';
-import { TURNS, makeZone } from '../src/world/interiors.ts';
+import { LAYERS, TURNS, makeZone } from '../src/world/interiors.ts';
 import { holesAt, makeOverworld } from '../src/world/overworld.ts';
 import type { Overworld } from '../src/world/overworld.ts';
 import type { Zone } from '../src/world/zone.ts';
 import { pointSegDist } from '../src/sim/geometry.ts';
 import type { Vec } from '../src/sim/geometry.ts';
 import { World, idleIntent } from '../src/sim/world.ts';
+import { COVERED_DAY, CRATER, DOOM_DAY, Ship, deadDepth, deadZone, shootable } from '../src/world/doom.ts';
+import { Rng } from '../src/world/rng.ts';
 
 const small = { ...defaultWorld(), crossing: 20 };
 const seeds = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -204,7 +206,9 @@ test('each biome has its landmarks', () => {
     for (const k of ['castle', 'hut', 'house', 'office', 'tower', 'pyramid', 'shack'] as const) assert.ok(kinds.includes(k), `seed ${seeds[i]} ${k}`);
     for (const b of w.buildings.values()) if (b.kind === 'office') assert.ok(b.floors >= 2 && b.floors <= 5);
     for (const k of ['swings', 'campfire', 'peak', 'steps', 'cactus', 'car', 'depths', 'icehole']) assert.ok(w.features.all.some((f) => f.k === k), `seed ${seeds[i]} ${k}`);
-    assert.ok(w.portals.find((p) => p.id === 'depths')!.locked);
+    for (const k of ['home', 'bar'] as const) assert.equal(kinds.filter((q) => q === k).length, 1, `seed ${seeds[i]} ${k}`);
+    assert.equal(w.safe.length, 1, 'an oasis');
+    assert.ok(w.fires.length >= 5, `${w.fires.length} campfires`);
     assert.ok(w.spawns.every((s) => !['grass', 'white'].includes(w.hexes.at(s.x, s.y)!.biome)));
   }
 });
@@ -242,4 +246,117 @@ test('no knockback or crowding ever puts anyone inside a building', () => {
       }
     }
   }
+});
+
+test('the wall around downtown has a switch outside it that can be reached', () => {
+  const where = new Set<string>();
+  for (const [i, w] of worlds.entries()) {
+    assert.equal(w.sealed.size, 1);
+    where.add(w.switchAt!.where);
+    const z = makeZone(seeds[i], w, w.switchAt!.zone)!;
+    assert.ok(z.lever, `seed ${seeds[i]} ${z.id}`);
+    assert.ok(new ZoneEnv(z).standable(z.lever.x, z.lever.y));
+    const from = z.portals[0];
+    const reach = z.bounds ? flood(z, from, 14, (x, y) => x > 0 && y > 0 && x < z.bounds!.x1 && y < z.bounds!.y1) : flood(z, from, 14, () => true);
+    assert.ok(reach(z.lever), `seed ${seeds[i]} ${z.id}`);
+  }
+  assert.ok(where.size > 1);
+});
+
+test('nothing walks or shoots through the wall until it falls, and everything else stays reachable', () => {
+  for (const [i, w] of worlds.slice(0, 4).entries()) {
+    const env = new ZoneEnv(w);
+    env.walled = true;
+    const town = w.hexes.hexes.find((h) => w.sealed.has(h.index))!;
+    const sim = new World(0, 0, env);
+    for (let k = 0; k < 24; k++) {
+      const a = (k / 24) * Math.PI * 2;
+      const from = { x: town.x + Math.cos(a) * w.hexes.outer * 1.12, y: town.y + Math.sin(a) * w.hexes.outer * 1.12 };
+      if (w.hexes.at(from.x, from.y) === town || !env.standable(from.x, from.y)) continue;
+      assert.ok(env.cast(from, town) < 1);
+      sim.fighters = [];
+      const f = sim.add({ name: 'x', team: 0, ...from, speed: 1500 });
+      for (let t = 0; t < 120; t++) {
+        const to = Math.atan2(town.y - f.y, town.x - f.x);
+        sim.step(1 / 60, new Map([[f.id, { ...idleIntent(), mx: Math.cos(to), my: Math.sin(to) }]]));
+        assert.notEqual(w.hexes.at(f.x, f.y), town, `seed ${seeds[i]}`);
+      }
+    }
+    const reach = flood(w, w.start, 30, (x, y) => w.hexes.at(x, y) !== null && w.hexes.at(x, y) !== town);
+    for (const p of w.portals) if (w.hexes.at(p.x, p.y) !== town) assert.ok(reach(p), `seed ${seeds[i]} ${p.id}`);
+  }
+});
+
+test('walling off downtown never cuts the map in two, whatever its size', () => {
+  for (let n = 4; n <= 16; n++) {
+    for (const s of [1, 2, 3, 4, 5, 6]) {
+      const w = makeOverworld(s, { ...small, biomes: n });
+      const left = w.hexes.hexes.filter((h) => !w.sealed.has(h.index));
+      const seen = new Set([left[0]]);
+      for (const a of seen) for (const b of left) if (Math.hypot(a.x - b.x, a.y - b.y) < w.hexes.inner * 2.1) seen.add(b);
+      assert.equal(seen.size, left.length, `${n} biomes, seed ${s}`);
+      if (!w.switchAt) assert.equal(w.sealed.size, 0);
+    }
+  }
+});
+
+test('the depths: three layers, every enemy, a way through, and an abyss at the bottom', () => {
+  for (const seed of seeds) {
+    for (let l = 1; l <= LAYERS; l++) {
+      const z = makeZone(seed, worlds[seed - 1], `depths:${l}`)!;
+      const reach = flood(z, z.portals[0], 14, () => true);
+      for (const p of [...z.portals, ...z.loot, ...z.spawns]) assert.ok(reach(p), `seed ${seed} ${z.id} ${JSON.stringify(p)}`);
+      assert.equal(new Set(z.spawns.map((s) => s.kind)).size, 8, `seed ${seed} ${z.id}`);
+      assert.equal(!!z.abyss, l === LAYERS);
+      if (z.abyss) assert.ok(reach({ x: z.abyss.x, y: z.abyss.y + z.abyss.r + 60 }));
+    }
+  }
+});
+
+test('no enemy can walk into the oasis, but you can', () => {
+  const w = worlds[2];
+  const env = new ZoneEnv(w);
+  const s = w.safe[0];
+  assert.equal(env.depth(s.x, s.y), 1);
+  assert.ok(w.spawns.every((p) => Math.hypot(p.x - s.x, p.y - s.y) > s.r));
+  for (const team of [0, 1]) {
+    const sim = new World(0, 0, env);
+    const f = sim.add({ name: 'x', team, x: s.x + s.r + 30, y: s.y + 40 });
+    for (let t = 0; t < 240; t++) sim.step(1 / 60, new Map([[f.id, { ...idleIntent(), mx: -1 }]]));
+    assert.equal(Math.hypot(f.x - s.x, f.y - s.y) < s.r, team === 0);
+  }
+});
+
+test('the dead ground starts on day 8, spares three places and covers the rest by day 10', () => {
+  const w = worlds[0];
+  assert.equal(deadZone(w, 7, 1440), null);
+  const [a, b] = [deadZone(w, DOOM_DAY, 500)!, deadZone(w, 9, 480)!];
+  assert.ok(a.r > 0 && a.r < b.r);
+  const all = deadZone(w, COVERED_DAY, 480)!;
+  for (const h of w.hexes.hexes) for (const p of [h, w.arrive[h.index]]) {
+    const spared = h.biome === 'white' || w.spared.some((s) => Math.hypot(s.x - p.x, s.y - p.y) < s.r);
+    assert.equal(deadDepth(w, all, p.x, p.y) > 0, !spared, h.biome);
+  }
+  assert.ok(deadDepth(w, all, w.pit.x, w.pit.y) <= 0);
+});
+
+test('the ship hits buildings, land and in the end the depths, but never a door', () => {
+  const w = worlds[0];
+  const r = new Rng(9);
+  const ship = new Ship(() => r.next());
+  const ruins = new Set<string>();
+  const hits = { ground: 0, building: 0, depths: 0 };
+  for (let t = 0; t < 1200; t += 1 / 30) {
+    for (const b of ship.step(1 / 30, w, w.start, ruins, false)) {
+      hits[b.hits]++;
+      if (b.id) {
+        assert.ok(!ruins.has(b.id) && w.buildings.get(b.id)!.kind !== 'tower');
+        ruins.add(b.id);
+      } else if (b.hits === 'ground') {
+        assert.ok(shootable(w, b));
+        for (const p of w.portals) assert.ok(Math.hypot(p.x - b.x, p.y - b.y) > CRATER);
+      }
+    }
+  }
+  assert.ok(hits.ground > 100 && hits.building > 10 && hits.depths > 0, JSON.stringify(hits));
 });

@@ -166,6 +166,7 @@ export class Brain {
   }
 
   canSee(p: Fighter) {
+    if (p.hidden) return false;
     const d = dist(this.me, p);
     return this.los && (d < 150 || (d < AGGRO && Math.abs(wrap(angleTo(this.me, p) - this.me.facing)) < 1.75));
   }
@@ -234,7 +235,7 @@ export class Brain {
     this.senseT = 0.15;
     const m = this.me;
     const d = dist(m, p);
-    if (this.alert && this.home && d > LEASH) this.forget();
+    if (this.alert && this.home && (d > LEASH || p.hidden)) this.forget();
     this.los = d < LEASH + 40 && world.sees(m, p);
     if (!this.alert || !world.env) return;
     // Pushing against something without getting anywhere means the straight way is blocked.

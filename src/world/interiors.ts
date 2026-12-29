@@ -13,6 +13,8 @@ const GAP = 68; // doorway width
 
 interface Look { floor: string; wall: string; dark: number; w: number; h: number; rooms: number; name: string }
 const LOOKS: Record<BuildingKind, Look> = {
+  home: { floor: '#b08d62', wall: '#e4dcc8', dark: 0, w: 620, h: 460, rooms: 4, name: 'Ordinary house' },
+  bar: { floor: '#5b3a28', wall: '#2c1a14', dark: 0.12, w: 800, h: 520, rooms: 1, name: 'Bar' },
   hut: { floor: '#6b4f33', wall: '#3a2818', dark: 0.35, w: 520, h: 420, rooms: 3, name: 'Wooden hut' },
   shack: { floor: '#64492e', wall: '#35251a', dark: 0.25, w: 280, h: 230, rooms: 1, name: 'Forest shack' },
   house: { floor: '#8a8078', wall: '#463f4a', dark: 0.3, w: 680, h: 520, rooms: 5, name: 'House' },
@@ -31,6 +33,7 @@ class Floor {
   rooms: Box[] = [];
   private gaps: Vec[] = [];
   private n = 0;
+  private lever: Vec | null = null;
   id: string;
 
   constructor(seed: number, id: string, look: Look) {
@@ -106,6 +109,14 @@ class Floor {
     return true;
   }
 
+  /** Something small against a wall that you can walk past. Has to go in before the furniture. */
+  hearth(x: number, y: number) {
+    this.b.rect(x, y, 64, 30, true);
+    this.b.reserve(boxAt(x, y + 30, 120, 100));
+    this.b.paint({ k: 'hearth', x, y, w: 64, h: 40, z: 5 });
+    this.b.fires.push({ x, y: y + 20 });
+  }
+
   /** Tries random places in a room. */
   furnish(r: Box, k: string, w: number, h: number, n = 1) {
     for (let i = 0; i < n; i++) {
@@ -138,9 +149,26 @@ class Floor {
     if (p) this.b.loot.push({ id: `${this.id}.${this.n++}`, ...p, item: this.rng.weighted(items) });
   }
 
+  /** Food and drink, and the switch if this is where it is. Its own dice again, so the rooms stay as they were. */
+  extras(seed: number, food: Partial<Record<LootId, number>>, chance: number, lever: boolean) {
+    this.rng = new Rng(seed, `${this.id}:extras`);
+    if (lever) {
+      const p = this.spot(this.rooms[0]) ?? this.rooms.map((r) => this.spot(r)).find(Boolean);
+      if (p) {
+        this.lever = p;
+        this.b.reserve(boxAt(p.x, p.y, 70, 70));
+        this.b.paint({ k: 'leverbase', ...p, w: 46, h: 40, z: 4 });
+      }
+    }
+    this.b.spawns = this.b.spawns.filter((_, i) => !i || this.rng.chance(0.8));
+    this.loot(chance, food);
+    this.loot(chance / 2, food);
+    this.loot(0.08, { torch: 2, canteen: 1 });
+  }
+
   finish(name: string, biome: Building['biome'], extra: Partial<Zone> = {}) {
     const { w, h, floor, dark } = this.look;
-    return this.b.finish(this.id, name, { floor, dark, biome, bounds: { x0: 0, y0: 0, x1: w, y1: h }, ...extra });
+    return this.b.finish(this.id, name, { floor, dark, biome, bounds: { x0: 0, y0: 0, x1: w, y1: h }, lever: this.lever, ...extra });
   }
 }
 
@@ -165,6 +193,17 @@ function buildingFloor(seed: number, over: Overworld, b: Building, n: number): Z
   if (!cellar && n < b.floors - 1) f.portal('up', corner(n).x, corner(n).y, 'Go up', `in:${b.id}:${n + 1}`, 'down', 'stairsup');
   if (n > 0) f.portal('down', corner(n - 1).x, corner(n - 1).y, 'Go down', `in:${b.id}:${n - 1}`, 'up', 'stairsdown');
 
+  const LARDER: Partial<Record<BuildingKind, Partial<Record<LootId, number>>>> = {
+    hut: { bread: 3, apple: 3, jerky: 2 }, shack: { jerky: 1, apple: 1 }, house: { beans: 3, bread: 2, soda: 4 }, office: { soda: 4, bread: 1 },
+    castle: { bread: 2, jerky: 2 }, pyramid: { jerky: 1, soda: 1 },
+  };
+  const finish = (name: string) => {
+    f.extras(seed, LARDER[b.kind] ?? { bread: 1 }, 0.5, over.switchAt?.zone === id);
+    return f.finish(name, b.biome);
+  };
+
+  if (b.kind === 'home' || b.kind === 'bar') return haven(f, b);
+  if (b.kind === 'shack') f.hearth(w / 2, 20);
   if (b.kind === 'castle' && !cellar) {
     // A ring of corridor around a closed courtyard.
     const ring = 250;
@@ -181,7 +220,7 @@ function buildingFloor(seed: number, over: Overworld, b: Building, n: number): Z
     f.enemies(rng.int(4, 6), { knight: 1 });
     f.loot(1, { sword: 2, spear: 2 });
     f.loot(0.5, { cure: 1, bow: 1 });
-    return f.finish(`Castle, ${floorName(n)}`, b.biome);
+    return finish(`Castle, ${floorName(n)}`);
   }
 
   f.divide(cellar ? (b.kind === 'castle' ? 9 : 2) : look.rooms, b.kind === 'office' ? 260 : 170);
@@ -196,12 +235,12 @@ function buildingFloor(seed: number, over: Overworld, b: Building, n: number): Z
       f.enemies(rng.int(5, 7), { knight: 4, mummy: 1 });
       f.loot(1, { rifle: 1, shotgun: 1 });
       f.loot(1, { cure: 1 });
-      return f.finish('Castle dungeon', b.biome);
+      return finish('Castle dungeon');
     }
     for (const r of rooms) f.furnish(r, 'crate', 50, 50, 3);
     f.enemies(rng.int(0, 2), { zombie: 1 });
     f.loot(0.6, { cure: 2, shotgun: 1, sword: 1 });
-    return f.finish('House, basement', b.biome);
+    return finish('House, basement');
   }
   switch (b.kind) {
     case 'hut':
@@ -224,14 +263,14 @@ function buildingFloor(seed: number, over: Overworld, b: Building, n: number): Z
         f.enemies(rng.int(0, 2), modern ? { zombie: 1 } : { mutant: 1 });
         f.loot(0.45, modern ? { cure: 3, dagger: 2, pistol: 1 } : { dagger: 2, sword: 2, spear: 1, bow: 1 });
       }
-      return f.finish(b.floors > 1 ? `${look.name}, ${floorName(n)}` : look.name, b.biome);
+      return finish(b.floors > 1 ? `${look.name}, ${floorName(n)}` : look.name);
     }
     case 'pyramid':
       for (const r of rooms) f.furnish(r, rng.pick(['sarcophagus', 'sarcophagus', 'pillar', 'urn']), 56, 90, rng.int(1, 2));
       f.enemies(rng.int(5, 8), { mummy: 1 });
       f.loot(1, { rifle: 1, sword: 1 });
       f.loot(0.7, { cure: 1 });
-      return f.finish('Pyramid', b.biome);
+      return finish('Pyramid');
     default:
       // Offices: conference rooms and cubicle rooms.
       for (const r of rooms) {
@@ -245,8 +284,33 @@ function buildingFloor(seed: number, over: Overworld, b: Building, n: number): Z
       }
       f.enemies(rng.int(2, 4), { zombie: 3, modern: 2 });
       f.loot(0.5, { pistol: 3, shotgun: 1, cure: 3 });
-      return f.finish(`${look.name}, ${floorName(n)}`, b.biome);
+      return finish(`${look.name}, ${floorName(n)}`);
   }
+}
+
+/** The ordinary house and the bar. Nothing ever happens here, which is the point. */
+function haven(f: Floor, b: Building): Zone {
+  const { w, h } = f.look;
+  if (b.kind === 'bar') {
+    f.b.rect(w / 2, 96, 420, 40, true);
+    f.b.paint({ k: 'counter', x: w / 2, y: 96, w: 420, h: 40, z: 5 });
+    for (let i = 0; i < 6; i++) f.b.paint({ k: 'stool', x: w / 2 - 175 + i * 70, y: 134, w: 24, h: 24, z: 4 });
+    f.put('jukebox', 70, 150, 50, 70);
+    for (const [x, y] of [[170, 280], [400, 270], [630, 280], [230, 400], [570, 400]]) f.put('table', x, y, 70, 56);
+    f.loot(1, { soda: 1 });
+    f.loot(1, { soda: 1 });
+    f.loot(1, { beans: 1, bread: 1 });
+  } else {
+    f.divide(f.look.rooms);
+    const kits = [['bed', 'dresser'], ['sofa', 'tv'], ['stove', 'table'], ['shelf', 'table']];
+    f.rooms.forEach((r, i) => {
+      for (const k of kits[i % kits.length]) f.furnish(r, k, k === 'sofa' ? 110 : 74, k === 'bed' ? 100 : k === 'table' ? 60 : 38, 1);
+    });
+    f.loot(1, { bread: 1 });
+    f.loot(1, { canteen: 1 });
+    f.loot(1, { soda: 1 });
+  }
+  return f.finish(f.look.name, b.biome, { haven: true });
 }
 
 function balcony(b: Building): Zone {
@@ -396,7 +460,7 @@ function tunnels(seed: number, over: Overworld): Zone {
   return walkZone(b, walks, 'tunnels', 'Dirt tunnels', { dark: 0.92, floor: '#1b130c' });
 }
 
-function cave(seed: number, hex: number): Zone {
+function cave(seed: number, over: Overworld, hex: number): Zone {
   const id = `cave:${hex}`;
   const b = new Builder();
   const rng = new Rng(seed, id);
@@ -419,7 +483,73 @@ function cave(seed: number, hex: number): Zone {
   });
   b.portals.push({ id: 'out', x: 0, y: 0, label: 'Climb back out', zone: 'over', at: `c:${hex}` });
   b.paint({ k: 'ladder', x: 0, y: 0, w: 40, h: 56, z: 4 });
-  return walkZone(b, walks, id, 'Ice caverns', { dark: 0.7, floor: '#0e1a24', biome: 'tundra', icicles: true });
+  // A campfire in the nearest room, and food where the cold hasn't got to it. The switch, if it's here, is in the farthest one.
+  const byDistance = rooms.slice(1).sort((p, q) => Math.hypot(p.x, p.y) - Math.hypot(q.x, q.y));
+  const more = new Rng(seed, `${id}:extras`);
+  const camp = byDistance[0];
+  const fire = { x: camp.x - camp.r * 0.5, y: camp.y + camp.r * 0.3 };
+  b.circle(fire.x, fire.y, 20, true);
+  b.fires.push(fire);
+  b.paint({ k: 'campfire', ...fire, w: 60, h: 60, z: 5 });
+  b.loot.push({ id: `${id}.torch`, x: camp.x + camp.r * 0.45, y: camp.y - camp.r * 0.2, item: 'torch' });
+  for (const [i, r] of byDistance.slice(1, 5).entries()) b.loot.push({ id: `${id}.food${i}`, x: r.x - r.r * 0.4, y: r.y - r.r * 0.3, item: more.weighted<LootId>({ jerky: 2, beans: 1, soda: 2 }) });
+  const far = byDistance[byDistance.length - 1];
+  const lever = over.switchAt?.zone === id ? { x: far.x + far.r * 0.35, y: far.y + far.r * 0.35 } : null;
+  if (lever) b.paint({ k: 'leverbase', ...lever, w: 46, h: 40, z: 4 });
+  return walkZone(b, walks, id, 'Ice caverns', { lever, dark: 0.7, floor: '#0e1a24', biome: 'tundra', icicles: true });
+}
+
+// ---------- the depths ----------
+
+export const LAYERS = 3;
+const HORDE: EnemyKind[] = ['mutant', 'modern', 'zombie', 'mummy', 'wolf', 'direwolf', 'knight', 'antlion'];
+
+/** The endgame: three layers of cave with everything in them, and the abyss at the bottom. */
+function depths(seed: number, layer: number): Zone {
+  const id = `depths:${layer}`;
+  const b = new Builder();
+  const rng = new Rng(seed, id);
+  const last = layer === LAYERS;
+  const rooms: (Vec & { r: number })[] = [{ x: 0, y: 0, r: 130 }];
+  for (let t = 0; rooms.length < 9 + layer && t < 600; t++) {
+    const p = { x: rng.range(-1900, 1900), y: rng.range(-1100, 1100), r: rng.range(120, 220) };
+    if (rooms.every((q) => Math.hypot(p.x - q.x, p.y - q.y) > p.r + q.r + 140)) rooms.push(p);
+  }
+  const walks: Walk[] = rooms.map((r) => ({ x1: r.x, y1: r.y, x2: r.x + 1, y2: r.y, r: r.r }));
+  for (const [i, j] of connect(rng, rooms, 3)) walks.push(...crooked(rng, rooms[i], rooms[j], 50, 60));
+  const far = rooms.slice(1).sort((p, q) => Math.hypot(q.x, q.y) - Math.hypot(p.x, p.y))[0];
+  const kinds = rng.shuffle(HORDE);
+  let n = 0;
+  rooms.slice(1).forEach((r, i) => {
+    for (let k = rng.int(1, 1 + layer); k > 0; k--) {
+      const kind = kinds[n % kinds.length];
+      b.spawns.push({ id: `${id}.${n++}`, x: r.x + rng.range(-70, 70), y: r.y + rng.range(-70, 70), kind });
+    }
+    const at = { x: r.x + rng.range(-40, 40), y: r.y - r.r * 0.5 };
+    if (i % 2 === 0) b.loot.push({ id: `${id}.l${i}`, ...at, item: rng.weighted<LootId>({ soda: 3, beans: 2, bread: 2, jerky: 2 }) });
+    else if (rng.chance(0.7)) b.loot.push({ id: `${id}.l${i}`, ...at, item: rng.weighted<LootId>({ cure: 3, rifle: 1, shotgun: 1, pistol: 1, sword: 1, spear: 1 }) });
+    for (let k = 0; k < 2; k++) {
+      const a = rng.range(0, 6.3);
+      b.paint({ k: 'bones', x: r.x + Math.cos(a) * r.r * 0.8, y: r.y + Math.sin(a) * r.r * 0.8, w: 44, h: 34, z: 5 });
+    }
+  });
+  b.portals.push({ id: 'up', x: 0, y: 0, label: layer === 1 ? 'Climb out' : 'Go back up', zone: layer === 1 ? 'over' : `depths:${layer - 1}`, at: layer === 1 ? 'depths' : 'down' });
+  b.paint({ k: 'ladder', x: 0, y: 0, w: 40, h: 56, z: 4 });
+  let abyss: Zone['abyss'] = null;
+  if (last) {
+    // The bottom of everything: one big chamber above all the others, with a hole that has no end.
+    const hall = { x: 0, y: -2050 };
+    abyss = { x: hall.x, y: hall.y - 220, r: 130 };
+    const from = rooms.slice(1).sort((p, q) => Math.hypot(p.x - hall.x, p.y - hall.y) - Math.hypot(q.x - hall.x, q.y - hall.y))[0];
+    const door = { x: hall.x, y: hall.y + 380 };
+    walks.push({ x1: hall.x, y1: hall.y, x2: hall.x + 1, y2: hall.y, r: 430 }, ...crooked(rng, from, door, 50, 40), { x1: door.x, y1: door.y, x2: hall.x, y2: hall.y, r: 60 });
+    b.circle(abyss.x, abyss.y, abyss.r, true);
+    b.paint({ k: 'abyss', ...abyss, w: abyss.r * 2, h: abyss.r * 2, z: 5 });
+  } else {
+    b.portals.push({ id: 'down', x: far.x, y: far.y, label: 'Go deeper', zone: `depths:${layer + 1}`, at: 'up' });
+    b.paint({ k: 'stairsdown', x: far.x, y: far.y, w: 58, h: 46, z: 4 });
+  }
+  return walkZone(b, walks, id, last ? 'The depths, final layer' : `The depths, layer ${layer}`, { dark: last ? 0.5 : 0.72, floor: '#0b080d', abyss });
 }
 
 /** Which special place a zone belongs to, for its music. */
@@ -427,9 +557,10 @@ export function placeOf(over: Overworld, id: string): PlaceId | null {
   if (id === 'tunnels') return 'tunnels';
   const [kind, which, floor] = id.split(':');
   if (kind === 'cave') return 'caverns';
+  if (kind === 'depths') return 'depths';
   const b = kind === 'in' ? over.buildings.get(which)?.kind : undefined;
   if (b === 'castle') return floor === '-1' ? 'dungeon' : 'castle';
-  return b === 'tower' || b === 'pyramid' ? b : null;
+  return b === 'tower' || b === 'pyramid' || b === 'home' || b === 'bar' ? b : null;
 }
 
 /** Rebuilds any zone from its id. Returns null for ids that don't exist in this world. */
@@ -438,7 +569,8 @@ export function makeZone(seed: number, over: Overworld, id: string): Zone | null
   if (id === 'void') return new Builder().finish('void', '', { outdoor: true });
   if (id === 'tunnels') return over.tunnelDoors.length ? tunnels(seed, over) : null;
   const [kind, which, floor] = id.split(':');
-  if (kind === 'cave') return over.hexes.hexes[Number(which)]?.biome === 'tundra' ? cave(seed, Number(which)) : null;
+  if (kind === 'cave') return over.hexes.hexes[Number(which)]?.biome === 'tundra' ? cave(seed, over, Number(which)) : null;
+  if (kind === 'depths') return ['1', '2', '3'].includes(which) ? depths(seed, Number(which)) : null;
   const b = kind === 'in' ? over.buildings.get(which) : undefined;
   if (!b) return null;
   if (b.kind === 'tower') return floor === '0' ? spiral(seed, b) : floor === 'top' ? towerTop(b) : null;

@@ -104,3 +104,14 @@ textarea { resize: vertical; }
 .hud .clock:empty, .hud .place:empty { display: none; }
 .hud { transition: opacity 2s; }
 .hud.blind { opacity: 0; }
+.needs { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 8px; align-items: center; font-size: 12px; line-height: 1; color: #d8ccb8; }
+.needs .bar { height: 8px; background: #fff2; }
+.needs .food i { background: #c79a4a; }
+.needs .thirst i { background: #4f9fd8; }
+.needs .mind i { background: #b58ad6; }
+.needs .low { outline: 1px solid var(--danger); animation: low 0.9s infinite alternate; }
+@keyframes low { to { outline-color: transparent; } }
+.slots { flex-wrap: wrap; justify-content: center; max-width: calc(100vw - 600px); min-width: 240px; }
+.talk { position: absolute; inset: 0; pointer-events: auto; cursor: pointer; }
+.talk .dialogue { padding-bottom: 20px; }
+.talk .dialogue button { justify-self: end; font-size: 15px; }

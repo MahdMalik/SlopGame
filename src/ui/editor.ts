@@ -63,7 +63,7 @@ export function editConfig(original: Config, back: () => void) {
     };
     music.replaceChildren(...BIOME_IDS.map((b) => row(b, BIOMES[b])),
       h('h2', {}, 'Special place music'),
-      h('p', { class: 'dim' }, 'Without a track, a place keeps the music of its biome. The tunnels stay silent.'),
+      h('p', { class: 'dim' }, 'Without a track, a place keeps the music of its biome. The tunnels and the depths stay silent.'),
       ...(Object.keys(PLACES) as PlaceId[]).map((p) => row(p, PLACES[p])));
   }
 

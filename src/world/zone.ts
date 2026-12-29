@@ -1,6 +1,7 @@
 // A zone is one continuous place: the overworld, a floor of a building, the tunnels or the void.
 import type { Vec } from '../sim/geometry.ts';
 import type { WeaponId } from '../sim/weapons.ts';
+import type { FoodId } from '../sim/survival.ts';
 import { Grid, around } from './grid.ts';
 import type { Box } from './grid.ts';
 import { Rng } from './rng.ts';
@@ -33,9 +34,9 @@ export interface Portal {
   locked?: string; // why it can't be used
 }
 
-export type EnemyKind = 'mutant' | 'modern' | 'zombie' | 'mummy' | 'wolf' | 'direwolf' | 'knight' | 'antlion';
+export type EnemyKind = 'mutant' | 'modern' | 'zombie' | 'mummy' | 'wolf' | 'direwolf' | 'knight' | 'antlion' | 'contestant' | 'mastermind';
 export interface Spawn { id: string; x: number; y: number; kind: EnemyKind }
-export type LootId = WeaponId | 'cure';
+export type LootId = WeaponId | 'cure' | FoodId | 'soda' | 'canteen' | 'torch' | 'key';
 export interface Loot { id: string; x: number; y: number; item: LootId }
 /** A corridor or cave room: anywhere within r of the line can be walked on. */
 export interface Walk { x1: number; y1: number; x2: number; y2: number; r: number }
@@ -57,6 +58,10 @@ export interface Zone {
   loot: Loot[];
   biome: BiomeId | null; // whose music plays
   icicles: boolean;
+  fires: Vec[]; // campfires: warmth, and a light for your torch
+  haven: boolean; // no enemies, and your mind recovers fast
+  lever: Vec | null; // the switch that drops the wall around downtown
+  abyss: (Vec & { r: number }) | null; // the end of the depths
   /** A view of the overworld from above, painted behind the zone. */
   backdrop: { x: number; y: number; scale: number } | null;
 }
@@ -72,6 +77,7 @@ export class Builder {
   portals: Portal[] = [];
   spawns: Spawn[] = [];
   loot: Loot[] = [];
+  fires: Vec[] = [];
   private used = new Grid<Box>();
 
   reserve(box: Box) { this.used.add(box, box); }
@@ -118,7 +124,7 @@ export class Builder {
 
   finish(id: string, name: string, extra: Partial<Zone> = {}): Zone {
     return {
-      id, name, outdoor: false, dark: 0, floor: '#000', bounds: null, walk: null, biome: null, icicles: false, backdrop: null,
+      id, name, outdoor: false, dark: 0, floor: '#000', bounds: null, walk: null, biome: null, icicles: false, backdrop: null, fires: this.fires, haven: false, lever: null, abyss: null,
       solids: this.solids, features: this.features, trees: this.trees, portals: this.portals, spawns: this.spawns, loot: this.loot,
       ...extra,
     };

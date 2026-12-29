@@ -15,11 +15,11 @@ export class Light {
   private img: Phaser.GameObjects.Image;
   private data: ImageData;
 
-  constructor(scene: Phaser.Scene) {
-    if (scene.textures.exists('light')) scene.textures.remove('light');
-    this.tex = scene.textures.createCanvas('light', W, H)!;
+  constructor(scene: Phaser.Scene, key = 'light', depth = 30) {
+    if (scene.textures.exists(key)) scene.textures.remove(key);
+    this.tex = scene.textures.createCanvas(key, W, H)!;
     this.data = this.tex.context.createImageData(W, H);
-    this.img = scene.add.image(0, 0, 'light').setOrigin(0).setDepth(30);
+    this.img = scene.add.image(0, 0, key).setOrigin(0).setDepth(depth);
   }
 
   /** Each layer covers the ones before it. */

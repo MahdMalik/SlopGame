@@ -22,7 +22,7 @@ export function mainMenu() {
   show(
     h('main', { class: 'title' },
       h('h1', {}, 'SLOPGAME'),
-      h('p', {}, 'Seven days. Three survivors. One Tung God.'),
+      h('p', {}, 'Seven days. Four survivors. One Tung God.'),
       h('nav', {},
         button('Create game', createGame, 'primary'),
         button('Load game', loadGame),

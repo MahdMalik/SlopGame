@@ -49,10 +49,10 @@ export class CutsceneScene extends Phaser.Scene {
       { who: nervous, text: 'Where... are we? Who are all these people?' },
       { who: host, text: `Good morning, contestants! I am ${host.name}, and I have gone to a lot of trouble to collect all ${n} of you.` },
       { who: host, text: 'Welcome to the battle royale. The rules are simple, so please try to keep up.' },
-      { who: host, text: 'You have seven days to kill each other, until three or fewer of you are left.' },
+      { who: host, text: 'You have seven days to kill each other, until four or fewer of you are left.' },
       { who: angry, text: 'Kill each other?! You can\'t be serious!' },
       { who: host, text: 'Whoever is left may head down into the depths, the caves beneath this place. That is where this ends.' },
-      { who: host, text: 'And if more than three of you are still breathing after day seven? I\'ll.... leave that to you to find out.' },
+      { who: host, text: 'And if more than four of you are still breathing after day seven? I\'ll.... leave that to you to find out.' },
       { who: host, text: 'You each get your fists. Anything better, you will have to find. Have fun!' },
     ];
 

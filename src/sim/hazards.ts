@@ -10,6 +10,7 @@ export const EDGE = { tentacles: 900, void: 4200 };
 const HEAR = 420; // how far the thing in the water notices noise
 const LOUD = 0.35;
 const ICICLE_DAMAGE = 25;
+const DEAD_GRACE = 120; // a strip at the border, so the ground dying under you isn't instantly fatal
 
 export interface Strike { kind: 'tentacle' | 'icicle'; x: number; y: number; t: number; warn: number; r: number; done: boolean }
 export interface Angler { x: number; y: number; lunge: number | null }
@@ -17,12 +18,13 @@ export interface Angler { x: number; y: number; lunge: number | null }
 /** The parts of the current zone that can hurt you. */
 export interface Dangers {
   out: (x: number, y: number) => number; // distance outside the map, negative inside
-  holes: { x: number; y: number; r: number }[];
+  holes: { x: number; y: number; r: number; crater?: boolean }[];
   sinkholes: { x: number; y: number; core: number }[];
   icicles: boolean;
   void: boolean;
+  dead: (x: number, y: number) => number; // how far inside spreading dead ground, zero or less outside it
 }
-export const noDangers = (): Dangers => ({ out: () => -1, holes: [], sinkholes: [], icicles: false, void: false });
+export const noDangers = (): Dangers => ({ out: () => -1, holes: [], sinkholes: [], icicles: false, void: false, dead: () => -1 });
 
 export class Hazards {
   /** The shape under the water. `level` goes from a hint at 0 to fully formed at 1. */
@@ -42,7 +44,8 @@ export class Hazards {
   step(world: World, player: Fighter, dt: number, z: Dangers, view: Box) {
     for (const f of world.fighters) {
       if (f.state === 'dead') continue;
-      if (z.holes.some((h) => dist(h, f) < h.r - 4)) world.slay(f, 'fall');
+      const hole = z.holes.find((h) => dist(h, f) < h.r - 4);
+      if (hole) world.slay(f, hole.crater ? 'crater' : 'fall');
       else if (z.sinkholes.some((s) => dist(s, f) < s.core)) world.slay(f, 'sinkhole');
     }
     this.stepShadow(world, dt);
@@ -81,16 +84,19 @@ export class Hazards {
 
   private stepStrikes(world: World, p: Fighter, dt: number, z: Dangers) {
     const out = z.out(p.x, p.y);
-    const reached = !z.void && out > EDGE.tentacles;
+    // Once the map starts dying, whatever stands on dead ground is prey, not just you.
+    const prey = z.void ? [] : world.fighters.filter((f) => f.state !== 'dead' && z.dead(f.x, f.y) > (f === p ? DEAD_GRACE : 0));
+    const reached = !z.void && (out > EDGE.tentacles || prey.length > 0);
     this.strikeT -= dt;
     if ((reached || z.icicles) && this.strikeT <= 0 && p.state !== 'dead') {
+      const t = out > EDGE.tentacles || !prey.length || (prey.includes(p) && this.rng() < 0.6) ? p : prey[Math.floor(this.rng() * prey.length)];
       const far = clamp((out - EDGE.tentacles) / (EDGE.void - EDGE.tentacles), 0, 1);
       if (reached) {
         // Aims where you will be if you keep going straight.
         const warn = 0.85;
         const miss = 40 * this.rng();
         const a = this.rng() * Math.PI * 2;
-        this.strikes.push({ kind: 'tentacle', x: p.x + p.vx * warn + Math.cos(a) * miss, y: p.y + p.vy * warn + Math.sin(a) * miss, t: 0, warn, r: 52, done: false });
+        this.strikes.push({ kind: 'tentacle', x: t.x + t.vx * warn + Math.cos(a) * miss, y: t.y + t.vy * warn + Math.sin(a) * miss, t: 0, warn, r: 52, done: false });
         this.strikeT = 1.5 - 0.75 * far;
       } else {
         const a = this.rng() * Math.PI * 2;
@@ -104,7 +110,7 @@ export class Hazards {
       const down = s.t >= s.warn && s.t < s.warn + (s.kind === 'tentacle' ? 0.2 : 0.05);
       if (!down || s.done) continue;
       for (const f of world.fighters) {
-        if (s.done || f.state === 'dead' || dist(f, s) > s.r + RADIUS * 0.6 || (s.kind === 'tentacle' && f !== p)) continue;
+        if (s.done || f.state === 'dead' || dist(f, s) > s.r + RADIUS * 0.6 || (s.kind === 'tentacle' && f !== p && z.dead(f.x, f.y) <= 0)) continue;
         s.done = true;
         if (s.kind === 'tentacle') world.slay(f, 'tentacle');
         else world.harm(f, ICICLE_DAMAGE, 'icicle');

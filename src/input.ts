@@ -4,9 +4,9 @@ export const ACTIONS = {
   up: 'Move up', left: 'Move left', down: 'Move down', right: 'Move right',
   thrust: 'Thrust, shoot, draw bow', slash: 'Slash', block: 'Block and parry', roll: 'Roll',
   pickup: 'Pick up, trade or enter', weapon: 'Use weapon', gun: 'Use gun', swap: 'Swap weapon and gun',
-  cure: 'Take a cure', map: 'Map',
+  cure: 'Take a cure', eat: 'Eat', drink: 'Drink', torch: 'Hold or put away the torch', map: 'Map',
   aimUp: 'Aim up', aimLeft: 'Aim left', aimDown: 'Aim down', aimRight: 'Aim right',
-  spawner: 'Enemy spawner on or off (debug)', heal: 'Heal (debug)', fast: 'Super speed on or off (debug)',
+  spawner: 'Enemy spawner on or off (debug)', heal: 'Heal (debug)', fast: 'Super speed on or off (debug)', skip: 'Skip to the next morning (debug)',
 } as const;
 export type Action = keyof typeof ACTIONS;
 export const ACTION_NAMES = Object.keys(ACTIONS) as Action[];
@@ -24,9 +24,9 @@ export const defaults = (): Settings => ({
     up: ['KeyW', ''], left: ['KeyA', ''], down: ['KeyS', ''], right: ['KeyD', ''],
     thrust: ['Mouse0', 'KeyF'], slash: ['Mouse2', 'KeyR'], block: ['ShiftLeft', 'ShiftRight'], roll: ['Space', ''],
     pickup: ['KeyE', ''], weapon: ['Digit1', ''], gun: ['Digit2', ''], swap: ['KeyQ', ''],
-    cure: ['KeyC', ''], map: ['KeyM', ''],
+    cure: ['KeyC', ''], eat: ['KeyX', ''], drink: ['KeyZ', ''], torch: ['KeyV', ''], map: ['KeyM', ''],
     aimUp: ['ArrowUp', ''], aimLeft: ['ArrowLeft', ''], aimDown: ['ArrowDown', ''], aimRight: ['ArrowRight', ''],
-    spawner: ['KeyT', ''], heal: ['KeyH', ''], fast: ['KeyG', ''],
+    spawner: ['KeyT', ''], heal: ['KeyH', ''], fast: ['KeyG', ''], skip: ['KeyN', ''],
   },
 });
 
@@ -40,6 +40,13 @@ export function loadSettings(): Settings {
     for (const a of ACTION_NAMES) {
       const pair = raw.keys?.[a];
       if (Array.isArray(pair) && pair.length === 2 && pair.every((k) => typeof k === 'string')) s.keys[a] = pair;
+    }
+    // Actions added since these settings were saved don't get a key you already use for something else.
+    if (raw.keys) {
+      for (const a of ACTION_NAMES) {
+        if (raw.keys[a]) continue;
+        s.keys[a] = s.keys[a].map((k) => (ACTION_NAMES.some((b) => b !== a && raw.keys![b]?.includes(k)) ? '' : k)) as Pair;
+      }
     }
   } catch {
     // Unreadable settings fall back to the defaults.

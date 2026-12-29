@@ -74,10 +74,22 @@ function segHits(s: Solid, seg: Seg, pad: number) {
 export class ZoneEnv implements Env {
   zone: Zone;
   private over: Overworld | null;
+  /** The wall of light around downtown is still up. */
+  walled = false;
 
   constructor(zone: Zone) {
     this.zone = zone;
     this.over = isOverworld(zone) ? zone : null;
+  }
+
+  private sealed(x: number, y: number) {
+    const hex = this.over!.hexes.at(x, y);
+    return !!hex && this.over!.sealed.has(hex.index);
+  }
+
+  /** Whether the wall of light stands between two points. */
+  private parted(a: Vec, b: Vec) {
+    return this.walled && !!this.over && this.over.sealed.size > 0 && this.sealed(a.x, a.y) !== this.sealed(b.x, b.y);
   }
 
   /** Whether somebody can stand here. */
@@ -104,6 +116,23 @@ export class ZoneEnv implements Env {
       // Nothing living follows you out of the map, and nothing wants to go into the white.
       const hex = this.over.hexes.at(f.x, f.y);
       if (!hex || (hex.biome === 'white' && this.over.hexes.at(px, py)?.biome !== 'white')) {
+        f.x = px;
+        f.y = py;
+      }
+    }
+    if (this.over && f.team !== 0 && !f.fixed) {
+      for (const s of this.over.safe) {
+        if (dist(s, f) < s.r && Math.hypot(px - s.x, py - s.y) >= s.r) {
+          f.x = px;
+          f.y = py;
+        }
+      }
+    }
+    if (this.parted({ x: px, y: py }, f)) {
+      // Slide along the wall of light if one direction still works.
+      if (!this.parted({ x: px, y: py }, { x: f.x, y: py })) f.y = py;
+      else if (!this.parted({ x: px, y: py }, { x: px, y: f.y })) f.x = px;
+      else {
         f.x = px;
         f.y = py;
       }
@@ -165,18 +194,21 @@ export class ZoneEnv implements Env {
 
   cast(a: Vec, b: Vec) {
     const hits = this.blocking(a, b, 0, false);
-    if (!hits.size && !this.zone.walk) return 1;
+    const parted = this.parted(a, b);
+    if (!hits.size && !this.zone.walk && !parted) return 1;
     const steps = Math.max(1, Math.ceil(dist(a, b) / 6));
     for (let i = 1; i <= steps; i++) {
       const x = a.x + ((b.x - a.x) * i) / steps;
       const y = a.y + ((b.y - a.y) * i) / steps;
       if (this.zone.walk && this.room(x, y) < 0) return (i - 1) / steps;
+      if (parted && this.parted(a, { x, y })) return (i - 1) / steps;
       for (const s of hits) if (overlap(s, x, y, 0) > 0) return (i - 1) / steps;
     }
     return 1;
   }
 
   clear(a: Vec, b: Vec) {
+    if (this.parted(a, b)) return false;
     if (this.blocking(a, b, RADIUS - 2, true).size) return false;
     if (!this.zone.walk) return true;
     const steps = Math.ceil(dist(a, b) / 10);

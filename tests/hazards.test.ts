@@ -53,7 +53,7 @@ test('enemies only notice you in range, and give up when you leave it', () => {
   assert.equal(far.e.brain!.alert, false);
   assert.ok(dist(far.e.me, { x: 1000, y: 1000 }) < 220, 'stays home');
   for (const kind of Object.keys(KINDS) as EnemyKind[]) {
-    if (kind === 'antlion') continue;
+    if (kind === 'antlion' || kind === 'contestant') continue;
     const s = scene(kind, { x: 1000, y: 1000 }, { x: 1130, y: 1000 }); // close enough to be noticed from any side
     s.run(0.5);
     assert.equal(s.e.brain!.alert, true, kind);
@@ -286,7 +286,7 @@ test('ant lions stay buried until something comes near, and shoot anything', () 
 });
 
 test('everything in the world has a picture', () => {
-  const zones = ['over', 'tunnels', ...over.portals.filter((p) => !p.locked).map((p) => p.zone)];
+  const zones = ['over', 'tunnels', 'depths:2', 'depths:3', over.switchAt!.zone, ...over.portals.filter((p) => !p.locked).map((p) => p.zone)];
   const kinds = new Set(zones.flatMap((id) => makeZone(2, over, id)!.features.all.map((f) => f.k)));
   for (const b of over.buildings.values()) for (const n of [-1, 1, 2]) for (const f of makeZone(2, over, `in:${b.id}:${n}`)?.features.all ?? []) kinds.add(f.k);
   for (const k of kinds) assert.ok(PAINTABLE.has(k), k);
@@ -297,4 +297,36 @@ test('brains without a home still hunt straight away', () => {
   const p = w.add({ name: 'p', team: 0, x: 2500, y: 500 });
   const b = new Brain(w.add({ name: 'b', team: 1, x: 100, y: 500 }), 'aggressive', () => 0.5);
   assert.ok(Math.hypot(b.think(w, p, [b], DT).mx) > 0.3);
+});
+
+test('contestants just stand there and can be killed', () => {
+  const s = scene('contestant', { x: 1000, y: 1000 }, { x: 1045, y: 1000 });
+  s.run(3);
+  assert.deepEqual([s.p.hp, s.e.me.x, s.e.brain], [100, 1000, null]);
+  s.run(20, (t) => ({ aim: Math.atan2(s.e.me.y - s.p.y, s.e.me.x - s.p.x), mx: s.e.me.x - s.p.x - 40, attack: once(t % 0.5) ? 'thrust' : null }));
+  assert.equal(s.e.me.state, 'dead');
+  assert.equal(s.p.hp, 100);
+});
+
+test('enemies lose track of you in a safe place', () => {
+  const s = scene('mutant', { x: 1000, y: 1000 }, { x: 1130, y: 1000 });
+  s.run(0.5);
+  assert.equal(s.e.brain!.alert, true);
+  s.p.hidden = true;
+  s.run(6);
+  assert.equal(s.e.brain!.alert, false);
+});
+
+test('on dying ground the tentacles take enemies too', () => {
+  const rng = new Rng(2);
+  const w = new World(1e5, 1e5);
+  const p = w.add({ name: 'p', team: 0, x: 5000, y: 5000 });
+  const e = w.add({ name: 'e', team: 1, x: 5600, y: 5000 });
+  const far = w.add({ name: 'f', team: 1, x: 5000, y: 5400 });
+  const h = new Hazards(() => rng.next());
+  for (let t = 0; t < 40; t += DT) {
+    w.step(DT, new Map());
+    h.step(w, p, DT, { ...noDangers(), dead: (x) => x - 5300 }, view);
+  }
+  assert.deepEqual([p.state, e.state, far.state], ['idle', 'dead', 'idle']);
 });

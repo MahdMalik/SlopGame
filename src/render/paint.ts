@@ -202,6 +202,40 @@ const DRAW: Record<string, (g: G, f: Feature, v: number) => void> = {
     rect(g, '#2e2210', -28, s - 62, 56, 62);
     rect(g, '#8a6d36', -40, s - 74, 80, 14);
   },
+  home(g, f) {
+    house(g, f, '#8c4a3c', '#efe6d2', '#3f6e8c', '#6d382d');
+    for (const x of [-f.w / 2 + 40, f.w / 2 - 70]) { rect(g, '#ffffff', x - 3, f.h / 2 - 28, 36, 22); rect(g, '#bfe0ea', x, f.h / 2 - 25, 30, 16); }
+    for (let x = -f.w / 2 + 14; x < f.w / 2; x += 26) if (Math.abs(x) > 34) oval(g, pick(['#d8577a', '#e8c34d', '#ffffff'], ((x * 7919) % 97 + 97) % 97 / 97), x, f.h / 2 + 8, 5, 5);
+  },
+  bar(g, f) {
+    house(g, f, '#4a2b3f', '#2c1a24', '#7a2f2f', '#2f1a28');
+    round(g, '#140c10', -70, -28, 140, 50, 8);
+    g.strokeStyle = '#ff5fa0';
+    g.lineWidth = 4;
+    g.strokeRect(-64, -22, 128, 38);
+    g.fillStyle = '#ffd9a0';
+    g.font = 'bold 30px Georgia, serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText('BAR', 0, -2);
+  },
+  palm(g, f) {
+    oval(g, '#0002', 8, 10, f.w / 2.6, f.h / 3);
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2 + 0.3;
+      line(g, i % 2 ? '#3f7d3a' : '#4f9245', 11, 0, 0, Math.cos(a) * f.w * 0.27, Math.sin(a) * f.h * 0.25 - 5, Math.cos(a) * f.w * 0.46, Math.sin(a) * f.h * 0.46 + 4);
+    }
+    oval(g, '#7a5430', 0, 0, 7, 7);
+  },
+  abyss(g, f) {
+    for (let i = 0; i < 7; i++) oval(g, `hsl(280 ${22 - i * 3}% ${22 - i * 3.4}%)`, 0, 0, f.w / 2 + 22 - i * 9, f.h / 2 + 22 - i * 9);
+    oval(g, '#000', 0, 0, f.w / 2 - 30, f.h / 2 - 30);
+  },
+  leverbase(g, f) { round(g, '#0004', -f.w / 2 + 3, -f.h / 2 + 5, f.w, f.h, 6); round(g, '#565b61', -f.w / 2, -f.h / 2, f.w, f.h, 6); round(g, '#24272b', -5, -f.h / 2 + 7, 10, f.h - 14, 4); },
+  hearth(g, f) { rect(g, '#6d6660', -f.w / 2, -f.h / 2, f.w, f.h); rect(g, '#16100c', -f.w / 2 + 9, -f.h / 2 + 8, f.w - 18, f.h - 8); oval(g, '#e0752c', 0, f.h / 2 - 9, 14, 10); oval(g, '#ffd56b', 0, f.h / 2 - 7, 7, 6); },
+  counter(g, f) { round(g, '#3a2218', -f.w / 2, -f.h / 2, f.w, f.h, 6); round(g, '#7b4b2e', -f.w / 2 + 4, -f.h / 2 + 4, f.w - 8, f.h - 14, 4); for (let x = -f.w / 2 + 30; x < f.w / 2 - 20; x += 46) { rect(g, pick(['#4f8a5b', '#c79a4a', '#a14a3f'], (x + f.w) % 3 / 3), x, -14, 7, 15); } },
+  stool(g, f) { oval(g, '#0003', 2, 3, f.w / 2, f.h / 2); oval(g, '#a03b3b', 0, 0, f.w / 2, f.h / 2); },
+  jukebox(g, f) { round(g, '#5a2a5f', -f.w / 2, -f.h / 2, f.w, f.h, 14); round(g, '#ffcf6b', -f.w / 2 + 8, -f.h / 2 + 8, f.w - 16, 22, 8); round(g, '#48c0c8', -f.w / 2 + 10, 4, f.w - 20, 22, 4); },
   // outside
   depths(g, f) {
     oval(g, '#6b675f', 0, 0, f.w / 2, f.h / 2);
@@ -621,7 +655,7 @@ export function paintPatch(g: G, zone: Zone, over: Overworld, box: Box) {
     g.restore();
   }
   if (zone.walk) {
-    const colour = zone.icicles ? '#4a6577' : '#5b4128';
+    const colour = zone.icicles ? '#4a6577' : zone.id.startsWith('depths') ? '#3b3144' : '#5b4128';
     [...zone.features.query(box)].sort((a, b) => a.z - b.z || a.y - b.y)
       .forEach((f) => drawFeature(g, f.k === 'path' && f.c === 'floor' ? { ...f, c: colour } : f));
   } else paintFeatures(g, zone, box);

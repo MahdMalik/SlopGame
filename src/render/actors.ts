@@ -7,6 +7,8 @@ import type { Seg } from '../sim/geometry.ts';
 import type { Hazards } from '../sim/hazards.ts';
 import { BOW, GUNS, isMelee } from '../sim/weapons.ts';
 import type { WeaponId } from '../sim/weapons.ts';
+import type { LootId } from '../world/zone.ts';
+import type { Blast } from '../world/doom.ts';
 import { METER_MAX, PARRY_WINDOW, RADIUS, attackOf, phaseOf, weaponOf, weaponSeg } from '../sim/world.ts';
 import type { Arrow, Fighter } from '../sim/world.ts';
 
@@ -60,6 +62,37 @@ export function drawCure(g: Pen, x: number, y: number) {
   g.fillStyle(0xffffff).fillRect(x - 2, y - 5, 4, 12).fillRect(x - 6, y - 1, 12, 4);
 }
 
+/** Anything that can lie on the ground. */
+export function drawItem(g: Pen, item: LootId, x: number, y: number) {
+  const box = (c: number, w: number, h: number, r = 3) => g.fillStyle(c).fillRoundedRect(x - w / 2, y - h / 2, w, h, r);
+  if (item === 'cure') drawCure(g, x, y);
+  else if (item === 'apple') g.fillStyle(0xc8473a).fillCircle(x, y, 9).fillStyle(0xe88a78).fillCircle(x - 3, y - 3, 3).lineStyle(3, 0x5a3d24).lineBetween(x, y - 8, x + 3, y - 14);
+  else if (item === 'bread') { box(0xb87a3d, 28, 16, 7); for (const k of [-7, 0, 7]) g.lineStyle(2, 0xe8bd80).lineBetween(x + k - 2, y - 5, x + k + 2, y + 3); } else if (item === 'jerky') { box(0x7a3324, 26, 11, 3); g.lineStyle(2, 0xb0604a).lineBetween(x - 10, y - 2, x + 9, y + 2); } else if (item === 'beans') { box(0xa9b2b8, 17, 22, 3); g.fillStyle(0xc8473a).fillRect(x - 8, y - 5, 17, 11); } else if (item === 'soda') { box(0x3f8fd0, 14, 22, 3); g.fillStyle(0xffffff).fillRect(x - 7, y - 3, 14, 5).fillStyle(0xd8dde0).fillRect(x - 5, y - 12, 10, 3); } else if (item === 'canteen') { g.fillStyle(0x4f6b4a).fillCircle(x, y + 1, 11).fillStyle(0x89a583).fillCircle(x, y + 1, 6).fillStyle(0x2b2b2b).fillRect(x - 3, y - 14, 6, 6); } else if (item === 'torch') { g.lineStyle(5, 0x7a4e2a).lineBetween(x - 13, y + 8, x + 8, y - 5).fillStyle(0x3a332c).fillCircle(x + 11, y - 7, 6); } else if (item === 'key') { g.lineStyle(4, 0xffd56b).strokeCircle(x - 9, y, 6).lineBetween(x - 3, y, x + 14, y).lineBetween(x + 8, y, x + 8, y + 7).lineBetween(x + 14, y, x + 14, y + 7); } else drawWeapon(g, item, { x1: x - 16, y1: y, x2: x + 18, y2: y }, 0);
+}
+
+export function drawFlame(g: Pen, x: number, y: number, time: number, size = 1) {
+  const f = Math.sin(time * 13) * 2;
+  g.fillStyle(0xffa63d, 0.18).fillCircle(x, y, 26 * size).fillStyle(0xe0752c).fillEllipse(x, y, 13 * size, (18 + f) * size).fillStyle(0xffd56b).fillEllipse(x, y + 2, 7 * size, (10 + f) * size);
+}
+
+/** A shot from the ship: a thin line that warns you, then the real thing. */
+export function drawBlast(g: Pen, b: Blast, x: number, y: number, scale = 1) {
+  const p = clamp(b.t / b.warn, 0, 1);
+  if (p < 1) {
+    g.lineStyle(2 * scale, 0xff4a3d, 0.35 + p * 0.5).strokeCircle(x, y, (170 - 85 * p) * scale).lineBetween(x, y - 1600, x, y);
+    return;
+  }
+  const k = 1 - clamp((b.t - b.warn) / 0.5, 0, 1);
+  for (const [w, c, a] of [[170, 0xff4a3d, 0.35], [110, 0xff9a70, 0.6], [55, 0xffffff, 1]]) g.lineStyle(w * scale * k + 1, c, a * k).lineBetween(x, y - 1600, x, y);
+  g.fillStyle(0xffd0b0, k * 0.7).fillCircle(x, y, 150 * scale * (1.3 - k * 0.3));
+}
+
+export function drawShip(g: Pen, x: number, y: number, time: number) {
+  const bob = Math.sin(time * 0.8) * 8;
+  g.fillStyle(0x15171c, 0.95).fillEllipse(x, y + bob, 520, 120).fillStyle(0x2f353d).fillEllipse(x, y - 12 + bob, 440, 84).fillStyle(0x59636e).fillEllipse(x, y - 34 + bob, 180, 62);
+  for (let i = -4; i <= 4; i++) g.fillStyle(0xff4a3d, 0.5 + 0.5 * Math.sin(time * 4 + i)).fillCircle(x + i * 52, y + 24 + bob - Math.abs(i) * 5, 7);
+}
+
 /** The weapon, swing arc, guard and stun stars. */
 export function drawFighter(g: Pen, f: Fighter, time: number) {
   const seg = weaponSeg(f);
@@ -98,6 +131,13 @@ export function drawEnemy(under: Pen, over: Pen, e: Awake, time: number) {
   const c = Math.cos(facing);
   const s = Math.sin(facing);
   if (e.antlion) return drawAntlion(under, over, e);
+  const person = f.species === 'contestant' || f.species === 'mastermind'; // the scene draws their picture
+  if (person) {
+    under.fillStyle(0x000000, 0.3).fillEllipse(x, y + 22, 40, 13);
+    if (e.brain) drawFighter(over, f, time);
+    bars(over, f);
+    return;
+  }
   const hurt = f.state === 'stun' && f.stun === 'hit';
   const color = hurt ? 0xffffff : SKIN[f.species] ?? STYLE_COLORS[e.brain!.styleName];
   under.fillStyle(0x000000, 0.3).fillEllipse(x, y + 14, 34, 12);

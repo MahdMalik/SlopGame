@@ -1,18 +1,21 @@
 // Turns configs and saves into files and back. Imported files are rebuilt field by field,
 // so a broken or hand-edited file gets a clear message instead of breaking the menu later.
 import { ALL_WEAPONS } from '../sim/weapons.ts';
+import { FOOD_IDS, emptyBag } from '../sim/survival.ts';
+import type { Bag, Vitals } from '../sim/survival.ts';
+import { MAX_CRATERS } from '../world/doom.ts';
 import { INFECTION_TIME } from '../sim/world.ts';
 import { CROSSINGS, MAX_BIOMES, MIN_BIOMES, MUSIC_IDS, defaultWorld, halve } from '../world/biomes.ts';
 import type { WorldOptions } from '../world/biomes.ts';
 import type { Slot } from '../sim/world.ts';
-import { DAY_END, LAST_DAY, MAX_CONTESTANTS, MAX_OTHERS, OLD_ARENA, ROLES, hostsOf, newId } from './types.ts';
-import type { Character, Config, Outsider, Role, Save, Snapshot } from './types.ts';
+import { DAY_END, MAX_DAY, MAX_CONTESTANTS, MAX_OTHERS, OLD_ARENA, ROLES, hostsOf, newId } from './types.ts';
+import type { Character, Config, Outsider, Role, Save, Snapshot, Story } from './types.ts';
 
 export type Kind = 'config' | 'save';
 export type ItemOf<K extends Kind> = K extends 'config' ? Config : Save;
 
 const APP = 'slopgame';
-const VERSION = 2; // 1 had no world, fists or music
+const VERSION = 3; // 1 had no world, fists or music; 2 had no survival or endgame
 
 /** Music by track id, as data URLs. */
 export type Tracks = Record<string, string>;
@@ -91,6 +94,42 @@ function slot(v: unknown): Slot {
   return { id: ([...ALL_WEAPONS, 'fists'] as const).find((w) => w === s.id) ?? fail('a weapon is unknown'), ammo: num(s.ammo, 0, 999, 'an ammo count is wrong') };
 }
 
+const WRONG = 'the survival progress is wrong';
+function vitals(v: unknown): Vitals {
+  const o = obj(v, WRONG);
+  return { food: num(o.food, 0, 100, WRONG), thirst: num(o.thirst, 0, 100, WRONG), temp: num(o.temp, -100, 100, WRONG), mind: num(o.mind, 0, 100, WRONG) };
+}
+
+function bag(v: unknown): Bag {
+  const o = obj(v, WRONG);
+  const foods = obj(o.foods, WRONG);
+  const out = emptyBag();
+  const count = (x: unknown) => Math.floor(num(x, 0, 999, WRONG));
+  for (const f of FOOD_IDS) out.foods[f] = count(foods[f]);
+  out.sodas = count(o.sodas);
+  out.canteen = o.canteen === null ? null : count(o.canteen);
+  if (o.torch !== null) {
+    const t = obj(o.torch, WRONG);
+    out.torch = { lit: num(t.lit, 0, 999, WRONG), held: t.held === true };
+  }
+  return out;
+}
+
+const ENDGAME = 'the endgame progress is wrong';
+function story(v: unknown): Story {
+  const o = obj(v, ENDGAME);
+  const at = (x: unknown) => num(x, -1e6, 1e6, ENDGAME);
+  const ids = (x: unknown, max: number) => arr(x, max, ENDGAME).map((i) => str(i, 100, ENDGAME));
+  const key = o.keyAt === null ? null : obj(o.keyAt, ENDGAME);
+  return {
+    fallen: ids(o.fallen, MAX_CONTESTANTS), gate: o.gate === true, hasKey: o.hasKey === true, ship: o.ship === true,
+    keyAt: key && { x: at(key.x), y: at(key.y), zone: name(key.zone, 60, ENDGAME) },
+    opened: o.opened === null ? null : (['few', 'late', 'laser'] as const).find((x) => x === o.opened) ?? fail(ENDGAME),
+    craters: arr(o.craters, MAX_CRATERS, ENDGAME).map((c) => { const p = obj(c, ENDGAME); return { x: at(p.x), y: at(p.y) }; }),
+    ruins: ids(o.ruins, 5000),
+  };
+}
+
 function snapshot(v: unknown): Snapshot | null {
   if (v === null) return null;
   const s = obj(v, 'the saved moment is missing');
@@ -100,7 +139,7 @@ function snapshot(v: unknown): Snapshot | null {
   const zone = s.zone === undefined ? OLD_ARENA : name(s.zone, 60, 'the place is wrong');
   const ids = (v: unknown) => (v === undefined ? [] : arr(v, 20000, 'the progress is wrong').map((x) => str(x, 60, 'the progress is wrong')));
   return {
-    day: Math.floor(num(s.day, 1, LAST_DAY, 'the day is wrong')), minutes: num(s.minutes, 0, DAY_END, 'the time is wrong'),
+    day: Math.floor(num(s.day, 1, MAX_DAY, 'the day is wrong')), minutes: num(s.minutes, 0, DAY_END, 'the time is wrong'),
     zone, taken: ids(s.taken), killed: ids(s.killed),
     visited: (s.visited === undefined ? [] : arr(s.visited, MAX_BIOMES, 'the map is wrong')).map((x) => Math.floor(num(x, 0, MAX_BIOMES, 'the map is wrong'))),
     player: { x: at(p.x), y: at(p.y), hp: num(p.hp, 1, 100, 'the health is wrong'), slots, slot: Math.floor(num(p.slot, 0, 20, 'the weapon slot is wrong')),
@@ -110,6 +149,9 @@ function snapshot(v: unknown): Snapshot | null {
       const o = obj(x, 'a ground weapon is missing');
       return { weapon: slot(o.weapon), x: at(o.x), y: at(o.y), zone: o.zone === undefined ? OLD_ARENA : name(o.zone, 60, 'the place is wrong') };
     }),
+    ...(s.vitals === undefined ? {} : { vitals: vitals(s.vitals) }),
+    ...(s.bag === undefined ? {} : { bag: bag(s.bag) }),
+    ...(s.story === undefined ? {} : { story: story(s.story) }),
   };
 }
 

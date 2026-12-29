@@ -2,11 +2,15 @@ import { isGun } from '../sim/weapons.ts';
 import type { Slot } from '../sim/world.ts';
 import type { Vec } from '../sim/geometry.ts';
 import { defaultWorld } from '../world/biomes.ts';
+import { emptyBag, freshVitals } from '../sim/survival.ts';
+import type { Bag, Vitals } from '../sim/survival.ts';
 import type { WorldOptions } from '../world/biomes.ts';
 
 export const MAX_CONTESTANTS = 20;
 export const MAX_OTHERS = 5;
-export const LAST_DAY = 7;
+export const LAST_DAY = 7; // after this the map starts to die
+export const MAX_DAY = 999;
+export const SURVIVORS = 4; // the depths open when this many contestants are left
 export const DAY_START = 8 * 60; // 8:00 AM, in minutes
 export const DAY_END = 24 * 60;
 
@@ -71,6 +75,31 @@ export interface Snapshot {
   taken: string[]; // ids of items picked up
   killed: string[]; // ids of enemies killed today
   visited: number[]; // biomes seen, for the map
+  // Saves from before survival and the endgame don't have these.
+  vitals?: Vitals;
+  bag?: Bag;
+  story?: Story;
+}
+
+/** Everything about the endgame that can't be worked out from the seed and the clock. */
+export interface Story {
+  fallen: string[]; // ids of dead contestants
+  gate: boolean; // the wall around downtown is down
+  hasKey: boolean;
+  keyAt: (Vec & { zone: string }) | null; // where the tower key was dropped
+  opened: 'few' | 'late' | 'laser' | null; // what opened the depths
+  ship: boolean;
+  craters: Vec[];
+  ruins: string[]; // ids of destroyed buildings
+}
+export const freshStory = (): Story => ({ fallen: [], gate: false, hasKey: false, keyAt: null, opened: null, ship: false, craters: [], ruins: [] });
+
+/** Fills in what older saves lack. If you had already been downtown, its wall stays down so you can't be trapped behind it. */
+export function completed(s: Snapshot, sealed: Set<number>): Snapshot & { vitals: Vitals; bag: Bag; story: Story } {
+  return {
+    ...s, vitals: s.vitals ?? freshVitals(), bag: s.bag ?? emptyBag(),
+    story: s.story ?? { ...freshStory(), gate: s.visited.some((i) => sealed.has(i)) },
+  };
 }
 
 /** Saves from before there was a world: they kept a position in a small arena that is gone now. */

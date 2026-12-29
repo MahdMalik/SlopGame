@@ -9,7 +9,7 @@ import { Builder, blobPoints, blobRadius, inBlob } from './zone.ts';
 import type { Blob, EnemyKind, LootId, Zone } from './zone.ts';
 import { ALL_WEAPONS } from '../sim/weapons.ts';
 
-export type BuildingKind = 'hut' | 'castle' | 'house' | 'office' | 'tower' | 'pyramid' | 'shack';
+export type BuildingKind = 'home' | 'bar' | 'hut' | 'castle' | 'house' | 'office' | 'tower' | 'pyramid' | 'shack';
 export interface Building {
   id: string;
   kind: BuildingKind;
@@ -28,11 +28,18 @@ export interface Overworld extends Zone {
   water: { deep: Blob | null; shallow: Blob }[];
   sinkholes: Sinkhole[];
   tunnelDoors: { id: string; x: number; y: number; biome: BiomeId }[];
+  pit: Vec; // the way down into the depths
+  middle: Vec;
+  reach: number; // from the middle to the farthest corner
+  spared: (Vec & { r: number })[]; // where the dead ground never goes
+  safe: (Vec & { r: number })[]; // where enemies can't go
+  sealed: Set<number>; // hexes behind the wall of light, by index
+  switchAt: { zone: string; where: string } | null; // what drops that wall
 }
 
 const LABELS: Record<BuildingKind, string> = {
   hut: 'Enter the hut', castle: 'Enter the castle', house: 'Enter the house', office: 'Enter the office',
-  tower: 'Enter the tower', pyramid: 'Enter the pyramid', shack: 'Enter the shack',
+  tower: 'Enter the tower', home: 'Enter the ordinary house', bar: 'Enter the bar', pyramid: 'Enter the pyramid', shack: 'Enter the shack',
 };
 const EVERYTHING: Partial<Record<EnemyKind, number>> = { mutant: 3, modern: 2, zombie: 4, wolf: 2 };
 
@@ -43,6 +50,7 @@ class Region {
   inner: number;
   area: number;
   private world: { buildings: Map<string, Building>; water: Overworld['water'] };
+  pit: Vec = { x: 0, y: 0 };
   private spawned = 0;
 
   constructor(hex: Hex, seed: number, inner: number, b: Builder, world: Region['world']) {
@@ -129,6 +137,81 @@ class Region {
     if (k === 'stump') this.b.trees.add({ ...p, r, v: this.rng.next() }, { x0: p.x - r, y0: p.y - r, x1: p.x + r, y1: p.y + r });
   }
 
+  campfire(p: Vec) {
+    this.b.circle(p.x, p.y, 20, true);
+    this.b.reserve({ x0: p.x - 60, y0: p.y - 60, x1: p.x + 60, y1: p.y + 60 });
+    this.b.fires.push({ x: p.x, y: p.y });
+    this.prop('campfire', p, 60, 60);
+  }
+
+  /** The survival side of a biome. Runs after everything else, with its own dice, so older worlds keep their layout. */
+  supplies(seed: number, world: { safe: Overworld['safe'] }) {
+    const { b, hex } = this;
+    this.rng = new Rng(seed, `supplies${hex.index}`);
+    const { rng } = this;
+    if (hex.biome === 'white') return;
+    if (hex.biome === 'grass') {
+      const p = this.spot(250, 0, 0.9, 400) ?? this.spot(190, 0, 1, 2000);
+      if (p) this.building('home', p.x, p.y, 250, 180);
+      for (let i = 0; i < 4; i++) {
+        const q = this.spot(110, 0, 1, 300);
+        if (q) this.campfire(q);
+      }
+    }
+    if (hex.biome === 'tundra') {
+      // On the peak, next to the summit.
+      for (let i = 0; i < 40; i++) {
+        const a = rng.range(0, Math.PI * 2);
+        const q = { x: hex.x + Math.cos(a) * 150, y: hex.y + Math.sin(a) * 150 };
+        if (!b.free(q.x, q.y, 40)) continue;
+        this.campfire(q);
+        break;
+      }
+    }
+    if (hex.biome === 'desert') {
+      for (const size of [400, 340, 280, 220, 170]) {
+        let p: Vec | null = null;
+        for (let i = 0; i < 60 && !p; i++) {
+          const q = this.spot(size, 0, 0.8, 5);
+          if (q && this.inside(q.x, q.y, size + 60)) p = q;
+        }
+        if (!p) continue;
+        const pond: Blob = { ...p, r: size * 0.55, wobble: 0.1, phase: rng.range(0, 6) };
+        b.paint({ k: 'blob', x: 0, y: 0, w: 0, h: 0, z: 2.5, pts: blobPoints({ ...pond, r: size * 0.95 }, 90), c: '#7d9a50' });
+        b.paint({ k: 'blob', x: 0, y: 0, w: 10, h: 0, z: 3, pts: blobPoints(pond, 90), c: '#4fa3b0' });
+        this.water(pond, null);
+        world.safe.push({ ...p, r: size });
+        for (let i = 0; i < 7; i++) {
+          const a = ((i + rng.range(-0.25, 0.25)) / 7) * Math.PI * 2;
+          const q = { x: p.x + Math.cos(a) * size * 0.8, y: p.y + Math.sin(a) * size * 0.8 };
+          b.circle(q.x, q.y, 11, true);
+          this.prop('palm', q, 90, 90, 6);
+        }
+        b.reserve({ x0: p.x - size, y0: p.y - size, x1: p.x + size, y1: p.y + size });
+        break;
+      }
+    }
+    if (hex.biome === 'downtown') {
+      // One of the offices is a bar instead.
+      const offices = [...this.world.buildings.values()].filter((q) => q.kind === 'office' && q.id.startsWith(`${hex.index}.`));
+      const bar = rng.pick(offices);
+      if (bar) {
+        Object.assign(bar, { kind: 'bar', floors: 1 });
+        const look = b.features.all.find((f) => f.k === 'office' && f.x === bar.x && f.y === bar.y);
+        if (look) look.k = 'bar';
+        const door = b.portals.find((q) => q.id === `d:${bar.id}`);
+        if (door) door.label = LABELS.bar;
+      }
+    }
+    const food: Partial<Record<LootId, number>> = {
+      grass: { apple: 5, bread: 1 }, forest: { apple: 5, jerky: 2 }, oldtown: { bread: 3, apple: 2, jerky: 1 }, newtown: { beans: 3, bread: 2, soda: 3 },
+      downtown: { beans: 2, soda: 5, bread: 1 }, ocean: { soda: 2, jerky: 1, beans: 1 }, desert: { jerky: 2, soda: 3 }, tundra: { jerky: 3, beans: 2 },
+    }[hex.biome]!;
+    this.loot(hex.biome === 'ocean' ? 6_000_000 : 2_600_000, food);
+    this.loot(9_000_000, { soda: 4, canteen: 1 });
+    this.loot(hex.biome === 'ocean' ? 20_000_000 : 11_000_000, { torch: 1 });
+  }
+
   water(shallow: Blob, deep: Blob | null) {
     this.world.water.push({ shallow, deep });
   }
@@ -142,14 +225,14 @@ class Region {
     const a = rng.range(0, Math.PI * 2);
     const pit = { x: start.x + Math.cos(a) * 760, y: start.y + Math.sin(a) * 760 };
     b.circle(pit.x, pit.y - 34, 62);
+    this.pit = pit;
     b.reserve({ x0: pit.x - 110, y0: pit.y - 110, x1: pit.x + 110, y1: pit.y + 130 });
     this.prop('depths', { x: pit.x, y: pit.y - 34 }, 170, 150, 6);
     b.portals.push({
-      id: 'depths', x: pit.x, y: pit.y + 56, label: 'Go down into the depths', zone: '', at: '',
-      locked: 'The way down into the depths is sealed. For now.',
+      id: 'depths', x: pit.x, y: pit.y + 56, label: 'Go down into the depths', zone: 'depths:1', at: 'up',
     });
-    // Every weapon and a cure lie around the start, for testing.
-    [...ALL_WEAPONS, 'cure' as const].forEach((item, i, all) => {
+    // Every weapon and one of most other things lie around the start, for testing.
+    ([...ALL_WEAPONS, 'cure', 'torch', 'canteen', 'soda', 'bread', 'beans'] as const).forEach((item, i, all) => {
       const t = (i / all.length) * Math.PI * 2 - Math.PI / 2;
       b.loot.push({ id: `start.${item}`, x: start.x + Math.cos(t) * 170, y: start.y + Math.sin(t) * 170, item });
     });
@@ -460,6 +543,7 @@ class Region {
       b.circle(fire.x, fire.y, 20, true);
       b.reserve({ x0: fire.x - 110, y0: fire.y - 110, x1: fire.x + 110, y1: fire.y + 110 });
       this.prop('campfire', fire, 60, 60);
+      b.fires.push(fire);
     }
     const pond = rng.chance(0.65) ? this.spot(330, 0.1, 0.7) : null;
     if (pond) {
@@ -597,6 +681,8 @@ export function makeOverworld(seed: number, options: WorldOptions): Overworld {
   const buildings = new Map<string, Building>();
   const water: Overworld['water'] = [];
   const sinkholes: Sinkhole[] = [];
+  const safe: Overworld['safe'] = [];
+  const regions: Region[] = [];
   const rng = new Rng(seed, 'overworld');
   const { inner } = hexes;
 
@@ -626,6 +712,7 @@ export function makeOverworld(seed: number, options: WorldOptions): Overworld {
   const arrive: Vec[] = [];
   for (const hex of hexes.hexes) {
     const r = new Region(hex, seed, inner, b, { buildings, water });
+    regions.push(r);
     if (hex.biome === 'grass') {
       const a = r.rng.range(0, Math.PI * 2);
       const d = Math.max(0, inner - 1500) * r.rng.range(0, 0.6);
@@ -654,15 +741,59 @@ export function makeOverworld(seed: number, options: WorldOptions): Overworld {
     arrive[hex.index] = r.spot(40, hex.biome === 'white' || hex.biome === 'ocean' ? 0.8 : 0.5, 0.85, 300) ?? { x: hex.x, y: hex.y + inner - 230 };
   }
 
+  // Fewer enemies than there used to be. Ant lions stay, because their burrows are already dug.
+  const thin = new Rng(seed, 'thin');
+  b.spawns = b.spawns.filter((s) => thin.chance(0.75) || s.kind === 'antlion');
+  for (const p of [...arrive, ...b.spawns, ...b.loot]) b.reserve({ x0: p.x - 45, y0: p.y - 45, x1: p.x + 45, y1: p.y + 45 });
+  regions.forEach((r) => r.supplies(seed, { safe }));
+
+  const xs = hexes.hexes.map((h) => h.x);
+  const ys = hexes.hexes.map((h) => h.y);
+  const middle = { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 };
+  const { pit } = regions.find((r) => r.hex.biome === 'grass')!;
+  const towers = [...buildings.values()].filter((q) => q.kind === 'tower');
+  const switchAt = pickLever(new Rng(seed, 'lever'), hexes, buildings, b.portals);
   return {
     ...b.finish('over', 'Outside', { outdoor: true }),
-    hexes, buildings, start, arrive, water, sinkholes, tunnelDoors,
+    hexes, buildings, start, arrive, water, sinkholes, tunnelDoors, pit, middle, safe, switchAt,
+    reach: Math.max(...hexes.hexes.map((h) => Math.hypot(h.x - middle.x, h.y - middle.y))) + hexes.outer + 200,
+    spared: [{ ...pit, r: 260 }, ...towers.map((t) => ({ x: t.x, y: t.y, r: 480 }))],
+    sealed: switchAt ? walledOff(hexes) : new Set(),
   };
+}
+
+/** The switch is in the castle, the pyramid or the ice caverns. A map without any of them has no wall either. */
+function pickLever(rng: Rng, hexes: HexMap, buildings: Map<string, Building>, portals: Zone['portals']): Overworld['switchAt'] {
+  const places = [...buildings.values()].flatMap((b) => (
+    b.kind === 'castle' ? [{ zone: `in:${b.id}:1`, where: 'the castle' }] : b.kind === 'pyramid' ? [{ zone: `in:${b.id}:0`, where: 'the pyramid' }] : []));
+  for (const h of hexes.hexes) if (portals.some((p) => p.id === `c:${h.index}`)) places.push({ zone: `cave:${h.index}`, where: 'the ice caverns' });
+  return places.length ? rng.pick(places) : null;
+}
+
+/** Every downtown that can be walled off without cutting the rest of the map in two. */
+function walledOff(hexes: HexMap): Set<number> {
+  const out = new Set<number>();
+  const joined = (without: Set<number>) => {
+    const left = hexes.hexes.filter((h) => !without.has(h.index));
+    const seen = new Set([left[0]]);
+    const todo = [left[0]];
+    while (todo.length) {
+      const a = todo.pop()!;
+      for (const h of left) {
+        if (seen.has(h) || Math.hypot(h.x - a.x, h.y - a.y) > hexes.inner * 2.2) continue;
+        seen.add(h);
+        todo.push(h);
+      }
+    }
+    return seen.size === left.length;
+  };
+  for (const h of hexes.hexes) if (h.biome === 'downtown' && joined(new Set([...out, h.index]))) out.add(h.index);
+  return out;
 }
 
 /** The pure white biome's hole. It grows through every day and reaches past its own borders by the end. */
 export function holesAt(over: Overworld, day: number, minutes: number) {
-  const age = day - 1 + Math.max(0, minutes - 480) / 960;
+  const age = Math.min(7, day - 1 + Math.max(0, minutes - 480) / 960); // it stops when day 7 ends
   return over.hexes.hexes.filter((h) => h.biome === 'white')
     .map((h) => ({ x: h.x, y: h.y, r: over.hexes.inner * (0.12 + 0.155 * age) }));
 }

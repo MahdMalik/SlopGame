@@ -20,7 +20,8 @@ export type State = 'idle' | 'attack' | 'roll' | 'block' | 'draw' | 'stun' | 'de
 /** 0 is dry ground, 1 is shallow enough to wade, 2 means swimming. */
 export type Depth = 0 | 1 | 2;
 /** Things that kill without a weapon. */
-export type Cause = 'tentacle' | 'kraken' | 'sinkhole' | 'fall' | 'icicle' | 'infection' | 'angler';
+export type Cause = 'tentacle' | 'kraken' | 'sinkhole' | 'fall' | 'icicle' | 'infection' | 'angler'
+  | 'hunger' | 'thirst' | 'cold' | 'mind' | 'burn' | 'laser' | 'crater';
 
 /** The ground the fight happens on. Without one, the world is an empty box. */
 export interface Env {
@@ -81,8 +82,8 @@ export interface Fighter {
   power: number; // multiplies melee damage
   infectious: boolean;
   infected: number | null; // seconds left before turning
-  fixed: boolean;
-  armored: boolean; // hits don't stagger it // rooted to the spot
+  fixed: boolean; // rooted to the spot
+  armored: boolean; // hits don't stagger it
   hidden: boolean; // underground, so nothing can touch it
   noise: number; // recent noise, decays
   depth: Depth;
