@@ -125,6 +125,7 @@ textarea { resize: vertical; }
 .letter .check { display: flex; gap: 8px; align-items: center; }
 .letter .check input { width: auto; }
 .talk.choices { cursor: default; }
+.talk .says { white-space: pre-line; }
 .talk .answers { display: grid; gap: 6px; margin-top: 10px; }
 .talk .dialogue .answers button { justify-self: stretch; text-align: left; font-size: 16px; padding: 6px 12px; }
 .talk.choices .dialogue { max-height: calc(100% - 48px); overflow-y: auto; }

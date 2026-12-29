@@ -18,10 +18,10 @@ export const stranger = (): Bond => ({ relation: 'neutral', attachment: 0, trust
 
 export const GOALS = ['investigate', 'hunt', 'gather', 'explore', 'approach', 'progress', 'bunker'] as const;
 export const WHYS = ['justice', 'game', 'grudge'] as const;
-export const TOPICS = ['murder', 'item', 'ally', 'pester'] as const;
+export const TOPICS = ['murder', 'item', 'ally', 'pester', 'key'] as const;
 export const SUPPLIES = ['weapon', 'food', 'water', 'lowest'] as const;
 export const OUTCOMES = ['accept', 'refuse', 'accept_fight', 'refuse_fight'] as const;
-export const ACTS = ['ally', 'give_food', 'search', 'fight', 'leave', 'stand_down', 'side'] as const;
+export const ACTS = ['ally', 'give_food', 'search', 'fight', 'leave', 'stand_down', 'side', 'give_key'] as const;
 export type Act = (typeof ACTS)[number];
 
 export interface Choice {
@@ -89,6 +89,7 @@ export interface Mind {
   withPlayer: 'follows' | 'leads' | null;
   party: string | null; // the contestant they follow
   planned: number; // the last day Claude planned for them
+  holder: string | null; // who they think has the key to the tower
 }
 
 export interface Body extends Vec {
@@ -106,7 +107,7 @@ export interface SocietyState {
   bodies: Body[];
   stains: string[]; // blood on the player
   cases: { victim: string; weapon: WeaponId }[]; // murders the player committed
-  key: string | null; // who carries the tower key, when it isn't you
+  key: string | null; // who carries the tower key, when it isn't you. It stays on them when they die, until somebody searches the body
   tower: boolean; // somebody unlocked it
   ask: boolean; // offer the prompt every morning
 }
@@ -162,9 +163,12 @@ const entries = (v: unknown, max: number) => (isObj(v) ? Object.entries(v).slice
 export type Who = (v: unknown) => string | null;
 type Complain = (problem: string) => void;
 
+/** The longest thing anybody can say in one go. */
+const SPEECH = 5000;
+
 /** `limit` is the most one answer can move a bar. */
 export function readTalk(v: unknown, complain: Complain = () => {}, limit = 60): Talk | null {
-  const nodes = entries(v, 40).filter((e): e is [string, Raw] => isObj(e[1]) && !!text(e[1].says, 500));
+  const nodes = entries(v, 40).filter((e): e is [string, Raw] => isObj(e[1]) && !!text(e[1].says, SPEECH));
   const names = new Set(nodes.map(([k]) => k));
   if (!names.has('start')) {
     if (v !== undefined && v !== null) complain('a conversation has no "start"');
@@ -179,7 +183,7 @@ export function readTalk(v: unknown, complain: Complain = () => {}, limit = 60):
   const talk: Talk = Object.create(null) as Talk;
   for (const [k, n] of nodes) {
     talk[k] = {
-      says: text(n.says, 500),
+      says: text(n.says, SPEECH),
       options: list(n.options, 6).filter(isObj).filter((o) => text(o.say, 200)).map((o) => {
         const effect: Choice['effect'] = {};
         for (const b of BARS) if (isObj(o.effect) && typeof o.effect[b] === 'number') effect[b] = num(o.effect[b], -limit, limit, 0);
@@ -260,7 +264,7 @@ export function readSociety(v: unknown, ids: string[]): SocietyState | null {
       noticed: list(m.noticed, 300).map((n) => text(n, 300)), stains: people(m.stains), plan, step: Math.round(num(m.step, 0, 99, 0)),
       talk: readTalk(m.talk) ?? { start: { says: '\u2026', options: [] } }, lines: readLines(m.lines),
       musings: readMusings(m.musings), met: list(m.met, 20).map((x) => text(x, 40)).filter(Boolean), shaken: text(m.shaken, 40) || null, today: notes(m.today), past: notes(m.past),
-      withPlayer: oneOf(m.withPlayer, ['follows', 'leads'] as const), party: who(m.party), planned: num(m.planned, 0, 999, 0),
+      withPlayer: oneOf(m.withPlayer, ['follows', 'leads'] as const), party: who(m.party), planned: num(m.planned, 0, 999, 0), holder: who(m.holder),
     }];
   });
   return {

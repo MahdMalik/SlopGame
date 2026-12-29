@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import { fromFile, toFile } from '../src/data/transfer.ts';
 import { freshStory, newCharacter, newConfig } from '../src/data/types.ts';
 import type { Config, Save } from '../src/data/types.ts';
-import { instinct, natureOf } from '../src/minds/instinct.ts';
+import { instinct, natureOf, opener } from '../src/minds/instinct.ts';
 import { applyReply, readReply, waiting, writeLetter } from '../src/minds/letter.ts';
 import { nudge, readSociety, readTalk, stranger, willing } from '../src/minds/mind.ts';
 import type { Mind, Step } from '../src/minds/mind.ts';
 import { step } from '../src/minds/instinct.ts';
 import { Society, TICK, freshSociety } from '../src/minds/society.ts';
 import type { Host, PlayerView } from '../src/minds/society.ts';
-import { SCENES, fill, musings, sceneOf } from '../src/minds/scenes.ts';
+import { SCENES, fill, musings, pagesOf, sceneOf } from '../src/minds/scenes.ts';
 import { World } from '../src/sim/world.ts';
 import { dist } from '../src/sim/geometry.ts';
 import type { Vec } from '../src/sim/geometry.ts';
@@ -423,6 +423,96 @@ test('every built-in scene hangs together, and Claude can write its own', () => 
   const text = writeLetter(v.soc.state, v.config, 'p1', 1);
   assert.match(text, /hardly seems like Earth/);
   assert.match(text, /Hasn't seen any of the creatures/);
+});
+
+test('contestants can make long speeches, shown a page at a time', () => {
+  const speech = Array.from({ length: 6 }, (_, i) => `Paragraph ${i}. ${'I had a dog, you know. "Good dog!" people said. '.repeat(4 + i * 2)}`.trim()).join('\n\n');
+  assert.ok(speech.length > 2000);
+  const v = village(3);
+  const r = readReply(JSON.stringify({ day: 1, characters: { c2: day({ talk: { start: { says: speech, options: [] } } }) } }), v.soc.state, v.config, 1);
+  applyReply(v.soc.state, r, 1);
+  assert.equal(v.m('p2').talk.start.says, speech, 'nothing is cut');
+  const words = (t: string) => t.split(/\s+/).join(' ');
+  for (const t of [speech, 'Hi.', 'word '.repeat(400).trim(), 'x'.repeat(1000)]) {
+    const pages = pagesOf(t);
+    assert.ok(pages.every((p) => p.length > 0 && p.length <= 420));
+    assert.equal(words(pages.join(' ')).replaceAll(' ', ''), words(t).replaceAll(' ', ''), 'nothing is lost');
+  }
+  assert.deepEqual(pagesOf('Hi.\n\nBye.'), ['Hi.\n\nBye.']);
+  assert.ok(pagesOf(speech).every((p) => /[.!?"]$/.test(p)), 'pages end with a sentence');
+  assert.match(writeLetter(v.soc.state, v.config, 'p1', 2), /run to several paragraphs[^\n]*with \\n\\n inside/);
+});
+
+test('the tower key stays on a body until it is searched, and a killer takes it', () => {
+  const v = village(5);
+  v.quiet();
+  v.soc.state.key = 'p3';
+  v.soc.killed('p3', 'p1', 'sword', { x: v.m('p2').x, y: v.m('p2').y });
+  assert.equal(v.soc.state.key, 'p3', 'still on the body');
+  assert.deepEqual(readSociety(JSON.parse(JSON.stringify(v.soc.state)), ['p1', 'p2', 'p3', 'p4', 'p5'])!.key, 'p3', 'in saves too');
+  v.soc.examine(v.m('p2'), v.soc.state.bodies[0]);
+  assert.equal(v.soc.state.key, 'p2');
+  v.soc.killed('p2', 'p4', 'dagger', { x: v.m('p4').x, y: v.m('p4').y });
+  assert.equal(v.soc.state.key, 'p4', 'contestants take it from whoever they kill');
+});
+
+test('contestants search bodies for the key and ask people for it', () => {
+  const near = (n: number) => {
+    const v = village(n);
+    v.quiet();
+    v.g.story.gate = true;
+    v.env.walled = false;
+    v.soc.nav.reset();
+    return v;
+  };
+  const v = near(4);
+  v.soc.state.key = 'p3';
+  v.soc.killed('p3', 'p1', 'sword', { x: v.m('p2').x + 150, y: v.m('p2').y });
+  v.plan('p2', step('progress', { until: 1400 }));
+  v.run(30);
+  assert.equal(v.soc.state.key, 'p2');
+  v.run(200);
+  assert.equal(v.soc.state.tower, true, 'and opens the tower with it');
+
+  // Somebody they get along with hands it over, somebody else keeps it.
+  for (const trust of [90, 40]) {
+    const w = near(3);
+    w.soc.state.key = 'p3';
+    w.m('p2').holder = 'p3';
+    w.m('p3').bonds.p2.trust = trust;
+    w.plan('p2', step('progress', { until: 1400 }));
+    w.run(5);
+    assert.equal(w.soc.state.key, trust === 90 ? 'p2' : 'p3');
+    assert.ok(w.g.said.some((t) => /key to the tower/.test(t)));
+    if (trust === 40) assert.equal(w.m('p2').holder, 'p3', 'and they remember who has it');
+  }
+
+  // You get asked too, once a day.
+  const w = near(2);
+  w.g.story.hasKey = true;
+  Object.assign(w.player, { x: w.m('p2').x + 60, y: w.m('p2').y });
+  w.m('p2').holder = 'p1';
+  w.plan('p2', step('progress', { until: 1400 }));
+  w.run(20);
+  assert.deepEqual(w.g.talks.map((s) => s.about), ['key']);
+  assert.ok(!opener(w.m('p2'), 'key', 1).start.options.some((o) => /keeping it/.test(o.say)));
+  for (const known of [true, false]) assert.ok(readTalk(opener(w.m('p2'), 'key', 1, { has: true, known }), (p) => assert.fail(p)));
+});
+
+test('asking about the key gets an answer that depends on trust', () => {
+  const v = village(4);
+  v.quiet();
+  v.soc.state.key = 'p2';
+  v.m('p2').bonds.p1.trust = 40;
+  assert.match(v.soc.askKey(v.m('p2')).line, /Why would I/);
+  v.m('p2').bonds.p1.trust = 60;
+  assert.match(v.soc.askKey(v.m('p2')).line, /I have it/);
+  assert.equal(v.soc.state.key, 'p2');
+  v.m('p3').holder = 'p2';
+  assert.match(v.soc.askKey(v.m('p3')).line, /P2 has it/);
+  Object.assign(v.m('p2').bonds.p1, { trust: 80, relation: 'ally' });
+  assert.equal(v.soc.askKey(v.m('p2')).gives, true);
+  assert.equal(v.soc.state.key, null);
 });
 
 test('bad replies are refused with a reason', () => {

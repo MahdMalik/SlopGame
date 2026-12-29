@@ -90,7 +90,7 @@ export function freshSociety(config: Config, player: string, at: (id: string) =>
     const m: Mind = {
       id: c.id, x, y, inside: null, hp: 100, food: 100, water: 100, mind: 100, foods: 0, slots: [{ id: 'fists', ammo: 0 }], curiosity: 50, asked: false,
       bonds: Object.fromEntries(alive.filter((o) => o.id !== c.id).map((o) => [o.id, stranger()])), dead: [...fallen],
-      cases: [], seen: {}, noticed: [], stains: [], plan: [], step: 0, talk: {}, lines: { ...LINES }, musings: [], met: [], shaken: null, today: [], past: [], withPlayer: null, party: null, planned: 0,
+      cases: [], seen: {}, noticed: [], stains: [], plan: [], step: 0, talk: {}, lines: { ...LINES }, musings: [], met: [], shaken: null, today: [], past: [], withPlayer: null, party: null, planned: 0, holder: null,
     };
     instinct(m, c, seed, day, player, []);
     return m;
@@ -262,6 +262,10 @@ export class Society {
       m.seen[o.id] = { x: Math.round(o.x), y: Math.round(o.y), t: Math.round(this.now()) };
       const close = dist(o, m) < 280;
       const day = this.host.day();
+      if (dist(o, m) < 200 && o.id === this.keeper() && m.holder !== o.id && this.once(m, `glint:${o.id}:${day}`) && this.rng() < 0.4) {
+        m.holder = o.id;
+        this.note(m, `Noticed that ${this.name(o.id)} carries the key to the tower.`, 6);
+      }
       if (close && o.stains.some((s) => s !== o.id) && this.once(m, `blood:${o.id}:${day}`)) {
         nudge(b, { guilt: 14, trust: -6 });
         this.note(m, `${this.name(o.id)} had blood on them that didn't look like their own.`, 3);
@@ -346,6 +350,11 @@ export class Society {
   examine(m: Mind, body: Body) {
     if (!body.examined.includes(m.id)) body.examined.push(m.id);
     const name = this.name(body.id);
+    if (this.state.key === body.id) {
+      this.state.key = m.id;
+      this.note(m, `Found the key to the tower on ${name}'s body.`, 8);
+    }
+    if (m.holder === body.id) m.holder = null;
     if (!body.weapon) {
       this.say(m, 'No person did this.');
       this.note(m, `Examined ${name}'s body. No person did this.`, 4);
@@ -459,6 +468,11 @@ export class Society {
       this.mourn(killer, victim);
       body.found.push(killer.id);
       this.note(killer, `Killed ${this.name(victim)}${weapon && weapon !== 'fists' ? ` with a ${weapon}` : ''}.`, 9);
+      if (this.state.key === victim) {
+        this.state.key = killer.id;
+        this.note(killer, `Took the key to the tower from ${this.name(victim)}.`, 8);
+      }
+      if (killer.holder === victim) killer.holder = null;
       const r = this.run(killer);
       if (r.foe === victim) r.foe = null;
     }
@@ -960,7 +974,7 @@ export class Society {
       return false;
     }
     if (this.state.key !== m.id) {
-      if (story.keyAt?.zone !== 'over') return true; // somebody has it, and they don't know who
+      if (story.keyAt?.zone !== 'over') return this.seekKey(m, r);
       const there = go(story.keyAt, 50);
       if (there === null) return true;
       if (!there) return false;
@@ -978,6 +992,60 @@ export class Society {
     return true;
   }
 
+  /** Who has the key right now, you included. */
+  keeper() { return this.state.key ?? (this.host.story().hasKey ? this.host.player().id : null); }
+
+  /** Searches the bodies they know of, then asks around. True when there is nothing left to try today. */
+  private seekKey(m: Mind, r: Run): boolean {
+    const day = this.host.day();
+    const bodies = this.state.bodies.filter((b) => b.zone === 'over' && b.found.includes(m.id) && !b.examined.includes(m.id) && !r.given.has(b.id) && (!m.holder || m.holder === b.id));
+    const body = bodies.sort((a, b) => dist(a, m) - dist(b, m))[0];
+    if (body) {
+      if (this.inspect(m, r, body)) {
+        r.given.add(body.id);
+        r.stuck = 0;
+      }
+      return false;
+    }
+    if (m.holder && !m.bonds[m.holder]) m.holder = null; // dead, and the body is out of reach
+    const asked = (id: string) => m.noticed.includes(`key?:${id}:${day}`);
+    const open = Object.keys(m.bonds).filter((id) => (!m.holder || id === m.holder) && m.bonds[id].relation !== 'hostile' && !asked(id));
+    if (!open.length) return true;
+    const next = open.map((id) => ({ id, at: this.find(m, id) })).filter((q): q is { id: string; at: Vec } => !!q.at).sort((a, b) => dist(a.at, m) - dist(b.at, m))[0];
+    if (!next) return this.wander(m, r) && ++r.count >= 4;
+    r.dest = next.at;
+    if (dist(next.at, m) > 85) {
+      if (r.stuck > 8) this.once(m, `key?:${next.id}:${day}`); // can't get to them
+      return false;
+    }
+    r.dest = null;
+    const ask: Step = { do: 'approach', who: next.id, why: null, about: 'key', what: null, outcome: null, line: '', reply: '', talk: null, until: null, count: null };
+    if (next.id === this.host.player().id) {
+      r.hold += TICK;
+      if (!this.host.approach(m.id, ask) && r.hold < 20) return false; // you're busy
+      r.hold = 0;
+    } else this.meet(m, this.mind(next.id)!, ask);
+    this.once(m, `key?:${next.id}:${day}`);
+    return false;
+  }
+
+  /** The player asks about the key. They hand it over, admit it, lie, or tell what they know. */
+  askKey(m: Mind): { line: string; gives: boolean } {
+    const b = m.bonds[this.host.player().id];
+    const trust = b?.trust ?? 0;
+    if (this.state.key === m.id) {
+      if (b?.relation === 'ally' && trust >= 65) {
+        this.state.key = null;
+        this.note(m, `Gave ${this.name(this.host.player().id)} the key to the tower.`, 7);
+        return { line: 'I do. Here, you take it. I trust you with it more than I trust myself.', gives: true };
+      }
+      if (trust >= 50) return { line: 'I have it, yes. But I\'m not handing it to just anyone. Stick with me for a while, and we\'ll see.', gives: false };
+      return { line: 'A key? N-no. Why would I have a key?', gives: false };
+    }
+    if (trust < 35 || !m.holder) return { line: trust < 35 ? 'If I knew, you\'d be the last person I\'d tell.' : 'I\'ve heard about it, but I don\'t know who has it. If they\'re dead, it must still be on them.', gives: false };
+    return { line: m.dead.includes(m.holder) ? `${this.name(m.holder)} had it. I'd check the body.` : `${this.name(m.holder)} has it. I saw it on them.`, gives: false };
+  }
+
   /** One contestant walks up to another. How it goes was decided this morning, unless things have changed since. */
   meet(m: Mind, o: Mind, s: Step) {
     const [mine, theirs] = [m.bonds[o.id], o.bonds[m.id]];
@@ -985,10 +1053,16 @@ export class Society {
     const likes = theirs.trust - theirs.guilt * 0.6 - theirs.aggression * 0.4 > 28;
     let how = s.outcome ?? (theirs.relation === 'hostile' ? 'refuse_fight' : likes ? 'accept' : 'refuse');
     if (theirs.relation === 'hostile') how = 'refuse_fight';
-    const ask = { murder: 'Someone was killed. What do you know?', item: 'Can you spare some food?', ally: 'Let\'s stick together.', pester: this.host.day() <= 2 ? 'Do you know where we are?' : 'Hey. Got a minute?' }[s.about ?? 'pester'];
+    const has = this.state.key === o.id;
+    if (s.about === 'key') {
+      // Nobody gives it away lightly, and somebody who hasn't got it can only say so.
+      if (!s.outcome && how !== 'refuse_fight') how = (has ? theirs.trust > 62 && theirs.aggression < 40 : likes) ? 'accept' : 'refuse';
+    }
+    const told = has ? (how.startsWith('accept') ? 'Here. Open it for all of us.' : 'It\'s mine. Back off.') : how.startsWith('accept') && o.holder && o.holder !== m.id ? `${this.name(o.holder)} has it.` : 'I don\'t have it.';
+    const ask = { key: 'I need the key to the tower. Do you have it?', murder: 'Someone was killed. What do you know?', item: 'Can you spare some food?', ally: 'Let\'s stick together.', pester: this.host.day() <= 2 ? 'Do you know where we are?' : 'Hey. Got a minute?' }[s.about ?? 'pester'];
     const yes = how.startsWith('accept');
     this.say(m, s.line || ask, 3);
-    this.say(o, s.reply || (yes ? 'Alright.' : 'Leave me alone.'), 3);
+    this.say(o, s.reply || (s.about === 'key' ? told : yes ? 'Alright.' : 'Leave me alone.'), 3);
     this.note(m, `Approached ${this.name(o.id)} (${s.about ?? 'pester'}). ${yes ? 'They agreed' : 'They refused'}.`, 4);
     this.note(o, `${this.name(m.id)} approached them (${s.about ?? 'pester'}). They ${yes ? 'agreed' : 'refused'}.`, 4);
     for (const b of [mine, theirs]) nudge(b, yes ? { trust: 8, attachment: 7 } : { trust: -6 });
@@ -1000,6 +1074,18 @@ export class Society {
     if (yes && s.about === 'item' && o.foods > 0) {
       o.foods--;
       m.foods++;
+    }
+    if (s.about === 'key') {
+      if (has && yes) {
+        this.state.key = m.id;
+        m.holder = null;
+        this.note(m, `${this.name(o.id)} gave them the key to the tower.`, 8);
+        this.note(o, `Gave ${this.name(m.id)} the key to the tower.`, 6);
+      } else if (has) {
+        m.holder = o.id;
+        nudge(mine, { aggression: 14 });
+      } else if (m.holder === o.id) m.holder = null;
+      else if (yes && o.holder && o.holder !== m.id) m.holder = o.holder;
     }
     if (s.about === 'murder') nudge(mine, { guilt: yes ? -10 : 14 });
     if (how.endsWith('fight')) {

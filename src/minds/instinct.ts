@@ -76,7 +76,7 @@ export function smallTalk(m: Mind, player: string, day = 1, pick: (list: string[
 }
 
 /** Asking the player something when they walk up on their own. */
-export function opener(m: Mind, about: Step['about'], day = 1): Talk {
+export function opener(m: Mind, about: Step['about'], day = 1, key: { has: boolean; known: boolean } = { has: false, known: false }): Talk {
   if (about === 'murder') {
     return {
       start: { says: 'I found a body. Where were you when it happened?', options: [
@@ -97,6 +97,22 @@ export function opener(m: Mind, about: Step['about'], day = 1): Talk {
       { say: 'Here.', to: 'thanks', effect: { attachment: 15, trust: 15 }, act: 'give_food', found: null },
       { say: 'Sorry, no.', to: null, effect: { trust: -3 }, act: null, found: null },
     ] }, thanks: { says: 'Thank you. Really.', options: [{ say: 'Stay safe.', to: null, effect: {}, act: 'leave', found: null }] } };
+  }
+  if (about === 'key') {
+    return {
+      start: { says: key.known ? 'That key you\'re carrying. It opens the tower, doesn\'t it? I need to get in there.' : 'I\'m looking for the key to the tower. It might be our way out of here. Have you seen it?', options: [
+        { say: 'Here, take it. Go and open the tower.', to: 'thanks', effect: { attachment: 22, trust: 25 }, act: 'give_key', found: null },
+        { say: 'Let\'s get into the tower together.', to: 'together', effect: { attachment: 10, trust: 12 }, act: 'ally', found: null },
+        key.known
+          ? { say: 'What key? I don\'t have any key.', to: 'liar', effect: { trust: -18, aggression: 12 }, act: null, found: null }
+          : { say: 'No, I haven\'t seen it.', to: null, effect: { trust: 2 }, act: null, found: null },
+        ...(key.has ? [{ say: 'I have it, and I\'m keeping it.', to: 'mine', effect: { trust: -8, aggression: 14 }, act: null, found: null }] : []),
+      ] },
+      thanks: { says: 'You\'re just giving it to me? I\'ll open it. For everyone. I promise.', options: [{ say: 'Hurry.', to: null, effect: {}, act: 'leave', found: null }] },
+      together: { says: 'Together, then. Whatever is up there, I\'d rather not find out alone.', options: [{ say: 'Agreed.', to: null, effect: {}, act: null, found: null }] },
+      liar: { says: 'I can see it from here. Don\'t treat me like an idiot.', options: [{ say: 'Drop it.', to: null, effect: { aggression: 5 }, act: null, found: null }, { say: 'Alright. Sorry. I need it myself.', to: null, effect: { trust: 6 }, act: null, found: null }] },
+      mine: { says: 'So you\'d let the rest of us rot out here. Good to know.', options: [{ say: 'I\'ll open it when I\'m ready.', to: null, effect: { trust: 3 }, act: null, found: null }] },
+    };
   }
   if (about === 'ally') {
     return { start: { says: 'We\'d last longer together. What do you say?', options: [
@@ -141,7 +157,7 @@ export function instinct(m: Mind, who: Character, seed: number, day: number, pla
     const about = m.cases.length && bond.guilt > 10 ? 'murder' : m.food < 45 && !m.foods ? 'item' : bond.trust > 50 || rng.chance(0.35) ? 'ally' : 'pester';
     plan.push(step('approach', { who: id, about, until: 1200 }));
   }
-  if (nature.nerve > 45 && rng.chance(0.4)) plan.push(step('progress', { until: 1200 }));
+  if ((nature.nerve > 45 && rng.chance(0.4)) || (m.holder && rng.chance(0.7))) plan.push(step('progress', { until: 1200 }));
   plan.push(step('gather', { what: 'lowest', until: 1080 }), step('explore', { count: 20, until: rng.int(1170, 1290) }), step('bunker', { until: 1440 }));
   m.plan = plan;
   m.step = 0;

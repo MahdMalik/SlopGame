@@ -82,6 +82,36 @@ export function musings(day: number, nerve: number, biome: BiomeId | null): stri
   return [...(biome && PLACES[biome]) ?? [], ...(day <= 2 ? EARLY : LATE)[kind]];
 }
 
+/** Splits a speech into pages for the dialogue box. Breaks between paragraphs if it can, then sentences, then words. */
+export function pagesOf(text: string, size = 420): string[] {
+  const pages: string[] = [];
+  let page = '';
+  const add = (part: string, glue: string) => {
+    if (page && page.length + glue.length + part.length > size) {
+      pages.push(page);
+      page = '';
+    }
+    page += (page ? glue : '') + part;
+  };
+  for (const paragraph of text.split(/\n\s*/).map((t) => t.trim()).filter(Boolean)) {
+    if (paragraph.length <= size) {
+      add(paragraph, '\n\n');
+      continue;
+    }
+    let glue = '\n\n';
+    for (const sentence of paragraph.split(/(?<=[.!?\u2026]["'\u201d\u2019)]*)\s+/)) {
+      // A sentence that can't fit on any page goes in word by word, and a word that can't gets cut.
+      const parts = sentence.length <= size ? [sentence] : sentence.split(/\s+/).flatMap((w) => w.match(new RegExp(`.{1,${size}}`, 'gu')) ?? []);
+      for (const part of parts) {
+        add(part, glue);
+        glue = ' ';
+      }
+    }
+  }
+  if (page) pages.push(page);
+  return pages.length ? pages : [text];
+}
+
 /** "a wolf", "an ant lion" */
 export const a = (name: string) => `${/^[aeiou]/i.test(name) ? 'an' : 'a'} ${name}`;
 

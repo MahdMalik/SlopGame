@@ -39,8 +39,8 @@ WHAT THEY CAN PLAN (4 to 8 steps, in order)
 - {"do":"hunt","who":"c2","why":"justice" | "game" | "grudge"}
 - {"do":"gather","what":"weapon" | "food" | "water" | "lowest","count":2}
 - {"do":"explore","count":2} walk to that many new places
-- {"do":"approach","who":"c2","about":"murder" | "item" | "ally" | "pester", ...}
-- {"do":"progress"} work towards the tower: drop the wall around downtown, then find the key
+- {"do":"approach","who":"c2","about":"murder" | "item" | "ally" | "pester" | "key", ...} "key" asks for the key to the tower
+- {"do":"progress"} work towards the tower: drop the wall around downtown, then find the key. One person carries it, and it stays on their body when they die. They search bodies and ask people for it
 - {"do":"bunker"} hide indoors
 Every step can have "until":"14:30" (24-hour clock, days run from 08:00 to 24:00). A step ends when it is done, at that time, or after "count" times.
 Approaching ANOTHER CONTESTANT: decide how it goes. Add "outcome": ${OUTCOMES.map((o) => `"${o}"`).join(' | ')}, "line" (what they say) and "reply" (the answer they get).
@@ -49,13 +49,14 @@ Approaching THE PLAYER: never decide what the player does. Add "talk", a convers
 CONVERSATIONS
 An object of named nodes, opening at "start". Each node has "says" and up to 4 "options" for the player. An option has "say", "to" (the next node, or null to end it), and optionally "effect" (changes to attachment, trust, guilt or aggression, from -30 to 30) and "act": ${ACTS.map((a) => `"${a}"`).join(' | ')}.
 - "search" checks the player for a murder weapon this contestant knows about. "to" is where it goes if they are clean, "found" is where it goes if they are not.
-- "give_food" hands over the player's food. "ally" makes them allies. "fight" starts a fight.
+- "give_food" hands over the player's food. "give_key" hands over the key to the tower. The game hides both when the player doesn't have them. "ally" makes them allies. "fight" starts a fight.
 - "stand_down" asks them to stop attacking the person they are fighting. "side" means the player joins them against that person and becomes their ally. The game decides whether they accept: "to" is where it goes if they do, "refused" is where it goes if they don't.
 Besides "start", a character's own "talk" can open at these nodes when the player talks to them at such a moment:
 - "first_creature": they have just seen a creature for the first time, and it shook them. Only for characters who haven't seen one yet.
 - "attacking": they are attacking another contestant. Offer the player a way to make them stand down.
 - "attacked": another contestant is attacking them. Offer the player a way to side with them.
 You don't know yet who or what it will be, so write {other} for that contestant's name and {creature} for the kind of creature.
+What a contestant says in "says" is normally short, but there is no need to cut it down when they have a lot to say, for example when they are explaining something or telling the player what they know. It can then run to several paragraphs (up to 4000 characters), separated with \\n\\n inside the text. Don't make it long for its own sake.
 Suspicious answers raise guilt, kind ones raise trust. The game adds the options about tagging along by itself, so leave those out.`;
 
 const SHAPE = (day: number, first: boolean, codes: string[]) => `ANSWER WITH A DOWNLOADABLE FILE named day-${day}.json. Write it in several steps if it is long, and make sure it is complete, valid JSON. Don't repeat or describe its contents in the chat, because the player shouldn't see them. If you can't create files, answer with only the JSON object and no other text. Either way it is one JSON object, shaped like this:
@@ -68,11 +69,12 @@ ${first ? '  "curiosity":60,\n' : ''}  "bonds":{"c1":["friendly",20,60,0,5]},
 }}}
 - Include exactly these characters: ${codes.join(', ')}.
 - "bonds" are [relationship, ${BARS.join(', ')}]. List only the people whose entry should change. ${first ? 'Anyone you leave out starts as a neutral stranger.' : 'Anyone you leave out stays as shown.'}
-${first ? '- "curiosity" (0 to 100) is how likely this character is to investigate a body they come across. It is decided once and stays for the whole game. Some ignore bodies completely, and some are too scared to go near one.\n' : ''}- "talk" is the conversation they have when the player walks up to them today, in 3 to 6 short nodes. Then add "attacking" and "attacked" (and "first_creature" if they haven't seen one yet), each with 1 to 3 short nodes. For example: "attacking":{"says":"Stay back! {other} deserves this!","options":[{"say":"Stop!","act":"stand_down","to":"calm","refused":"no"}]}. Every node name is used once per character.
+${first ? '- "curiosity" (0 to 100) is how likely this character is to investigate a body they come across. It is decided once and stays for the whole game. Some ignore bodies completely, and some are too scared to go near one.\n' : ''}- "talk" is the conversation they have when the player walks up to them today, in 3 to 6 nodes. Then add "attacking" and "attacked" (and "first_creature" if they haven't seen one yet), each with 1 to 3 short nodes. For example: "attacking":{"says":"Stay back! {other} deserves this!","options":[{"say":"Stop!","act":"stand_down","to":"calm","refused":"no"}]}. Every node name is used once per character.
 - "musings" are 3 to 5 short things they mutter to themselves today, about this place, home, or whatever is on their mind.
 - "lines" are short things they shout: threat (attacking), join_yes and join_no (asked to follow the player), lead_yes and lead_no (the player asks to follow them), goodbye (the player leaves them), out (they saw the player kill somebody and leave), body (they notice a body and go to look), ignore (they notice a body and walk on), creature (they see a kind of creature for the first time), busy (the player talks to them while they fight a creature).
 - Somebody who is following another contestant keeps doing so instead of their plan. Add "alone":true to that character to make them stop.
-- Keep every line under 200 characters, and write compact JSON without indentation or line breaks, so that everybody fits in one reply.`;
+- Keep the player's options, the "line" and "reply" of an approach, the "lines" and the "musings" under 160 characters each. Only "says" may be longer, when it needs to be.
+- Write compact JSON without indentation or line breaks, so that everybody fits in one reply.`;
 
 const bars = (b: Bond) => `${b.relation}, attachment ${Math.round(b.attachment)}, trust ${Math.round(b.trust)}, guilt ${Math.round(b.guilt)}, aggression ${Math.round(b.aggression)}`;
 
@@ -88,6 +90,7 @@ function sheet(m: Mind, who: Character, config: Config, state: SocietyState): st
   out.push(`Thinks these are alive: ${Object.keys(m.bonds).map((id) => codeOf(config, id)).join(', ') || 'nobody'}.${bonds.length < Object.keys(m.bonds).length ? ' Anyone not listed below is a neutral stranger.' : ''}`);
   for (const [id, b] of bonds) out.push(`- ${label(id)}: ${bars(b)}`);
   out.push(m.met.length ? `Has seen these creatures here: ${m.met.join(', ')}.` : 'Hasn\'t seen any of the creatures here yet.');
+  if (m.holder && state.key !== m.id) out.push(`Believes ${label(m.holder)} has the key to the tower${m.dead.includes(m.holder) ? ', and that it is still on the body' : ''}.`);
   if (m.dead.length) out.push(`Knows these are dead: ${m.dead.map(label).join(', ')}.`);
   for (const b of bodies) out.push(`- The body of ${label(b.id)}: ${!b.examined.includes(m.id) ? 'saw it, but hasn\'t examined it' : b.weapon ? `examined it. The murder weapon was a ${b.weapon === 'fists' ? 'pair of bare hands' : b.weapon}` : 'examined it. No person did this'}.`);
   if (m.past.length) out.push('Remembers:', ...m.past.map((n) => `- Day ${n.day}, ${clockText(n.at)}: ${n.text}`));

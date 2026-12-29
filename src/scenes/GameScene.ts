@@ -8,8 +8,8 @@ import type { Bag, FoodId, Vitals } from '../sim/survival.ts';
 import { AGGRO, LEASH, Squad } from '../sim/ai.ts';
 import { opener, smallTalk } from '../minds/instinct.ts';
 import { applyReply } from '../minds/letter.ts';
-import type { Mind, Step, Talk } from '../minds/mind.ts';
-import { fill, sceneOf } from '../minds/scenes.ts';
+import type { Body, Mind, Step, Talk } from '../minds/mind.ts';
+import { fill, pagesOf, sceneOf } from '../minds/scenes.ts';
 import { Society, TICK, freshSociety } from '../minds/society.ts';
 import { letterView } from '../ui/letter.ts';
 import { KINDS, wake } from '../sim/enemies.ts';
@@ -393,7 +393,7 @@ export class GameScene extends Phaser.Scene {
     const step = this.doorstep(p.zone);
     if (step && this.deadAt(step) > 0) return 'There is only white light behind it.';
     if (kind === 'in' && this.over.buildings.get(which)?.kind === 'tower' && !this.story.hasKey && !this.keyNear()) {
-      return this.story.keyAt ? 'Locked. The key fell where its owner died.' : 'Locked. One of the other contestants has the key.';
+      return this.story.keyAt ? 'Locked. The key fell where its owner died.' : this.society.mind(this.society.state.key ?? '') ? 'Locked. One of the other contestants has the key.' : 'Locked. Whoever had the key is dead. It must still be on the body.';
     }
     return null;
   }
@@ -419,7 +419,6 @@ export class GameScene extends Phaser.Scene {
 
   private contestantDied(id: string, at: Vec, by: Fighter | null = null, trace = true) {
     if (this.story.fallen.includes(id)) return;
-    const holder = this.society.state.key === id;
     const here = this.awake.has(`c:${id}`);
     this.dismiss(`c:${id}`);
     if (this.society.mind(id)) this.society.killed(id, by && this.personOf(by), by && weaponOf(by), at, here ? this.zone.id : 'over', trace);
@@ -427,9 +426,13 @@ export class GameScene extends Phaser.Scene {
     this.story.fallen.push(id);
     const who = this.save.config.contestants.find((c) => c.id === id)!;
     const left = this.alive();
-    if (holder) {
-      this.society.state.key = null;
-      const spot = here && this.zone !== this.over ? at : this.outOfHoles(at);
+    // The key stays on the body until somebody searches it. Without a body to reach, it falls somewhere safe.
+    const { state } = this.society;
+    const spot = here && this.zone !== this.over ? at : this.outOfHoles(at);
+    if (state.key === id && state.bodies.some((b) => b.id === id) && dist(spot, at) < 5) {
+      this.say(here ? `${who.name} is dead. Something metal glints on the body. ${left} left.` : `${who.name} is dead. ${left} left.`);
+    } else if (state.key === id) {
+      state.key = null;
       this.story.keyAt = { x: spot.x, y: spot.y, zone: here ? this.zone.id : 'over' };
       if (this.zone.id === this.story.keyAt.zone) this.addItem('key', null, this.story.keyAt, null);
       this.say(`${who.name} is dead and dropped a key. ${left} left.`);
@@ -1048,12 +1051,20 @@ export class GameScene extends Phaser.Scene {
       } };
     }
     const { state } = this.society;
-    const body = state.bodies.find((b) => b.zone === this.zone.id && dist(b, p) < 60 && !b.examined.includes(this.save.playerId));
+    const { keyAt } = this.story;
+    // In older saves the key fell next to the body.
+    const holds = (b: Body) => state.key === b.id || (!!keyAt && keyAt.zone === b.zone && dist(keyAt, b) < 60);
+    const body = state.bodies.find((b) => b.zone === this.zone.id && dist(b, p) < 60 && (!b.examined.includes(this.save.playerId) || holds(b)));
     if (body) {
       const name = this.society.name(body.id);
       return { text: `examine ${name}'s body`, use: () => {
-        body.examined.push(this.save.playerId);
-        this.flavour(!body.weapon ? `${name}. No person did this.` : `${name}. ${body.weapon === 'fists' ? 'Beaten to death with bare hands.' : `Killed with a ${body.weapon}.`}${body.by === this.save.playerId ? ' You remember.' : ''}`);
+        if (!body.examined.includes(this.save.playerId)) body.examined.push(this.save.playerId);
+        const key = holds(body);
+        if (key) {
+          state.key = this.story.keyAt = null;
+          this.story.hasKey = true;
+        }
+        this.flavour(`${!body.weapon ? `${name}. No person did this.` : `${name}. ${body.weapon === 'fists' ? 'Beaten to death with bare hands.' : `Killed with a ${body.weapon}.`}${body.by === this.save.playerId ? ' You remember.' : ''}`}${key ? ' You find the key to the tower in their pocket.' : ''}`);
       } };
     }
     const { torch, canteen } = this.bag;
@@ -1356,7 +1367,7 @@ export class GameScene extends Phaser.Scene {
   private visitedBy(id: string, step: Step) {
     const m = this.society.mind(id);
     if (!m || this.paused || this.moving || this.foes > 0 || this.player.state !== 'idle' || !this.awake.has(`c:${id}`)) return false;
-    this.converse(m, step.talk ?? opener(m, step.about, this.day), step.talk ? '' : step.line);
+    this.converse(m, step.talk ?? opener(m, step.about, this.day, { has: this.story.hasKey, known: this.story.hasKey && m.holder === this.save.playerId }), step.talk ? '' : step.line);
     return true;
   }
 
@@ -1374,10 +1385,13 @@ export class GameScene extends Phaser.Scene {
       this.scripted = false;
       this.resume();
     };
-    const page = (says: string, answers: [string, () => void][]) => {
+    const page = (says: string, final: [string, () => void][]) => {
+      // Long speeches come a page at a time, and the answers wait for the last one.
+      const [now, ...rest] = pagesOf(says);
+      const answers: typeof final = rest.length ? [['Continue', () => page(rest.join('\n\n'), final)], ['(Leave)', close]] : final;
       this.talkNext = answers[answers.length - 1][1];
       this.hud.overlay.replaceChildren(h('div', { class: 'talk choices' }, h('div', { class: 'dialogue' }, h('img', { src: portraitOf(who), alt: '' }),
-        h('div', { class: 'grow' }, h('h2', {}, who.name), h('p', {}, says), h('div', { class: 'answers' }, ...answers.map(([text, go]) => button(text, go)))))));
+        h('div', { class: 'grow' }, h('h2', {}, who.name), h('p', { class: 'says' }, now), h('div', { class: 'answers' }, ...answers.map(([text, go]) => button(text, go)))))));
       this.hud.overlay.querySelector('button')?.focus();
     };
     const last = (says: string) => page(says, [['Leave', close]]);
@@ -1391,12 +1405,18 @@ export class GameScene extends Phaser.Scene {
       const answers = node.options.map((o, i): [string, () => void] | null => {
         const food = FOOD_IDS.find((f) => this.bag.foods[f]);
         if (o.act === 'give_food' && !food) return null;
+        if (o.act === 'give_key' && !this.story.hasKey) return null;
         return [say(o.say), () => {
           society.answer(m, name, i, talk);
           let to = o.to;
           if (o.act === 'give_food') {
             this.bag.foods[food!]--;
             m.foods++;
+          } else if (o.act === 'give_key') {
+            this.story.hasKey = false;
+            society.state.key = m.id;
+            m.holder = null;
+            this.say(`You gave ${who.name} the key to the tower`);
           } else if (o.act === 'ally') society.ally(m, me);
           else if (o.act === 'search') {
             const caught = this.player.slots.some((s) => m.cases.some((c) => c.weapon === s.id));
@@ -1420,6 +1440,16 @@ export class GameScene extends Phaser.Scene {
         }];
       }).filter((x): x is [string, () => void] => !!x);
       if (name === entry && !other) {
+        if (!this.story.hasKey && !society.state.tower) {
+          answers.push(['Do you know who has the tower key?', () => {
+            const { line, gives } = society.askKey(m);
+            if (gives) {
+              this.story.hasKey = true;
+              this.say(`${who.name} gave you the key to the tower`);
+            }
+            last(line);
+          }]);
+        }
         if (m.withPlayer) {
           answers.push([m.withPlayer === 'follows' ? 'We should split up.' : 'I\'m going my own way.', () => {
             society.part(m, null);
