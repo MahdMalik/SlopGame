@@ -10,6 +10,8 @@ import type { Mind, Step } from '../src/minds/mind.ts';
 import { step } from '../src/minds/instinct.ts';
 import { Society, TICK, freshSociety } from '../src/minds/society.ts';
 import type { Host, PlayerView } from '../src/minds/society.ts';
+import { SCENES, fill, musings, sceneOf } from '../src/minds/scenes.ts';
+import { World } from '../src/sim/world.ts';
 import { dist } from '../src/sim/geometry.ts';
 import type { Vec } from '../src/sim/geometry.ts';
 import { defaultWorld } from '../src/world/biomes.ts';
@@ -37,7 +39,7 @@ function village(n = 4, describe?: (i: number) => string, seed = 1) {
   const host: Host = {
     day: () => g.day, minutes: () => g.minutes, player: () => player, story: () => g.story, taken: () => g.taken,
     danger: (p) => holesAt(over, g.day, g.minutes).some((h) => dist(h, p) < h.r + 60), dying: () => false, refuge: (p) => p,
-    fighter: () => null, threat: () => null, shout: (id, t) => g.said.push(`${id}: ${t}`), tell: () => {}, died: (id) => g.dead.push(id),
+    fighter: () => null, threat: () => null, creature: () => null, shout: (id, t) => g.said.push(`${id}: ${t}`), tell: () => {}, died: (id) => g.dead.push(id),
     approach: (_, s) => { g.talks.push(s); return true; },
     openGate: () => { g.story.gate = true; env.walled = false; soc.nav.reset(); },
   };
@@ -51,7 +53,7 @@ function village(n = 4, describe?: (i: number) => string, seed = 1) {
   };
   const plan = (id: string, ...steps: Step[]) => Object.assign(soc.mind(id)!, { plan: steps, step: 0 });
   const quiet = () => soc.state.minds.forEach((m) => plan(m.id, step('investigate', { who: 'nobody', until: 1440 }), step('bunker', { until: 1440 })));
-  return { config, soc, g, player, run, plan, quiet, env, m: (id: string) => soc.mind(id)! };
+  return { config, soc, host, g, player, run, plan, quiet, env, m: (id: string) => soc.mind(id)! };
 }
 
 test('paths lead across the map, around walls and out of the white', () => {
@@ -311,6 +313,116 @@ test('a full cast fits in one reply, and a reply that is cut off still counts fo
     assert.equal(left.length, 19 - n);
     assert.ok(writeLetter(w.soc.state, w.config, 'p1', 1).includes(`exactly these characters: ${left.map((m) => m.id.replace('p', 'c')).join(', ')}.`));
   }
+});
+
+test('allies can\'t be hurt by you, until they turn on you or the alliance ends', () => {
+  const v = village(4);
+  v.quiet();
+  assert.equal(v.soc.spares('p1', 'p2'), false, 'a stranger can be hit');
+  v.soc.ally(v.m('p2'), 'p1');
+  assert.equal(v.soc.spares('p1', 'p2'), true);
+  assert.equal(v.soc.spares('p2', 'p1'), true);
+  // The real thing: a swing, a shot and an arrow.
+  for (const [id, weapon] of [['p2', 'sword'], ['p2', 'pistol'], ['p2', 'bow'], ['p3', 'sword'], ['p3', 'pistol'], ['p3', 'bow']] as const) {
+    const w = new World(2000, 2000);
+    const me = w.add({ name: 'p1', team: 0, x: 500, y: 500, slots: [{ id: 'fists', ammo: 0 }] });
+    const them = w.add({ name: id, team: 5, x: 560, y: 500, slots: [{ id: 'fists', ammo: 0 }] });
+    w.spares = (a, b) => v.soc.spares(a.name, b.name);
+    w.give(me, weapon);
+    for (let i = 0; i < 360; i++) w.step(1 / 120, new Map([[me.id, { mx: 0, my: 0, aim: 0, attack: i % 60 === 0 ? 'thrust' as const : null, hold: weapon === 'bow' && i % 200 < 150, block: false, roll: null }]]));
+    assert.equal(them.hp < 100, id === 'p3', `${weapon} on ${id}`);
+  }
+  v.soc.breakOff(v.m('p2'));
+  assert.equal(v.m('p2').bonds.p1.relation, 'neutral');
+  assert.equal(v.soc.spares('p1', 'p2'), false);
+  v.soc.ally(v.m('p2'), 'p1');
+  v.soc.provoke(v.m('p2'), 'p1');
+  assert.equal(v.soc.spares('p1', 'p2'), false, 'you can defend yourself');
+});
+
+test('people talk differently in a fight, and can be stopped or joined', () => {
+  const v = village(5);
+  v.quiet();
+  assert.deepEqual(v.soc.mood(v.m('p2')), { at: 'start', other: null });
+  v.m('p2').bonds.p3.relation = 'hostile';
+  v.soc.hurt('p3', 'p2', true, v.m('p3'));
+  v.soc.hurt('p2', 'p3', true, v.m('p2'));
+  v.run(0.25);
+  assert.deepEqual(v.soc.mood(v.m('p2')), { at: 'attacking', other: 'p3' });
+  assert.deepEqual(v.soc.mood(v.m('p3')), { at: 'attacked', other: 'p2' });
+  assert.equal(v.soc.mood(v.m('p4')).at, 'start');
+  Object.assign(v.m('p2').bonds.p1, { trust: 90, attachment: 60, relation: 'ally' });
+  const before = v.m('p3').bonds.p1.trust;
+  assert.equal(v.soc.standDown(v.m('p2'), 'p3'), true, 'a close friend listens');
+  assert.ok(v.m('p3').bonds.p1.trust > before, 'and the other one is grateful');
+  v.run(30);
+  assert.deepEqual([v.soc.mood(v.m('p2')).at, v.soc.mood(v.m('p3')).at], ['start', 'start'], 'it stays quiet');
+  assert.equal(v.m('p2').bonds.p3.relation, 'neutral');
+
+  // Somebody who can't stand you doesn't listen, however often you ask.
+  const w = village(4);
+  w.quiet();
+  w.soc.hurt('p3', 'p2', true, w.m('p3'));
+  w.soc.provoke(w.m('p2'), 'p3');
+  Object.assign(w.m('p2').bonds.p1, { trust: 0, guilt: 80 });
+  for (let i = 0; i < 20; i++) assert.equal(w.soc.standDown(w.m('p2'), 'p3'), false);
+  // Taking the side of the one being attacked.
+  Object.assign(w.player, { x: w.m('p3').x + 50, y: w.m('p3').y, weapon: 'sword' });
+  assert.equal(w.soc.side(w.m('p3'), 'p2'), true);
+  assert.equal(w.m('p3').bonds.p1.relation, 'ally');
+  assert.equal(w.m('p2').bonds.p1.relation, 'hostile');
+  w.soc.hurt('p2', 'p1', true, w.m('p2'));
+  assert.equal(w.m('p3').bonds.p1.guilt, 0, 'helping is no crime');
+  assert.equal(w.m('p4').bonds.p1.guilt, 0, 'not to anyone who saw how it started, either');
+  w.soc.killed('p2', 'p1', 'sword', w.m('p2'));
+  w.soc.state.stains = ['p2'];
+  w.run(2);
+  assert.equal(w.m('p3').bonds.p1.relation, 'ally');
+  assert.ok(w.m('p3').bonds.p1.guilt < 20, `${w.m('p3').bonds.p1.guilt}`);
+  w.m('p4').bonds.p1.guilt = 90;
+  assert.equal(w.soc.side(w.m('p4'), 'p3'), false, 'nobody teams up with a known killer');
+});
+
+test('the first creature shakes people, once', () => {
+  const v = village(3);
+  v.quiet();
+  let near: string | null = null;
+  v.host.creature = (m) => (m.id === 'p2' ? near : null);
+  v.run(1);
+  assert.equal(v.soc.mood(v.m('p2')).at, 'start');
+  near = 'ant lion';
+  v.run(3);
+  assert.deepEqual([v.m('p2').met, v.m('p2').shaken, v.soc.mood(v.m('p2')).at], [['ant lion'], 'ant lion', 'first_creature']);
+  assert.equal(v.g.said.filter((s) => /What IS that/.test(s)).length, 1);
+  assert.match(v.m('p2').today[0].text, /first time: an ant lion/);
+  v.m('p2').shaken = null; // talked about it
+  near = 'wolf';
+  v.run(10);
+  assert.deepEqual([v.m('p2').met, v.soc.mood(v.m('p2')).at], [['ant lion', 'wolf'], 'start']);
+  assert.match(writeLetter(v.soc.state, v.config, 'p1', 1), /Has seen these creatures here: ant lion, wolf\./);
+});
+
+test('every built-in scene hangs together, and Claude can write its own', () => {
+  const v = village(3);
+  v.m('p2').shaken = 'wolf';
+  for (const id of SCENES) {
+    for (const nerve of [10, 50, 90]) {
+      const talk = sceneOf(id, nerve, { ...stranger(), guilt: nerve });
+      const problems: string[] = [];
+      assert.ok(readTalk({ start: { says: 'x' }, ...talk }, (p) => problems.push(p))![id]);
+      assert.deepEqual(problems, []);
+      for (const n of Object.values(talk)) for (const t of [n.says, ...n.options.map((o) => o.say)]) assert.doesNotMatch(fill(t, 'Bo', v.m('p2')), /[{}]/);
+    }
+  }
+  for (const nerve of [10, 50, 90]) for (const d of [1, 5]) assert.ok(musings(d, nerve, 'tundra').length > 3);
+  const talk = { start: { says: 'Hi.', options: [] }, attacking: { says: '{other} dies!', options: [{ say: 'Stop!', act: 'stand_down', to: 'start', refused: 'no' }] }, no: { says: 'No.', options: [] } };
+  const r = readReply(JSON.stringify({ day: 1, characters: { c2: day({ talk, musings: ['Where is my dog?', 7, ''], lines: { busy: 'Not now!' } }) } }), v.soc.state, v.config, 1);
+  applyReply(v.soc.state, r, 1);
+  assert.deepEqual(v.m('p2').talk.attacking.options[0], { say: 'Stop!', to: 'start', effect: {}, act: 'stand_down', found: 'no' });
+  assert.deepEqual([v.m('p2').musings, v.m('p2').lines.busy], [['Where is my dog?'], 'Not now!']);
+  const text = writeLetter(v.soc.state, v.config, 'p1', 1);
+  assert.match(text, /hardly seems like Earth/);
+  assert.match(text, /Hasn't seen any of the creatures/);
 });
 
 test('bad replies are refused with a reason', () => {

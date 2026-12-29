@@ -21,7 +21,7 @@ export const WHYS = ['justice', 'game', 'grudge'] as const;
 export const TOPICS = ['murder', 'item', 'ally', 'pester'] as const;
 export const SUPPLIES = ['weapon', 'food', 'water', 'lowest'] as const;
 export const OUTCOMES = ['accept', 'refuse', 'accept_fight', 'refuse_fight'] as const;
-export const ACTS = ['ally', 'give_food', 'search', 'fight', 'leave'] as const;
+export const ACTS = ['ally', 'give_food', 'search', 'fight', 'leave', 'stand_down', 'side'] as const;
 export type Act = (typeof ACTS)[number];
 
 export interface Choice {
@@ -29,7 +29,7 @@ export interface Choice {
   to: string | null; // the next node, or null to end the talk
   effect: Partial<Record<Bar, number>>;
   act: Act | null;
-  found: string | null; // where a search leads if you carry a murder weapon
+  found: string | null; // where a search leads if you carry a murder weapon, or where asking for something leads if they refuse
 }
 export interface TalkNode { says: string; options: Choice[] }
 /** A conversation. It opens at the node called "start". */
@@ -53,6 +53,7 @@ export interface Step {
 export const LINES = {
   threat: 'Prepare to die!', join_yes: 'Alright. Lead the way.', join_no: 'No. I work alone.', lead_yes: 'Fine. Keep up.', lead_no: 'I don\'t want you behind me.',
   goodbye: 'So that\'s it, then. Watch your back.', out: 'You killed them. I\'m out.', body: 'Is that\u2026 a body?', ignore: 'Not my problem.',
+  creature: 'What IS that thing?!', busy: 'A bit busy right now!',
 } as const;
 export type LineId = keyof typeof LINES;
 
@@ -80,6 +81,9 @@ export interface Mind {
   step: number;
   talk: Talk;
   lines: Record<LineId, string>;
+  musings: string[]; // what Claude has them mutter today
+  met: string[]; // the kinds of creature they have seen
+  shaken: string | null; // the first one, until they have talked about it
   today: Note[];
   past: Note[];
   withPlayer: 'follows' | 'leads' | null;
@@ -160,7 +164,7 @@ type Complain = (problem: string) => void;
 
 /** `limit` is the most one answer can move a bar. */
 export function readTalk(v: unknown, complain: Complain = () => {}, limit = 60): Talk | null {
-  const nodes = entries(v, 24).filter((e): e is [string, Raw] => isObj(e[1]) && !!text(e[1].says, 500));
+  const nodes = entries(v, 40).filter((e): e is [string, Raw] => isObj(e[1]) && !!text(e[1].says, 500));
   const names = new Set(nodes.map(([k]) => k));
   if (!names.has('start')) {
     if (v !== undefined && v !== null) complain('a conversation has no "start"');
@@ -179,7 +183,7 @@ export function readTalk(v: unknown, complain: Complain = () => {}, limit = 60):
       options: list(n.options, 6).filter(isObj).filter((o) => text(o.say, 200)).map((o) => {
         const effect: Choice['effect'] = {};
         for (const b of BARS) if (isObj(o.effect) && typeof o.effect[b] === 'number') effect[b] = num(o.effect[b], -limit, limit, 0);
-        return { say: text(o.say, 200), to: goto(o.to), effect, act: oneOf(o.act, ACTS), found: goto(o.found) };
+        return { say: text(o.say, 200), to: goto(o.to), effect, act: oneOf(o.act, ACTS), found: goto(o.found ?? o.refused) };
       }),
     };
   }
@@ -221,6 +225,8 @@ export function readLines(v: unknown, before: Record<LineId, string> = LINES): R
   return Object.fromEntries((Object.keys(LINES) as LineId[]).map((k) => [k, text(raw[k], 160) || before[k]])) as Record<LineId, string>;
 }
 
+export const readMusings = (v: unknown) => list(v, 8).map((x) => text(x, 160)).filter(Boolean);
+
 const readSlots = (v: unknown): Slot[] => {
   const all = list(v, 2).filter(isObj).map((s) => ({ id: oneOf(s.id, [...ALL_WEAPONS, 'fists'] as const), ammo: num(s.ammo, 0, 999, 0) }));
   const good = all.filter((s): s is Slot => !!s.id);
@@ -252,7 +258,8 @@ export function readSociety(v: unknown, ids: string[]): SocietyState | null {
       dead: people(m.dead), cases: casesOf(m.cases, who),
       seen: Object.fromEntries(entries(m.seen, 30).flatMap(([k, s]) => (who(k) && isObj(s) ? [[k, { x: position(s.x), y: position(s.y), t: num(s.t, 0, 1e7, 0) }]] : []))),
       noticed: list(m.noticed, 300).map((n) => text(n, 300)), stains: people(m.stains), plan, step: Math.round(num(m.step, 0, 99, 0)),
-      talk: readTalk(m.talk) ?? { start: { says: '\u2026', options: [] } }, lines: readLines(m.lines), today: notes(m.today), past: notes(m.past),
+      talk: readTalk(m.talk) ?? { start: { says: '\u2026', options: [] } }, lines: readLines(m.lines),
+      musings: readMusings(m.musings), met: list(m.met, 20).map((x) => text(x, 40)).filter(Boolean), shaken: text(m.shaken, 40) || null, today: notes(m.today), past: notes(m.past),
       withPlayer: oneOf(m.withPlayer, ['follows', 'leads'] as const), party: who(m.party), planned: num(m.planned, 0, 999, 0),
     }];
   });

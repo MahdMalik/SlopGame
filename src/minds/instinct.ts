@@ -26,23 +26,35 @@ export const step = (goal: Step['do'], more: Partial<Step> = {}): Step =>
   ({ do: goal, who: null, why: null, about: null, what: null, outcome: null, line: '', reply: '', talk: null, until: null, count: null, ...more });
 
 /** What they say when you talk to them, by how they feel about you. */
-export function smallTalk(m: Mind, player: string): Talk {
+export function smallTalk(m: Mind, player: string, day = 1, pick: (list: string[]) => string = (l) => l[0]): Talk {
   const relation = m.bonds[player]?.relation ?? 'neutral';
+  const lost = day <= 2;
   const opening = {
     ally: 'Good, you\'re still standing. What do you need?', friendly: 'Oh, it\'s you. Everything alright?',
-    neutral: 'That\'s close enough. What do you want?', hostile: 'You\'ve got some nerve talking to me.',
+    neutral: lost ? pick(['Wait. Are you real? Do you know where we are?', 'Hey. Stop there. Did you wake up here too?', 'That\'s close enough. I don\'t know you, and I don\'t know this place.']) : 'That\'s close enough. What do you want?', hostile: 'You\'ve got some nerve talking to me.',
   }[relation];
   return {
     start: { says: opening, options: [
       { say: 'How are you holding up?', to: 'feelings', effect: { attachment: 8, trust: 6 }, act: null, found: null },
+      { say: lost ? 'What\'s the last thing you remember?' : 'What do you miss most?', to: 'home', effect: { attachment: 6, trust: 4 }, act: null, found: null },
       { say: 'Seen anything strange?', to: 'news', effect: { trust: 3 }, act: null, found: null },
       { say: 'You look like an easy target.', to: 'threat', effect: { trust: -25, aggression: 20 }, act: null, found: null },
+    ] },
+    home: { says: lost
+      ? pick(['Brushing my teeth. Then grass, a lot of strangers, and somebody going on about a battle royale. That\'s it.', 'Falling asleep on the couch with the TV on. I had plans today. Normal, boring plans.', 'Waiting for the bus. I blinked, and there was no bus. No street, either.', 'Dinner with my family. They must be out of their minds by now.'])
+      : pick(['Being bored. I\'d give anything to be bored again.', 'My own bed. And a sky that looks right.', 'My sister\'s awful singing. I keep thinking I hear it.', 'People who don\'t look at me like I\'m about to stab them.']), options: [
+      { say: 'Same here. One moment I was home, and then this.', to: 'earth', effect: { attachment: 8, trust: 6 }, act: null, found: null },
+      { say: 'Forget home. Focus on staying alive.', to: null, effect: { trust: 2 }, act: null, found: null },
+    ] },
+    earth: { says: pick(['Does this even feel like Earth to you? Snow next to a desert, and a fog that eats people.', 'I keep looking for a road sign, a plane, anything. There\'s nothing. I don\'t think we\'re on Earth.', 'I tried to work out where we are from the sun. It doesn\'t add up.']), options: [
+      { say: 'We\'ll find a way out.', to: null, effect: { attachment: 6, trust: 5 }, act: null, found: null },
+      { say: 'Maybe there is no way back.', to: null, effect: { trust: 1 }, act: null, found: null },
     ] },
     feelings: { says: m.mind < 50 ? 'Badly. I keep seeing their face.' : m.food < 40 ? 'Hungry. You wouldn\'t have any food?' : 'Still breathing. That counts for something here.', options: [
       { say: 'Here, take some food.', to: 'thanks', effect: { attachment: 14, trust: 14 }, act: 'give_food', found: null },
       { say: 'We\'ll get through this.', to: null, effect: { attachment: 6, trust: 5 }, act: null, found: null },
     ] },
-    news: { says: m.cases.length ? 'Somebody here is a killer. I\'ve seen what they left behind.' : 'Everything here is strange. Stay out of the white.', options: [
+    news: { says: m.cases.length ? 'Somebody here is a killer. I\'ve seen what they left behind.' : m.met.length ? `A ${m.met[0]}, for one. Things like that aren\'t supposed to exist.` : 'You mean besides all of it? Stay out of the white. Things go in and don\'t come out.', options: [
       { say: 'It wasn\'t me.', to: 'doubt', effect: m.cases.length ? { guilt: 5 } : { guilt: 12, trust: -4 }, act: null, found: null },
       { say: 'Thanks. I\'ll be careful.', to: null, effect: { trust: 4 }, act: null, found: null },
     ] },
@@ -64,7 +76,7 @@ export function smallTalk(m: Mind, player: string): Talk {
 }
 
 /** Asking the player something when they walk up on their own. */
-export function opener(m: Mind, about: Step['about'], player: string): Talk {
+export function opener(m: Mind, about: Step['about'], day = 1): Talk {
   if (about === 'murder') {
     return {
       start: { says: 'I found a body. Where were you when it happened?', options: [
@@ -92,7 +104,16 @@ export function opener(m: Mind, about: Step['about'], player: string): Talk {
       { say: 'Not now.', to: null, effect: { trust: -4 }, act: null, found: null },
     ] } };
   }
-  return smallTalk(m, player);
+  if (day > 2) return m.talk;
+  return {
+    start: { says: 'Sorry, do you have any idea where we are? I\'ve been walking for ages, and nothing here makes sense.', options: [
+      { say: 'No. I woke up here, same as you.', to: 'same', effect: { trust: 8, attachment: 6 }, act: null, found: null },
+      { say: 'Nowhere on Earth, I think.', to: 'earth', effect: { trust: 4 }, act: null, found: null },
+      { say: 'Leave me alone.', to: null, effect: { trust: -6 }, act: null, found: null },
+    ] },
+    same: { says: 'Then it isn\'t just me. I was starting to think I\'d lost my mind.', options: [{ say: 'If you have, so have I.', to: null, effect: { attachment: 5, trust: 3 }, act: null, found: null }] },
+    earth: { says: 'Don\'t say that. ...I was thinking it too.', options: [{ say: 'Be careful out there.', to: null, effect: { trust: 4 }, act: null, found: null }] },
+  };
 }
 
 /** A full day without Claude: bars drift, then a plan and something to say. */
@@ -124,6 +145,7 @@ export function instinct(m: Mind, who: Character, seed: number, day: number, pla
   plan.push(step('gather', { what: 'lowest', until: 1080 }), step('explore', { count: 20, until: rng.int(1170, 1290) }), step('bunker', { until: 1440 }));
   m.plan = plan;
   m.step = 0;
-  m.talk = smallTalk(m, player);
+  m.talk = smallTalk(m, player, day, (l) => rng.pick(l));
+  m.musings = [];
   if (m.planned === 0) m.lines = { ...LINES, ignore: nature.nerve < 40 ? 'N-no. I\'m not going near that.' : LINES.ignore };
 }

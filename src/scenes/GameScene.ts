@@ -6,12 +6,13 @@ import { portraitOf } from '../data/portraits.ts';
 import { CANTEEN, FOODS, FOOD_IDS, TORCH_TIME, TWO_HANDED, drink, eat, emptyBag, freshVitals, rest, stepVitals } from '../sim/survival.ts';
 import type { Bag, FoodId, Vitals } from '../sim/survival.ts';
 import { AGGRO, LEASH, Squad } from '../sim/ai.ts';
-import { opener } from '../minds/instinct.ts';
+import { opener, smallTalk } from '../minds/instinct.ts';
 import { applyReply } from '../minds/letter.ts';
 import type { Mind, Step, Talk } from '../minds/mind.ts';
+import { fill, sceneOf } from '../minds/scenes.ts';
 import { Society, TICK, freshSociety } from '../minds/society.ts';
 import { letterView } from '../ui/letter.ts';
-import { wake } from '../sim/enemies.ts';
+import { KINDS, wake } from '../sim/enemies.ts';
 import type { Awake } from '../sim/enemies.ts';
 import { angleTo, clamp, dist, wrap } from '../sim/geometry.ts';
 import type { Seg, Vec } from '../sim/geometry.ts';
@@ -1270,6 +1271,7 @@ export class GameScene extends Phaser.Scene {
       refuge: (p) => this.refuge(p),
       fighter: (id) => this.awake.get(`c:${id}`)?.me ?? null,
       threat: (id) => this.threatTo(id),
+      creature: (m) => this.creatureBy(m),
       shout: (id, text) => this.shout(id, text),
       tell: (text) => this.say(text),
       died: (id, at) => this.contestantDied(id, at),
@@ -1295,6 +1297,18 @@ export class GameScene extends Phaser.Scene {
     if ((m.withPlayer || relation === 'ally' || relation === 'friendly') && dist(me, this.player) < 450) packs.push(this.squad);
     return packs.flatMap((q) => q?.brains ?? []).filter((b) => b.alert && b.me.state !== 'dead' && dist(b.me, me) < 450)
       .sort((a, b) => dist(a.me, me) - dist(b.me, me))[0]?.me ?? null;
+  }
+
+  /** A creature this contestant can see, awake or not. */
+  private creatureBy(m: Mind): string | null {
+    const me = this.awake.get(`c:${m.id}`)?.me;
+    if (me) {
+      const e = [...this.awake.values()].find((x) => x.spawn.kind !== 'contestant' && x.spawn.kind !== 'mastermind' && !x.me.hidden && x.me.state !== 'dead' && dist(x.me, me) < 380 && this.world.sees(me, x.me));
+      return e ? KINDS[e.spawn.kind].name : null;
+    }
+    if (m.inside || this.day >= VANISH_DAY) return null;
+    const s = this.over.spawns.find((x) => x.kind !== 'antlion' && dist(x, m) < 380 && !this.killed.has(x.id) && this.overEnv.cast(m, x) >= 1);
+    return s ? KINDS[s.kind].name : null;
   }
 
   private shout(id: string, text: string) {
@@ -1326,21 +1340,33 @@ export class GameScene extends Phaser.Scene {
 
   private approachPerson() {
     const m = this.nearestPerson();
-    if (m && this.player.state === 'idle') this.converse(m, m.talk);
+    if (!m) return;
+    const { at, other } = this.society.mood(m);
+    if (at === 'busy') return this.society.brush(m); // no time for a talk, and the fight goes on
+    if (this.player.state !== 'idle') return;
+    if (at === 'start') {
+      // The built-in talk follows how they feel about you right now, not how they felt this morning.
+      const rng = new Rng(this.save.seed, `talk:${this.day}:${m.id}`);
+      return this.converse(m, m.planned === this.day ? m.talk : smallTalk(m, this.save.playerId, this.day, (l) => rng.pick(l)));
+    }
+    this.converse(m, m.talk[at] ? m.talk : sceneOf(at, this.society.nerve(m), other ? m.bonds[other] : undefined), '', at, other);
   }
 
   /** Somebody walks up to you. They wait until you have a moment. */
   private visitedBy(id: string, step: Step) {
     const m = this.society.mind(id);
     if (!m || this.paused || this.moving || this.foes > 0 || this.player.state !== 'idle' || !this.awake.has(`c:${id}`)) return false;
-    this.converse(m, step.talk ?? opener(m, step.about, this.save.playerId), step.talk ? '' : step.line);
+    this.converse(m, step.talk ?? opener(m, step.about, this.day), step.talk ? '' : step.line);
     return true;
   }
 
   /** A conversation with choices, like in an RPG. */
-  private converse(m: Mind, talk: Talk, greeting = '') {
+  private converse(m: Mind, talk: Talk, greeting = '', entry = 'start', other: string | null = null) {
     const { society } = this;
     const who = society.who(m.id);
+    const foe = other && society.name(other);
+    const words = { ...m }; // what shook them is about to be forgotten
+    const say = (text: string) => fill(text, foe, words);
     const me = this.save.playerId;
     this.paused = this.scripted = true;
     this.controls.release();
@@ -1365,7 +1391,7 @@ export class GameScene extends Phaser.Scene {
       const answers = node.options.map((o, i): [string, () => void] | null => {
         const food = FOOD_IDS.find((f) => this.bag.foods[f]);
         if (o.act === 'give_food' && !food) return null;
-        return [o.say, () => {
+        return [say(o.say), () => {
           society.answer(m, name, i, talk);
           let to = o.to;
           if (o.act === 'give_food') {
@@ -1379,6 +1405,12 @@ export class GameScene extends Phaser.Scene {
               if (b) b.guilt = Math.min(100, b.guilt + 30);
               to = o.found ?? o.to;
             }
+          } else if (other && (o.act === 'stand_down' || o.act === 'side')) {
+            const asked = o.act === 'side';
+            const yes = asked ? society.side(m, other) : society.standDown(m, other);
+            if (yes) this.say(asked ? `${who.name} is your ally now` : `${who.name} leaves ${foe} alone`);
+            to = yes ? o.to : o.found;
+            if (!to) return last(asked ? (yes ? 'Then let\'s go!' : 'I don\'t want your help.') : yes ? 'Fine. I\'m done here.' : 'No. Stay out of this.');
           } else if (o.act === 'fight') {
             society.provoke(m, me);
             return close();
@@ -1387,18 +1419,25 @@ export class GameScene extends Phaser.Scene {
           else close();
         }];
       }).filter((x): x is [string, () => void] => !!x);
-      if (name === 'start') {
+      if (name === entry && !other) {
         if (m.withPlayer) {
           answers.push([m.withPlayer === 'follows' ? 'We should split up.' : 'I\'m going my own way.', () => {
             society.part(m, null);
             last(m.lines.goodbye);
           }]);
         } else answers.push(['Wanna tag along?', () => tag('follows')], ['Can I tag along?', () => tag('leads')]);
+        if (m.bonds[me]?.relation === 'ally') {
+          answers.push(['Our alliance is over.', () => {
+            society.breakOff(m);
+            last(m.lines.goodbye);
+          }]);
+        }
       }
-      page(name === 'start' && greeting ? greeting : node.says, [...answers, ['(Leave)', close]]);
+      page(say(name === entry && greeting ? greeting : node.says), [...answers, ['(Leave)', close]]);
     };
     society.chat(m);
-    open('start');
+    if (entry === 'first_creature') m.shaken = null;
+    open(entry);
   }
 
   /** The morning prompt for Claude. */

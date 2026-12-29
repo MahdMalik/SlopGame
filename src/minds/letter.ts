@@ -1,12 +1,12 @@
 // The daily letter: one prompt to paste into Claude, and the reply turned back into plans.
 import { DAY_END, DAY_START, clockText } from '../data/types.ts';
 import type { Character, Config } from '../data/types.ts';
-import { ACTS, BARS, LINES, OUTCOMES, isObj, readBond, readLines, readStep, readTalk, stranger } from './mind.ts';
+import { ACTS, BARS, LINES, OUTCOMES, isObj, readBond, readLines, readMusings, readStep, readTalk, stranger } from './mind.ts';
 import type { Bond, LineId, Mind, SocietyState, Step, Talk } from './mind.ts';
 
 const SWAY = 30; // the most one answer can move a bar
 
-export interface Day { curiosity: number | null; bonds: Record<string, Bond>; plan: Step[]; talk: Talk; lines: Record<LineId, string>; alone: boolean }
+export interface Day { curiosity: number | null; bonds: Record<string, Bond>; plan: Step[]; talk: Talk; lines: Record<LineId, string>; musings: string[]; alone: boolean }
 export interface Reply { days: Record<string, Day>; problems: string[] }
 
 /** Short names for everyone, because two contestants can share a name. */
@@ -17,6 +17,9 @@ const idOf = (config: Config) => (v: unknown) => {
 };
 
 const RULES = `You are playing the contestants of a battle royale video game. Each morning you decide how every contestant below feels and what they plan to do that day. The game acts it out. Stay true to each character's description and to what they have been through. People can be kind, petty, scared, funny or cruel. Not everyone should behave the same way, and they only know what is written under their own name.
+
+WHERE THEY ARE
+Until yesterday they were ordinary people living ordinary lives. Then they suddenly woke up here, among strangers, and were told to kill each other. The place hardly seems like Earth: snow lies right next to desert, towns stand empty, a white fog swallows whole regions, and creatures that shouldn't exist walk around. Nobody knows where they are, how they got here or why it was them. Let that show in everything they say. They are confused, homesick, in denial, furious or fascinated, whichever fits the person, and they mention the lives they were pulled out of. It changes over the days: shock at first, then coping, going numb or falling apart. It never becomes normal.
 
 HOW THEY SEE EACH OTHER
 A relationship is one of:
@@ -47,6 +50,12 @@ CONVERSATIONS
 An object of named nodes, opening at "start". Each node has "says" and up to 4 "options" for the player. An option has "say", "to" (the next node, or null to end it), and optionally "effect" (changes to attachment, trust, guilt or aggression, from -30 to 30) and "act": ${ACTS.map((a) => `"${a}"`).join(' | ')}.
 - "search" checks the player for a murder weapon this contestant knows about. "to" is where it goes if they are clean, "found" is where it goes if they are not.
 - "give_food" hands over the player's food. "ally" makes them allies. "fight" starts a fight.
+- "stand_down" asks them to stop attacking the person they are fighting. "side" means the player joins them against that person and becomes their ally. The game decides whether they accept: "to" is where it goes if they do, "refused" is where it goes if they don't.
+Besides "start", a character's own "talk" can open at these nodes when the player talks to them at such a moment:
+- "first_creature": they have just seen a creature for the first time, and it shook them. Only for characters who haven't seen one yet.
+- "attacking": they are attacking another contestant. Offer the player a way to make them stand down.
+- "attacked": another contestant is attacking them. Offer the player a way to side with them.
+You don't know yet who or what it will be, so write {other} for that contestant's name and {creature} for the kind of creature.
 Suspicious answers raise guilt, kind ones raise trust. The game adds the options about tagging along by itself, so leave those out.`;
 
 const SHAPE = (day: number, first: boolean, codes: string[]) => `ANSWER WITH A DOWNLOADABLE FILE named day-${day}.json. Write it in several steps if it is long, and make sure it is complete, valid JSON. Don't repeat or describe its contents in the chat, because the player shouldn't see them. If you can't create files, answer with only the JSON object and no other text. Either way it is one JSON object, shaped like this:
@@ -54,12 +63,14 @@ const SHAPE = (day: number, first: boolean, codes: string[]) => `ANSWER WITH A D
 ${first ? '  "curiosity":60,\n' : ''}  "bonds":{"c1":["friendly",20,60,0,5]},
   "plan":[{"do":"gather","what":"weapon","until":"11:00"},{"do":"bunker"}],
   "talk":{"start":{"says":"...","options":[{"say":"...","to":"more","effect":{"trust":5}}]},"more":{"says":"...","options":[{"say":"...","to":null}]}},
-  "lines":{${(Object.keys(LINES) as LineId[]).map((k) => `"${k}":"..."`).join(',')}}
+  "lines":{${(Object.keys(LINES) as LineId[]).map((k) => `"${k}":"..."`).join(',')}},
+  "musings":["...","...","..."]
 }}}
 - Include exactly these characters: ${codes.join(', ')}.
 - "bonds" are [relationship, ${BARS.join(', ')}]. List only the people whose entry should change. ${first ? 'Anyone you leave out starts as a neutral stranger.' : 'Anyone you leave out stays as shown.'}
-${first ? '- "curiosity" (0 to 100) is how likely this character is to investigate a body they come across. It is decided once and stays for the whole game. Some ignore bodies completely, and some are too scared to go near one.\n' : ''}- "talk" is the conversation they have when the player walks up to them today, in 3 to 6 short nodes.
-- "lines" are short things they shout: threat (attacking), join_yes and join_no (asked to follow the player), lead_yes and lead_no (the player asks to follow them), goodbye (the player leaves them), out (they saw the player kill somebody and leave), body (they notice a body and go to look), ignore (they notice a body and walk on).
+${first ? '- "curiosity" (0 to 100) is how likely this character is to investigate a body they come across. It is decided once and stays for the whole game. Some ignore bodies completely, and some are too scared to go near one.\n' : ''}- "talk" is the conversation they have when the player walks up to them today, in 3 to 6 short nodes. Then add "attacking" and "attacked" (and "first_creature" if they haven't seen one yet), each with 1 to 3 short nodes. For example: "attacking":{"says":"Stay back! {other} deserves this!","options":[{"say":"Stop!","act":"stand_down","to":"calm","refused":"no"}]}. Every node name is used once per character.
+- "musings" are 3 to 5 short things they mutter to themselves today, about this place, home, or whatever is on their mind.
+- "lines" are short things they shout: threat (attacking), join_yes and join_no (asked to follow the player), lead_yes and lead_no (the player asks to follow them), goodbye (the player leaves them), out (they saw the player kill somebody and leave), body (they notice a body and go to look), ignore (they notice a body and walk on), creature (they see a kind of creature for the first time), busy (the player talks to them while they fight a creature).
 - Somebody who is following another contestant keeps doing so instead of their plan. Add "alone":true to that character to make them stop.
 - Keep every line under 200 characters, and write compact JSON without indentation or line breaks, so that everybody fits in one reply.`;
 
@@ -76,6 +87,7 @@ function sheet(m: Mind, who: Character, config: Config, state: SocietyState): st
   if (m.party) out.push(`Is following ${label(m.party)}.`);
   out.push(`Thinks these are alive: ${Object.keys(m.bonds).map((id) => codeOf(config, id)).join(', ') || 'nobody'}.${bonds.length < Object.keys(m.bonds).length ? ' Anyone not listed below is a neutral stranger.' : ''}`);
   for (const [id, b] of bonds) out.push(`- ${label(id)}: ${bars(b)}`);
+  out.push(m.met.length ? `Has seen these creatures here: ${m.met.join(', ')}.` : 'Hasn\'t seen any of the creatures here yet.');
   if (m.dead.length) out.push(`Knows these are dead: ${m.dead.map(label).join(', ')}.`);
   for (const b of bodies) out.push(`- The body of ${label(b.id)}: ${!b.examined.includes(m.id) ? 'saw it, but hasn\'t examined it' : b.weapon ? `examined it. The murder weapon was a ${b.weapon === 'fists' ? 'pair of bare hands' : b.weapon}` : 'examined it. No person did this'}.`);
   if (m.past.length) out.push('Remembers:', ...m.past.map((n) => `- Day ${n.day}, ${clockText(n.at)}: ${n.text}`));
@@ -175,7 +187,7 @@ export function readReply(text: string, state: SocietyState, config: Config, day
     if (!talk) complain('there is no conversation, so they keep the built-in one');
     days[m.id] = {
       curiosity: typeof v.curiosity === 'number' ? Math.round(Math.max(0, Math.min(100, v.curiosity))) : null,
-      bonds, plan, talk: talk ?? m.talk, lines: readLines(v.lines, m.lines), alone: v.alone === true,
+      bonds, plan, talk: talk ?? m.talk, lines: readLines(v.lines, m.lines), musings: readMusings(v.musings), alone: v.alone === true,
     };
   }
   if (!Object.keys(days).length) throw new Error(`Nothing in that reply could be used. ${problems.slice(0, 3).join(' ')}`);
@@ -196,6 +208,7 @@ export function applyReply(state: SocietyState, reply: Reply, day: number) {
     m.step = 0;
     m.talk = structuredClone(d.talk);
     m.lines = { ...d.lines };
+    m.musings = [...d.musings];
     m.planned = day;
     if (d.alone) m.party = null;
   }
