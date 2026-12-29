@@ -112,7 +112,7 @@ export class ZoneEnv implements Env {
     // A few passes, because leaving one wall can mean entering another.
     for (let i = 0; i < 3; i++) this.zone.solids.each(near, (s) => pushOut(s, f));
     if (this.zone.walk && this.room(f.x, f.y) < RADIUS) this.intoWalk(f);
-    if (this.over && f.team !== 0 && !f.fixed) {
+    if (this.over && f.team !== 0 && !f.fixed && !f.unbound) {
       // Nothing living follows you out of the map, and nothing wants to go into the white.
       const hex = this.over.hexes.at(f.x, f.y);
       if (!hex || (hex.biome === 'white' && this.over.hexes.at(px, py)?.biome !== 'white')) {

@@ -39,12 +39,12 @@ export class CutsceneScene extends Phaser.Scene {
   create() {
     const { config, playerId } = this.info.save;
     const hosts = hostsOf(config);
-    const player = config.contestants.find((c) => c.id === playerId)!;
+    const player = config.contestants.find((c) => c.id === playerId); // nobody when you only watch
     const crowd = config.contestants.filter((c) => c !== player);
     const host = hosts[0];
     const n = config.contestants.length;
-    const nervous = crowd[0] ?? player;
-    const angry = crowd[1] ?? player;
+    const nervous = crowd[0] ?? player!;
+    const angry = crowd[1] ?? nervous;
     this.lines = [
       { who: nervous, text: 'Where... are we? Who are all these people?' },
       { who: host, text: `Good morning, contestants! I am ${host.name}, and I have gone to a lot of trouble to collect all ${n} of you.` },
@@ -61,7 +61,7 @@ export class CutsceneScene extends Phaser.Scene {
     // Rows stay in the upper part of the stage so the dialogue box never covers anyone.
     const perRow = 7;
     const standing = [...crowd];
-    standing.splice(Math.floor(Math.min(perRow, n) / 2), 0, player);
+    if (player) standing.splice(Math.floor(Math.min(perRow, n) / 2), 0, player);
     standing.forEach((c, i) => {
       const row = Math.floor(i / perRow);
       const inRow = Math.min(perRow, n - row * perRow);

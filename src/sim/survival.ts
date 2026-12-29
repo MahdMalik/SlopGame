@@ -26,9 +26,9 @@ export const emptyBag = (): Bag => ({ foods: { apple: 0, bread: 0, jerky: 0, bea
 /** What you can't use with a torch in your other hand. */
 export const TWO_HANDED: readonly WeaponId[] = ['spear', 'bow', 'shotgun', 'rifle'];
 
-// Per second. A day is 960 seconds.
-const HUNGER = 100 / 1500;
-const THIRST = 100 / 1100;
+// Per second. A day is 300 seconds, and costs about 40 food and 55 water.
+const HUNGER = 100 / 750;
+const THIRST = 100 / 550;
 const PARCHED = 1.4; // once you are as hot as it gets
 const HEAT = 1.6;
 const COLD = 1.4;

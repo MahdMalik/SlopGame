@@ -4,7 +4,7 @@ import type { BiomeId } from '../world/biomes.ts';
 import type { Bond, Choice, Mind, Talk } from './mind.ts';
 
 /** Where a conversation opens when it isn't an ordinary one. Claude writes these as extra nodes with the same names. */
-export const SCENES = ['first_creature', 'attacking', 'attacked'] as const;
+export const SCENES = ['first_creature', 'attacking', 'attacked', 'you_attacked', 'attacking_you', 'stepping_in'] as const;
 export type SceneId = (typeof SCENES)[number];
 
 const say = (text: string, to: string | null = null, effect: Choice['effect'] = {}, more: Partial<Choice> = {}): Choice => ({ say: text, to, effect, act: null, found: null, ...more });
@@ -24,6 +24,39 @@ export function sceneOf(id: SceneId, nerve: number, why?: Bond): Talk {
       ] },
       worse: { says: timid ? 'Worse? No. No, no, no. I want to go home.' : 'Then this isn\'t Earth. Or it isn\'t anymore.', options: [say('Keep moving. That\'s all we can do.', null, { trust: 4 })] },
       doubted: { says: 'I know what I saw. Go and look for yourself, if you\'re so sure.', options: [say('Alright, I believe you.', null, { trust: 6 }), say('Sure.', null, { trust: -4 })] },
+    };
+  }
+  if (id === 'you_attacked' || id === 'attacking_you') {
+    const mine = id === 'you_attacked'; // the player started it
+    const close = !!why && (why.attachment >= 40 || why.relation === 'ally');
+    const says = mine
+      ? close ? 'After everything? Why are you doing this?!' : timid ? 'Please, stop! What do you want from me?!' : 'You want to fight? Fine.'
+      : why && why.guilt > 60 ? 'Don\'t say a word. I know what you did.' : close ? 'I\'m sorry. I really am. Only so many of us walk out of here.' : timid ? 'S-stay still! It\'s you or me!' : 'Nothing personal. You were just closest.';
+    return {
+      [id]: { says, options: [
+        say(mine ? 'Wait, this is a misunderstanding!' : 'Whoa, chill! We don\'t have to do this!', 'calm', {}, { act: 'calm', found: 'no' }),
+        say('You really want to find out how this ends for you?', 'scared', {}, { act: 'scare', found: 'brave' }),
+        say('Ready to meet your maker?', 'maker', { aggression: 6 }),
+        say(mine ? 'You were in my way.' : 'What did I ever do to you?', 'reason'),
+      ] },
+      calm: { says: timid ? 'O-okay. Okay. Just\u2026 stay over there.' : close ? 'I never wanted this. Put it down, and I will too.' : 'Alright. Walk away. Slowly.', options: [say('Thank you.', null, { trust: 4 })] },
+      no: { says: mine ? 'A misunderstanding? You hit me! Get your story straight!' : 'Yes. We do.', options: [say('Have it your way.')] },
+      scared: { says: 'No. No, forget it, this isn\'t worth dying for!', options: [say('Run.')] },
+      brave: { says: timid ? 'I-I\'m not scared of you!' : 'Was that supposed to frighten me?', options: [say('It was worth a try.')] },
+      maker: { says: timid ? 'Who even says that?!' : 'You practised that one, didn\'t you?', options: [say('Maybe.')] },
+      reason: { says: mine ? 'That\'s it? That\'s your reason?' : 'You\'re alive. In here, that\'s enough.', options: [say('Enough talking.')] },
+    };
+  }
+  if (id === 'stepping_in') {
+    return {
+      stepping_in: { says: timid ? 'S-stop! Please! Leave {other} alone!' : 'That\'s enough! Leave {other} alone!', options: [
+        say('Fine. I\'m done.', 'good', {}, { act: 'back_down', found: null }),
+        say('{other} had it coming.', 'why', { trust: -4 }),
+        say('Walk away, or you\'re next.', 'next', { trust: -20, aggression: 15 }),
+      ] },
+      good: { says: 'Thank you. There\'s enough death in this place without us helping.', options: [say('Yeah.')] },
+      why: { says: 'Maybe. You still don\'t get to decide that.', options: [say('Alright. I\'ll stop.', 'good', {}, { act: 'back_down', found: null }), say('Watch me.')] },
+      next: { says: 'Then I guess I\'m next.', options: [say('So be it.')] },
     };
   }
   if (id === 'attacking') {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { CANTEEN, drink, eat, emptyBag, freshVitals, rest, stepVitals } from '../src/sim/survival.ts';
 import type { Surroundings } from '../src/sim/survival.ts';
 import { finaleLines, finaleOf, masterminds } from '../src/scenes/finale.ts';
-import { completed, freshStory, newCharacter, newConfig, newOutsider } from '../src/data/types.ts';
+import { DAY_SECONDS, completed, freshStory, newCharacter, newConfig, newOutsider } from '../src/data/types.ts';
 import type { Save, Snapshot } from '../src/data/types.ts';
 import { fromFile, toFile } from '../src/data/transfer.ts';
 
@@ -19,9 +19,9 @@ function last(at: Partial<Surroundings>, from = {}) {
   return { end: null, t: 5000 };
 }
 
-test('without food or drink you last about a day', () => {
+test('without food or drink you make it through one day, but not two', () => {
   assert.equal(last({}).end, 'thirst');
-  assert.ok(last({}).t > 960 && last({}).t < 1300);
+  assert.ok(last({}).t > DAY_SECONDS && last({}).t < DAY_SECONDS * 2);
   assert.equal(last({}, { food: 10 }).end, 'hunger');
 });
 

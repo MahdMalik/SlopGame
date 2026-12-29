@@ -7,7 +7,7 @@ import type { Seg, Vec } from './geometry.ts';
 export const RADIUS = 16;
 export const PARRY_WINDOW = 0.15;
 export const METER_MAX = 100;
-export const INFECTION_TIME = 480; // seconds from a zombie hit to turning (8 game hours)
+export const INFECTION_TIME = 200; // seconds from a zombie hit to turning. Shorter than a day, because every morning starts it over
 export const WATER_SPEED = [1, 0.75, 0.45]; // dry, wading, swimming
 const TAP = 0.2; // releasing block sooner than this counts as a parry attempt
 const ROLL_TIME = 0.28;
@@ -85,6 +85,7 @@ export interface Fighter {
   fixed: boolean; // rooted to the spot
   armored: boolean; // hits don't stagger it
   hidden: boolean; // underground, so nothing can touch it
+  unbound: boolean; // may leave the map. Whatever lives out there lets them pass
   noise: number; // recent noise, decays
   depth: Depth;
   tough: number; // multiplies what monsters and falling things do to it. Below 1 it can't be infected either
@@ -192,7 +193,7 @@ export class World {
       hit: new Set(), stun: 'hit', stunFor: 0, rollDir: 0, rollCd: 0, gunCd: 0, attackLock: 0,
       meter: 0, meterRest: 0, buffered: null, bufferT: 0, guardT: 0, guardSpent: false,
       species: opts.species ?? 'person', power: opts.power ?? 1, infectious: opts.infectious ?? false, infected: null,
-      fixed: opts.fixed ?? false, armored: false, hidden: false, noise: 0, depth: 0, tough: 1,
+      fixed: opts.fixed ?? false, armored: false, hidden: false, unbound: false, noise: 0, depth: 0, tough: 1,
     };
     this.fighters.push(f);
     return f;

@@ -1,15 +1,16 @@
 // The morning screen: copy today's prompt, paste Claude's reply, or let the built-in rules run the day.
 import { applyReply, codeOf, readReply, waiting, writeLetter } from '../minds/letter.ts';
 import type { Reply } from '../minds/letter.ts';
-import type { SocietyState } from '../minds/mind.ts';
+import type { EventPlace, SocietyState } from '../minds/mind.ts';
 import type { Config } from '../data/types.ts';
 import { button, h } from './dom.ts';
 
 interface Letter {
   state: SocietyState;
   config: Config;
-  player: string;
+  player: string | null; // null when nobody plays anymore
   day: number;
+  places: EventPlace[]; // where events can happen
   /** Called with every reply that was used, so the game can save it. */
   used: (reply: Reply) => void;
   close: () => void;
@@ -19,7 +20,8 @@ export function letterView(l: Letter): HTMLElement {
   const { state, config, day } = l;
   const people = waiting(state, day);
   const names = people.map((m) => config.contestants.find((c) => c.id === m.id)!.name);
-  const done = state.minds.length - state.minds.filter((m) => m.planned !== day).length;
+  const sane = state.minds.filter((m) => !m.mad).length;
+  const done = sane - people.length;
   const box = h('div', { class: 'overlay scroll' });
   let take: (file: File) => unknown = () => {};
   // The whole screen takes the file: a near miss would make the browser leave the game to open it.
@@ -36,11 +38,11 @@ export function letterView(l: Letter): HTMLElement {
   });
   const finished = !people.length;
   if (finished) {
-    box.append(h('div', { class: 'letter' }, h('h1', {}, `Day ${day}`), h('p', {}, state.minds.length ? 'Claude has planned everyone\'s day.' : 'There is nobody left to plan for.'),
+    box.append(h('div', { class: 'letter' }, h('h1', {}, `Day ${day}`), h('p', {}, sane ? 'Claude has planned everyone\'s day.' : 'There is nobody left to plan for.'),
       h('div', { class: 'actions' }, button('Start the day', l.close, 'primary'))));
     return box;
   }
-  const prompt = writeLetter(state, config, l.player, day, people);
+  const prompt = writeLetter(state, config, l.player, day, people, l.places);
   const status = h('p', { class: 'dim', role: 'status' });
   const shown = h('textarea', { rows: 6, readOnly: true, value: prompt, id: 'letter-prompt' });
   const reply = h('textarea', { rows: 7, id: 'letter-reply', placeholder: '{"day":\u2026' });
@@ -61,7 +63,7 @@ export function letterView(l: Letter): HTMLElement {
   };
   const use = (text: string) => {
     try {
-      const r = readReply(text, state, config, day);
+      const r = readReply(text, state, config, day, l.player);
       applyReply(state, r, day);
       l.used(r);
       const next = letterView(l);
@@ -97,7 +99,7 @@ export function letterView(l: Letter): HTMLElement {
   const never = h('input', { type: 'checkbox', checked: !state.ask, onchange: () => { state.ask = !never.checked; } });
   box.append(h('div', { class: 'letter' },
     h('h1', {}, `Morning of day ${day}`),
-    h('p', {}, `Claude can decide how ${names.join(', ')} will spend the day.${done || state.minds.length > people.length ? ` ${done} of ${state.minds.length} done.` : ''}`),
+    h('p', {}, `Claude can decide how ${names.join(', ')} will spend the day.${done ? ` ${done} of ${sane} done.` : ''}`),
     h('ol', {},
       h('li', {}, 'Copy the prompt and paste it into a new chat on claude.ai.'),
       h('li', {}, 'Download the file it makes, then choose it here or drop it anywhere on this screen. It contains spoilers, so don\'t open it.')),

@@ -1,19 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromFile, toFile } from '../src/data/transfer.ts';
-import { freshStory, newCharacter, newConfig } from '../src/data/types.ts';
+import { CLOCK, DAY_SECONDS, SPECTATOR, freshStory, newCharacter, newConfig } from '../src/data/types.ts';
 import type { Config, Save } from '../src/data/types.ts';
 import { instinct, natureOf, opener } from '../src/minds/instinct.ts';
 import { applyReply, readReply, waiting, writeLetter } from '../src/minds/letter.ts';
-import { nudge, readSociety, readTalk, stranger, willing } from '../src/minds/mind.ts';
-import type { Mind, Step } from '../src/minds/mind.ts';
+import { nudge, readEvent, readSociety, readTalk, stranger, willing } from '../src/minds/mind.ts';
+import type { GameEvent, Mind, Step } from '../src/minds/mind.ts';
 import { step } from '../src/minds/instinct.ts';
 import { Society, TICK, freshSociety } from '../src/minds/society.ts';
 import type { Host, PlayerView } from '../src/minds/society.ts';
+import { isAt, placesOf, plotsFor, stageAt } from '../src/minds/events.ts';
 import { SCENES, fill, musings, pagesOf, sceneOf } from '../src/minds/scenes.ts';
 import { World } from '../src/sim/world.ts';
 import { dist } from '../src/sim/geometry.ts';
 import type { Vec } from '../src/sim/geometry.ts';
+import { dreamLines } from '../src/scenes/finale.ts';
 import { defaultWorld } from '../src/world/biomes.ts';
 import { ZoneEnv } from '../src/world/env.ts';
 import { Nav } from '../src/world/nav.ts';
@@ -33,13 +35,13 @@ function village(n = 4, describe?: (i: number) => string, seed = 1) {
   const env = new ZoneEnv(over);
   env.walled = true;
   const player: PlayerView = { id: 'p1', x: -90000, y: 0, zone: 'over', alive: true, hidden: false, weapon: 'fists' };
-  const g = { day: 1, minutes: 480, story: freshStory(), taken: new Set<string>(), said: [] as string[], dead: [] as string[], talks: [] as Step[] };
+  const g = { day: 1, minutes: 480, story: freshStory(), taken: new Set<string>(), said: [] as string[], dead: [] as string[], talks: [] as Step[], steps: [] as string[][] };
   const rng = new Rng(seed);
   const state = freshSociety(config, 'p1', (id) => ({ x: over.start.x + Number(id.slice(1)) * 40 - 80, y: over.start.y }), [], null, SEED);
   const host: Host = {
     day: () => g.day, minutes: () => g.minutes, player: () => player, story: () => g.story, taken: () => g.taken,
     danger: (p) => holesAt(over, g.day, g.minutes).some((h) => dist(h, p) < h.r + 60), dying: () => false, refuge: (p) => p,
-    fighter: () => null, threat: () => null, creature: () => null, shout: (id, t) => g.said.push(`${id}: ${t}`), tell: () => {}, died: (id) => g.dead.push(id),
+    fighter: () => null, threat: () => null, prey: () => [], stepIn: (id, other) => { g.steps.push([id, other]); return true; }, creature: () => null, lost: (id) => { g.dead.push(id); soc.killed(id, null, null, soc.mind(id)!, 'over', false); }, shout: (id, t) => g.said.push(`${id}: ${t}`), tell: () => {}, died: (id) => g.dead.push(id),
     approach: (_, s) => { g.talks.push(s); return true; },
     openGate: () => { g.story.gate = true; env.walled = false; soc.nav.reset(); },
   };
@@ -189,10 +191,14 @@ test('plans are carried out: supplies, exploring, bunkers and approaches', () =>
   v.plan('p2', step('gather', { what: 'weapon', count: 1 }), step('gather', { what: 'food', count: 1 }), step('gather', { what: 'water' }), step('bunker', { until: 1430 }));
   v.m('p2').water = 20;
   v.plan('p3', step('approach', { who: 'p4', about: 'ally', outcome: 'accept', line: 'Join me.', reply: 'Fine.' }));
-  v.run(900);
+  let water = 0;
+  for (let i = 0; i < 90; i++) {
+    v.run(10);
+    water = Math.max(water, v.m('p2').water);
+  }
   assert.notEqual(v.m('p2').slots[0].id === 'fists' && !v.m('p2').slots[1], true, 'found a weapon');
   assert.ok(v.g.taken.size >= 2);
-  assert.ok(v.m('p2').water > 20, 'drank');
+  assert.ok(water > 90, 'drank');
   assert.ok(v.m('p2').inside, 'went indoors');
   assert.ok(v.g.said.includes('p3: Join me.') && v.g.said.includes('p4: Fine.'));
   assert.equal(v.m('p4').party, 'p3');
@@ -210,6 +216,7 @@ test('hunting ends in a fight, and approaching you starts a talk', () => {
   for (let i = 0; i < 20; i++) {
     const w = village(4, undefined, i + 1);
     w.quiet();
+    w.m('p2').hero = 0; // nobody gets in the way
     w.plan('p3', step('hunt', { who: 'p4', why: 'game' }));
     w.run(60);
     deaths += w.g.dead.length;
@@ -232,23 +239,193 @@ test('whole days pass with twenty people, without a massacre and without anyone 
   const began = performance.now();
   let worst = 0;
   for (let day = 1; day <= 7; day++) {
-    for (let t = 0; t < 960; t += TICK) {
-      v.g.minutes += TICK;
+    for (let t = 0; t < DAY_SECONDS; t += TICK) {
+      v.g.minutes += TICK * CLOCK;
       const a = performance.now();
       v.soc.tick();
       worst = Math.max(worst, performance.now() - a);
       for (let k = 0; k < 15; k++) v.soc.think();
-      for (const m of v.soc.state.minds) assert.ok(Number.isFinite(m.x + m.y + m.hp) && over.hexes.at(m.x, m.y), `${m.id} is on the map`);
+      for (const m of v.soc.state.minds) assert.ok(Number.isFinite(m.x + m.y + m.hp) && (m.mad === 'run' || over.hexes.locate(m.x, m.y).out < 5), `${m.id} is on the map`);
     }
     v.g.day++;
     v.g.minutes = 480;
     v.soc.dawn(SEED);
+    if (day === 2) assert.ok(v.soc.state.minds.length >= 12, `${v.soc.state.minds.length} left after two days`);
   }
   const left = v.soc.state.minds.length;
   console.log(`7 days: ${left} of 19 left, ${v.g.taken.size} things taken, ${Math.round(performance.now() - began)} ms, slowest tick ${worst.toFixed(1)} ms`);
-  assert.ok(left >= 4 && left < 19, `${left} left`);
-  assert.ok(v.soc.state.minds.filter((m) => dist(m, over.start) > 800).length > left / 2, 'they spread out');
-  assert.deepEqual(readSociety(JSON.parse(JSON.stringify(v.soc.state)), v.config.contestants.map((c) => c.id)), JSON.parse(JSON.stringify(v.soc.state)), 'saves keep everything');
+  assert.ok(left < 13, `${left} left`);
+  assert.ok(v.soc.state.minds.filter((m) => dist(m, over.start) > 800).length >= left / 2, 'they spread out');
+  assert.deepEqual(readSociety(JSON.parse(JSON.stringify(v.soc.state)), v.config.contestants.map((c) => c.id), 'p1'), JSON.parse(JSON.stringify(v.soc.state)), 'saves keep everything');
+});
+
+test('about four of nineteen are left after a week, give or take', () => {
+  const left = [11, 12, 13, 14, 15, 16].map((seed) => {
+    const v = village(20, (i) => ['Loud and brave fighter', 'Scared of everyone', 'A nosy detective', 'Cold loner'][i % 4], seed);
+    for (let d = 1; d <= 7; d++) {
+      for (let t = 0; t < DAY_SECONDS; t += TICK) {
+        v.g.minutes += TICK * CLOCK;
+        v.soc.tick();
+        for (let k = 0; k < 15; k++) v.soc.think();
+      }
+      v.g.day++;
+      v.g.minutes = 480;
+      v.soc.dawn(SEED);
+    }
+    return v.soc.state.minds.length;
+  });
+  const mean = left.reduce((a, b) => a + b) / left.length;
+  assert.ok(mean > 2.5 && mean < 6.5, left.join(' '));
+});
+
+/** Drives p2 mad in a certain way, with p1 out of the picture. */
+function crazed(how: Mind['breaks'], n = 4, seed = 1) {
+  const v = village(n, undefined, seed);
+  v.quiet();
+  Object.assign(v.m('p2'), { breaks: how, mind: 0 });
+  v.run(TICK);
+  assert.equal(v.m('p2').mad, how);
+  return v;
+}
+
+test('somebody on a rampage attacks friends, and nobody takes their side', () => {
+  const v = village(5);
+  v.quiet();
+  const [a, b] = [v.m('p2'), v.m('p3')];
+  Object.assign(a, { breaks: 'rampage', mind: 0 });
+  Object.assign(b.bonds.p2, { relation: 'ally', attachment: 80, trust: 90 });
+  Object.assign(a.bonds.p3, { relation: 'ally', attachment: 80, trust: 90 });
+  Object.assign(v.m('p4'), { hero: 100, party: 'p2' });
+  v.soc.nerve = () => 90;
+  v.run(3);
+  assert.ok(v.soc.run(a).foe, 'goes for somebody');
+  assert.equal(v.soc.mood(a).at, 'mad');
+  assert.equal(v.m('p4').party, null);
+  assert.equal(v.soc.run(v.m('p4')).foe, 'p2', 'the hero stops them instead of talking');
+  assert.equal(v.soc.run(v.m('p4')).peace, null);
+  assert.ok(b.bonds.p2.relation !== 'ally');
+  assert.equal(v.soc.spares('p2', 'p3'), false);
+  assert.equal(v.soc.spares('p1', 'p2'), false, 'you can always defend yourself');
+  v.soc.killed('p2', 'p4', 'sword', a);
+  assert.ok(v.m('p5').bonds.p4.guilt < 20, 'killing them is no crime');
+  assert.doesNotMatch(v.g.said.join(' '), /p2: /, 'and they never say a word');
+});
+
+test('when your mind goes, the same things happen to you', () => {
+  const v = village(4);
+  v.quiet();
+  Object.assign(v.player, { x: over.start.x, y: over.start.y });
+  const friend = v.m('p2');
+  Object.assign(friend.bonds.p1, { relation: 'ally', trust: 90 });
+  friend.withPlayer = 'follows';
+  assert.equal(v.soc.spares('p1', 'p2'), true);
+  v.soc.possess('rampage');
+  assert.equal(friend.withPlayer, null);
+  assert.equal(v.soc.spares('p1', 'p2'), false, 'allies are no longer safe from you');
+  v.run(2);
+  assert.ok(v.soc.run(v.soc.self!).foe, 'you go for somebody');
+  assert.notEqual(friend.bonds.p1.relation, 'ally');
+  Object.assign(v.m('p3'), { hero: 100 });
+  v.soc.nerve = () => 95;
+  v.soc.hurt('p2', 'p1', true, v.player);
+  assert.equal(v.soc.run(friend).foe, 'p1');
+  v.soc.killed('p1', 'p2', 'sword', v.player);
+  assert.ok(v.m('p4').bonds.p2.guilt < 20, 'stopping you is no crime');
+
+  const w = village(4);
+  w.quiet();
+  Object.assign(w.player, { x: over.start.x, y: over.start.y });
+  w.soc.possess('run');
+  w.run(2);
+  const r = w.soc.run(w.soc.self!);
+  assert.equal(r.foe, null);
+  assert.ok(r.path.length > 0 && over.hexes.locate(r.spot!.x, r.spot!.y).out > -260, 'you head for the edge');
+  Object.assign(w.player, r.spot!);
+  w.run(TICK);
+  const end = r.path[r.path.length - 1];
+  assert.ok(over.hexes.locate(end.x, end.y).out > 4200, 'and keep going');
+});
+
+test('some run off the map and are never seen again', () => {
+  const v = crazed('run');
+  assert.equal(v.soc.mood(v.m('p2')).at, 'mad');
+  v.run(260);
+  assert.ok(v.g.dead.includes('p2'));
+  assert.equal(v.soc.mind('p2'), undefined);
+  assert.ok(v.m('p3').bonds.p2, 'the others don\'t know what became of them');
+});
+
+test('some take their own life, alone, and others may look for a killer', () => {
+  let [fooled, right] = [0, 0];
+  for (let seed = 1; seed <= 30; seed++) {
+    const v = crazed('end', 4, seed);
+    assert.ok(v.soc.mind('p2'), 'not in front of the others');
+    v.m('p2').slots = [{ id: 'dagger', ammo: 0 }];
+    v.run(100);
+    const body = v.soc.state.bodies[0];
+    assert.deepEqual([v.g.dead, body.own, body.by], [['p2'], true, null]);
+    v.m('p3').curiosity = 50;
+    if (!body.found.includes('p3')) body.found.push('p3');
+    v.soc.examine(v.m('p3'), body);
+    if (body.misled.includes('p3')) {
+      fooled++;
+      assert.deepEqual(v.m('p3').cases, [{ victim: 'p2', weapon: 'dagger' }]);
+      assert.match(writeLetter(v.soc.state, v.config, 'p1', 1), /believe somebody murdered them with a dagger/);
+    } else right++;
+    assert.deepEqual(readSociety(JSON.parse(JSON.stringify(v.soc.state)), ['p1', 'p2', 'p3', 'p4'])!.bodies, JSON.parse(JSON.stringify(v.soc.state.bodies)));
+  }
+  assert.ok(fooled > 5 && right > 5, `${fooled} ${right}`);
+});
+
+test('Claude decides how people break and leaves the insane alone', () => {
+  const v = crazed('rampage');
+  const prompt = writeLetter(v.soc.state, v.config, 'p1', 1);
+  assert.match(prompt, /lost their minds[^\n]*c2 \(attacks everyone\)/);
+  assert.match(prompt, /exactly these characters: c3, c4\./);
+  const r = readReply(JSON.stringify({ day: 1, characters: { c2: day({}), c3: day({ breaks: 'end' }), c4: day({ breaks: 'dance' }) } }), v.soc.state, v.config, 1, 'p1');
+  const before = v.m('p4').breaks;
+  applyReply(v.soc.state, r, 1);
+  assert.deepEqual([v.m('p3').breaks, v.m('p4').breaks, r.days.p2], ['end', before, undefined]);
+  assert.equal(waiting(v.soc.state, 1).length, 0);
+});
+
+test('notes lie where people can walk, and Claude writes them once', () => {
+  const v = village(4);
+  v.soc.settleNotes(SEED);
+  const { state } = v.soc;
+  assert.equal(state.notes.length, 10);
+  const places = placesOf(over, false);
+  const prompt = writeLetter(state, v.config, 'p1', 1, undefined, places);
+  assert.match(prompt, /8 to 15 notes/);
+  state.notes[0].read = true;
+  const kept = state.notes[0].title;
+  const notes = [...Array.from({ length: 17 }, (_, i) => ({ title: `N${i}`, text: 'Dear you,\n\nIt rained.', place: places[i % places.length] })), { title: 'x' }];
+  const r = readReply(JSON.stringify({ day: 1, notes, characters: { c2: day({}) } }), state, v.config, 1, 'p1');
+  assert.equal(r.notes.length, 15);
+  applyReply(state, r, 1);
+  v.soc.settleNotes(SEED);
+  assert.equal(state.notes.length, 16);
+  assert.equal(state.notes[0].title, kept, 'what you have read stays');
+  for (const n of state.notes) {
+    assert.ok(v.env.standable(n.x!, n.y!) && over.hexes.at(n.x!, n.y!)?.biome !== 'white');
+    if (n.place) assert.ok(isAt(over, n.place, { x: n.x!, y: n.y! }) || over.hexes.at(n.x!, n.y!)?.biome === n.place, `${n.title} is at ${n.place}`);
+  }
+  assert.doesNotMatch(writeLetter(state, v.config, 'p1', 2, undefined, places), /8 to 15 notes/);
+  assert.deepEqual(readSociety(JSON.parse(JSON.stringify(state)), ['p1', 'p2', 'p3', 'p4'])!.notes, state.notes);
+});
+
+test('a game that is only watched has no player in it', () => {
+  const config = cast(4);
+  const state = freshSociety(config, SPECTATOR, () => over.start, [], null, SEED);
+  assert.equal(state.minds.length, 4);
+  const prompt = writeLetter(state, config, null, 1, undefined, placesOf(over, false));
+  assert.match(prompt, /NOBODY PLAYS/);
+  assert.match(prompt, /4 contestants are alive/);
+  assert.doesNotMatch(prompt, /THE PLAYER, played|4 to 8 events|8 to 15 notes|"talk":\{/);
+  const r = readReply(JSON.stringify({ day: 1, characters: { c1: { plan: [{ do: 'bunker' }] } } }), state, config, 1, null);
+  assert.deepEqual(r.problems, []);
+  const save: Save = { id: 'i', name: 's', config: { ...config, others: config.others.map((o) => ({ ...o, name: 'Host' })) }, playerId: SPECTATOR, seed: 1, seenIntro: true, now: null, dayStart: null, updatedAt: 0 };
+  assert.equal(fromFile('save', toFile('save', save)).playerId, SPECTATOR);
 });
 
 // ---------- the letter ----------
@@ -513,6 +690,229 @@ test('asking about the key gets an answer that depends on trust', () => {
   Object.assign(v.m('p2').bonds.p1, { trust: 80, relation: 'ally' });
   assert.equal(v.soc.askKey(v.m('p2')).gives, true);
   assert.equal(v.soc.state.key, null);
+});
+
+/** Three people in a row with nothing in between, and p1 out of the way. */
+function brawl(hero: number, seed = 1) {
+  const v = village(4, undefined, seed);
+  v.quiet();
+  const { x, y } = v.m('p2');
+  Object.assign(v.m('p3'), { x: x + 50, y });
+  Object.assign(v.m('p4'), { x: x + 150, y });
+  v.m('p4').hero = hero;
+  return v;
+}
+
+test('what they shout when you hit them depends on what they thought of you', () => {
+  const cry = (set: (m: Mind) => void) => {
+    const v = village(3);
+    v.quiet();
+    set(v.m('p2'));
+    v.soc.hurt('p2', 'p1', true, v.m('p2'));
+    return v.g.said[0].slice(4);
+  };
+  const { lines } = village(2).m('p2');
+  assert.equal(cry(() => {}), lines.provoked);
+  assert.equal(cry((m) => { m.bonds.p1.attachment = 60; }), lines.betrayed);
+  assert.equal(cry((m) => { m.bonds.p1.trust = 10; }), lines.expected);
+});
+
+test('talking somebody down depends on who they are and how they felt before the fight', () => {
+  const calm = (description: string, bond: Partial<Mind['bonds'][string]>, needs?: { trust?: number; attachment?: number }) => {
+    const v = village(3, () => description);
+    v.quiet();
+    Object.assign(v.m('p2').bonds.p1, bond);
+    v.soc.hurt('p2', 'p1', true, v.m('p2'));
+    assert.deepEqual(v.soc.mood(v.m('p2')), { at: 'you_attacked', other: null });
+    const yes = v.soc.calm(v.m('p2'), needs);
+    assert.equal(v.m('p2').bonds.p1.relation === 'hostile', !yes);
+    assert.equal(v.soc.run(v.m('p2')).foe, yes ? null : 'p1');
+    assert.equal(v.soc.calm(v.m('p2'), {}), yes ? true : false, 'a refusal is final for this fight');
+    return yes;
+  };
+  assert.equal(calm('A gentle soul', { trust: 70, attachment: 50 }), true);
+  assert.equal(calm('A ruthless, violent killer', { trust: 20, attachment: 0, guilt: 40 }), false);
+  assert.equal(calm('', { trust: 60 }, { trust: 50 }), true, 'the blow itself doesn\'t count against you');
+  assert.equal(calm('', { trust: 60 }, { trust: 50, attachment: 100 }), false);
+
+  const v = village(3);
+  v.quiet();
+  v.soc.clash('p2', 'p1');
+  assert.equal(v.soc.mood(v.m('p2')).at, 'attacking_you');
+  v.m('p2').hp = 10;
+  v.player.weapon = 'rifle';
+  assert.equal(v.soc.scare(v.m('p2')), true);
+  assert.ok(v.soc.run(v.m('p2')).flee > 0);
+});
+
+test('heroes talk people out of fights, and others make them worse or walk on', () => {
+  const ends = (hero: number) => {
+    let [talked, stepped, attacked] = [0, 0, 0];
+    for (let i = 1; i <= 40; i++) {
+      const v = brawl(hero, i);
+      v.m('p4').bonds.p2.aggression = 60;
+      v.soc.clash('p2', 'p3');
+      v.run(14);
+      if (v.g.said.includes(`p4: ${v.m('p4')?.lines.hero}`)) stepped++;
+      if (v.m('p4')?.today.some((n) => /^Talked P2 out/.test(n.text))) {
+        talked++;
+        assert.notEqual(v.soc.run(v.m('p2')).foe, 'p3');
+      }
+      if (v.m('p4')?.today.some((n) => /^Used the chance/.test(n.text))) attacked++;
+    }
+    return { talked, stepped, attacked };
+  };
+  const [good, bad] = [ends(100), ends(0)];
+  assert.ok(good.stepped > 25 && good.talked > 5 && good.talked < good.stepped, JSON.stringify(good));
+  assert.equal(good.attacked, 0);
+  assert.equal(bad.stepped, 0);
+  assert.ok(bad.attacked > 3 && bad.attacked < 35, JSON.stringify(bad));
+});
+
+test('a hero comes between you and whoever you attack', () => {
+  const v = brawl(100);
+  const { x, y } = v.m('p3');
+  Object.assign(v.player, { x: x + 20, y });
+  v.soc.hurt('p3', 'p1', true, v.m('p3'));
+  v.run(4);
+  assert.deepEqual(v.g.steps[0], ['p4', 'p3']);
+  v.soc.backDown(v.m('p4'), 'p3');
+  assert.equal(v.soc.run(v.m('p3')).foe, null);
+  v.soc.hurt('p3', 'p1', true, v.m('p3'));
+  v.m('p4').hero = 90;
+  v.soc.nerve = () => 90;
+  v.soc.defied(v.m('p4'), 'p3');
+  assert.equal(v.soc.run(v.m('p4')).foe, 'p1', 'and fights you when you won\'t listen');
+});
+
+test('people help against creatures, or use the moment', () => {
+  const v = brawl(100);
+  const w = brawl(0);
+  for (const x of [v, w]) {
+    const f = new World(0, 0).add({ name: 'x', team: 5, x: 0, y: 0 });
+    Object.assign(x.host, { prey: () => ['p2'], fighter: (id: string) => (id === 'p4' ? Object.assign(f, { x: x.m('p4').x, y: x.m('p4').y, slots: x.m('p4').slots }) : null), threat: (id: string) => (id === 'p2' ? f : null) });
+  }
+  v.run(1);
+  assert.equal(v.soc.run(v.m('p4')).help?.id, 'p2');
+  for (let h = 0; h < 40 && !w.soc.sly('p4'); h++) {
+    w.g.minutes = 480 + h * 20;
+    w.m('p4').noticed = [];
+    w.m('p4').bonds.p2.aggression = 80;
+    w.run(TICK);
+  }
+  assert.equal(w.soc.run(w.m('p4')).foe, 'p2');
+  assert.equal(w.soc.sly('p4'), true, 'and the creature lets them');
+});
+
+const reply = (events: unknown) => ({ day: 1, events, characters: { c2: day({ hero: 77 }) } });
+const scene = { start: { lines: [[null, 'It is quiet.'], ['c2', 'Don\'t move.'], ['c1', 'I am the player.']], options: [{ say: 'Stop.', to: 'end' }] }, end: { lines: [['c3', 'Thanks.']], then: [{ do: 'bond', who: 'c3', to: 'c1', effect: { trust: 90 } }, { do: 'kill', who: 'c1', by: 'c2' }, { do: 'fight', who: 'c2', to: 'c1' }] } };
+
+test('Claude\'s events are asked for, checked, applied and saved', () => {
+  const v = village(4);
+  const places = placesOf(over, false);
+  assert.ok(places.includes('grass') && !places.some((p) => (p as string) === 'white'));
+  const prompt = writeLetter(v.soc.state, v.config, 'p1', 1, undefined, places);
+  assert.match(prompt, /4 to 8 events/);
+  assert.match(prompt, /"hero":40/);
+  assert.match(prompt, /"you_attacked"/);
+  const good = { title: 'Held up', memory: 'It happened.', place: 'grass', from: '09:00', cast: ['c2', 'c3'], scene };
+  const r = readReply(JSON.stringify(reply([good, { ...good, place: 'the moon' }, { ...good, cast: ['c1'] }, { ...good, scene: {} }])), v.soc.state, v.config, 1, 'p1');
+  assert.equal(r.events.length, 1);
+  assert.equal(r.problems.length, 3, r.problems.join());
+  assert.deepEqual(r.events[0].scene.start.lines.map((l) => l.who), [null, 'p2'], 'the player never speaks');
+  assert.deepEqual(r.events[0].scene.end.then.map((t) => [t.do, t.who, t.to]), [['bond', 'p3', 'p1'], ['fight', 'p2', 'p1']]);
+  assert.equal(r.events[0].scene.end.then[0].effect.trust, 40);
+  applyReply(v.soc.state, r, 1);
+  assert.equal(v.m('p2').hero, 77);
+  assert.deepEqual(readSociety(JSON.parse(JSON.stringify(v.soc.state)), ['p1', 'p2', 'p3', 'p4'], 'p1')!.events, JSON.parse(JSON.stringify(v.soc.state.events)));
+  assert.doesNotMatch(writeLetter(v.soc.state, v.config, 'p1', 1, undefined, places), /4 to 8 events/, 'only once a day');
+  assert.ok(readReply(JSON.stringify({ day: 1, characters: { c2: day({}) } }), v.soc.state, v.config, 1).events.length === 0, 'replies without events still work');
+});
+
+test('events wait for the right place, the right time and people who are free', () => {
+  const v = village(4);
+  v.quiet();
+  const p = over.start;
+  assert.ok(isAt(over, 'grass', p) && !isAt(over, 'tundra', p));
+  const e = { title: 't', memory: 'We met.', place: 'grass', from: 600, until: 700, cast: ['p2', 'p3'], scene: { start: { lines: [{ who: 'p2', says: 'Hi.' }], options: [], then: [] } } } satisfies GameEvent;
+  v.soc.state.events = [e];
+  assert.equal(v.soc.eventAt(p, () => false), null, 'too early');
+  v.g.minutes = 650;
+  assert.equal(v.soc.eventAt(p, () => false), e);
+  assert.equal(v.soc.eventAt(p, (m) => m.id === 'p3'), null, 'somebody is on screen');
+  v.m('p3').withPlayer = 'follows';
+  assert.equal(v.soc.eventAt(p, () => false), null);
+  v.m('p3').withPlayer = null;
+  v.soc.recall(e, ['Hello!']);
+  assert.ok(v.m('p2').today.some((n) => /We met/.test(n.text)) && v.m('p3').today.some((n) => /Hello!/.test(n.text)));
+  v.soc.clash('p2', 'p3');
+  assert.equal(v.soc.eventAt(p, () => false), null, 'somebody is fighting');
+  v.soc.killed('p3', 'p2', 'fists', p);
+  assert.equal(v.soc.eventAt(p, () => false), null, 'somebody is dead');
+
+  const all = () => true;
+  assert.equal(stageAt(p, 3, all, all, 0)!.spots.length, 3);
+  assert.equal(stageAt(p, 3, () => false, all, 0), null);
+});
+
+test('the built-in events all hang together', () => {
+  const v = village(5);
+  v.m('p2').bonds.p3.relation = 'hostile';
+  const titles = new Set<string>();
+  for (let seed = 0; seed < 40; seed++) {
+    for (const e of plotsFor(new Rng(seed), v.soc.state.minds, (id) => v.soc.name(id), 'p1', placesOf(over, true), 3)) {
+      titles.add(e.title);
+      const again = readEvent(JSON.parse(JSON.stringify(e)), (x) => (typeof x === 'string' && /^p[1-5]$/.test(x) ? x : null), (x) => x as number, 'p1', (why) => assert.fail(why));
+      assert.deepEqual(again, e, 'nothing in it gets dropped');
+      for (const n of Object.values(e.scene)) for (const o of n.options) assert.ok(o.to && e.scene[o.to]);
+    }
+  }
+  assert.equal(titles.size, 6);
+});
+
+test('the dream tells everyone how many are left, and some go looking for the missing', () => {
+  const v = village(5);
+  v.quiet();
+  assert.doesNotMatch(writeLetter(v.soc.state, v.config, 'p1', 1), /Somebody is missing/);
+  v.player.x = 1e6;
+  const at = { x: v.m('p2').x + 900, y: v.m('p2').y };
+  v.soc.killed('p5', null, null, { x: 1e6, y: 0 });
+  v.g.day = 2;
+  v.g.minutes = 480;
+  v.soc.dawn(SEED);
+  assert.equal(v.soc.state.alive, 4);
+  const prompt = writeLetter(v.soc.state, v.config, 'p1', 2);
+  assert.equal(prompt.match(/only 4 are left, themselves included\. So 1 of the people/g)?.length, 3);
+  assert.match(prompt, /"do":"search"/);
+  assert.equal(readSociety(JSON.parse(JSON.stringify(v.soc.state)), ['p1', 'p2', 'p3', 'p4', 'p5'])!.alive, 4);
+
+  // The one who looks where they last saw p5 finds the body, and is done looking.
+  v.quiet();
+  Object.assign(v.soc.state.bodies[0], at);
+  v.m('p2').seen.p5 = { ...at, t: 0 };
+  v.plan('p2', step('search'), step('bunker', { until: 1440 }));
+  v.run(30);
+  assert.ok(v.m('p2').dead.includes('p5') && v.soc.state.bodies[0].examined.includes('p2'));
+  v.run(5);
+  assert.equal(v.m('p2').step, 1);
+
+  const searchers = (curiosity: number) => {
+    let n = 0;
+    for (let seed = 0; seed < 30; seed++) {
+      const m = village(5).m('p2');
+      Object.assign(m, { asked: true, curiosity });
+      instinct(m, { ...newCharacter(), id: 'p2' }, seed, 2, 'p1', [], 4);
+      if (m.plan.some((s) => s.do === 'search')) n++;
+    }
+    return n;
+  };
+  assert.equal(searchers(0), 0);
+  assert.equal(searchers(100), 30);
+
+  const cast = [{ ...newCharacter(), name: 'Boss' }];
+  const words = dreamLines(3, 7, 2, cast).map((l) => l.text).join(' ');
+  assert.match(words, /7 of you are left.*2 fewer/);
+  assert.ok(dreamLines(13, 2, 0, cast).every((l) => !l.who), 'by then they are gone');
 });
 
 test('bad replies are refused with a reason', () => {

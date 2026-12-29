@@ -1,26 +1,41 @@
 // The built-in rules. They give everyone a sensible day when there is no plan from Claude.
 import type { Character } from '../data/types.ts';
 import { Rng } from '../world/rng.ts';
-import { LINES, nudge } from './mind.ts';
-import type { Body, Mind, Step, Talk } from './mind.ts';
+import { LINES, missing, nudge } from './mind.ts';
+import type { Body, Break, Mind, Step, Talk } from './mind.ts';
 
 const TIMID = /scared|afraid|shy|coward|nervous|timid|anxious|hide|quiet|gentle|calm|peace/i;
 const FIERCE = /fight|box|brave|loud|angry|violent|cruel|kill|ruthless|win|dangerous|psycho|evil|aggress|hate/i;
 const NOSY = /curious|detective|nosy|clever|smart|list|journal|doctor|scien|investigat|careful|observ|justice/i;
 const COLD = /selfish|lazy|cold|indifferent|bored|loner|alone|apath/i;
 
-export interface Nature { curiosity: number; nerve: number; snap: number }
+const KIND = /kind|protect|help|hero|brave|justice|caring|honou?r|loyal|teacher|nurse|doctor|gentle|good/i;
+const CRUEL = /cruel|evil|ruthless|psycho|selfish|greedy|hate/i;
+
+export interface Nature { curiosity: number; nerve: number; snap: number; hero: number; breaks: Break }
 /** A rough reading of somebody's description, the same every time. */
 export function natureOf(c: Character, seed: number): Nature {
   const rng = new Rng(seed, `nature:${c.id}`);
   const has = (r: RegExp) => (r.test(c.description) ? 1 : 0);
   const fit = (v: number) => Math.round(Math.max(3, Math.min(97, v)));
-  return {
+  const nature = {
     curiosity: fit(rng.range(35, 65) + 28 * has(NOSY) - 26 * has(TIMID) - 24 * has(COLD)),
     nerve: fit(rng.range(35, 65) + 25 * has(FIERCE) - 25 * has(TIMID)),
     snap: fit(rng.range(5, 45) + 30 * has(FIERCE)),
+    hero: fit(rng.range(12, 52) + 32 * has(KIND) - 28 * has(CRUEL) - 18 * has(COLD) - 12 * has(TIMID)),
   };
+  const [rampage, run, end] = [1 + 1.6 * has(FIERCE) + has(CRUEL), 1 + 1.4 * has(TIMID), 0.7 + 0.5 * has(COLD)];
+  const roll = rng.next() * (rampage + run + end);
+  return { ...nature, breaks: roll < rampage ? 'rampage' : roll < rampage + run ? 'run' : 'end' };
 }
+
+const TIMID_LINES: Partial<Mind['lines']> = {
+  ignore: 'N-no. I\'m not going near that.', provoked: 'Ow! W-what did I do?!', betrayed: 'You said you were my friend!', expected: 'I knew it. I knew it, I knew it!',
+  hero: 'P-please stop! Both of you!', assist: 'I\'m coming! Oh no, I\'m coming!', hurt: 'Please, I don\'t want to die!',
+};
+const BOLD_LINES: Partial<Mind['lines']> = {
+  provoked: 'Oh, you picked the wrong one.', betrayed: 'You. Of all people, YOU.', expected: 'Finally showing your true face.', hero: 'Break it up! NOW!', assist: 'Need a hand? You\'ve got one!', hurt: 'Is that\u2026 all you\'ve got?',
+};
 
 export const step = (goal: Step['do'], more: Partial<Step> = {}): Step =>
   ({ do: goal, who: null, why: null, about: null, what: null, outcome: null, line: '', reply: '', talk: null, until: null, count: null, ...more });
@@ -133,23 +148,27 @@ export function opener(m: Mind, about: Step['about'], day = 1, key: { has: boole
 }
 
 /** A full day without Claude: bars drift, then a plan and something to say. */
-export function instinct(m: Mind, who: Character, seed: number, day: number, player: string, bodies: Body[]) {
+export function instinct(m: Mind, who: Character, seed: number, day: number, player: string, bodies: Body[], alive: number | null = null, heat = 1) {
   const nature = natureOf(who, seed);
   const rng = new Rng(seed, `day:${day}:${m.id}`);
   if (!m.asked) m.curiosity = nature.curiosity;
+  if (m.planned === 0) m.breaks = nature.breaks;
   for (const b of Object.values(m.bonds)) {
     // The longer this goes on, the closer some of them get to snapping.
     if (day > 2) nudge(b, { aggression: (nature.snap / 100) * (b.relation === 'ally' ? 3 : 9) + (m.mind < 40 ? 5 : 0), attachment: b.relation === 'ally' ? 4 : 0 });
   }
   const others = Object.entries(m.bonds);
+  // Some days they'd save the world, and some days they can barely get up.
+  m.hero = Math.round(Math.max(0, Math.min(100, nature.hero + (new Rng(seed, `hero:${day}:${m.id}`).next() - 0.5) * 30 - (m.mind < 40 ? 12 : 0))));
   const plan: Step[] = [];
   if (m.slots.every((s) => s.id === 'fists')) plan.push(step('gather', { what: 'weapon', until: 720 }));
   const body = bodies.find((b) => m.dead.includes(b.id) && !b.examined.includes(m.id));
   if (body && rng.next() * 100 < m.curiosity) plan.push(step('investigate', { who: body.id, until: 840 }));
+  if (missing(m, alive) && rng.next() * 100 < m.curiosity) plan.push(step('search', { until: 900 }));
   plan.push(step('gather', { what: 'lowest', count: 2, until: 960 }));
   const enemy = others.filter(([, b]) => b.relation === 'hostile').sort((a, b) => b[1].guilt + b[1].aggression - a[1].guilt - a[1].aggression)[0];
   if (enemy && nature.nerve > 40) plan.push(step('hunt', { who: enemy[0], why: enemy[1].guilt > 60 ? 'justice' : 'grudge', until: 1140 }));
-  else if (day > 1 && nature.snap > 38 && others.length && rng.chance(Math.min(0.16, 0.08 + day * 0.03))) plan.push(step('hunt', { who: rng.pick(others)[0], why: 'game', until: 1140 }));
+  else if (day > 1 && nature.snap > 38 - heat * 8 && others.length && rng.chance(Math.min(0.9, 0.22 * heat))) plan.push(step('hunt', { who: rng.pick(others)[0], why: 'game', until: 1140 }));
   const calm = others.filter(([, b]) => b.relation !== 'hostile');
   if (calm.length && rng.chance(0.75)) {
     const suspect = [...calm].sort((a, b) => b[1].guilt - a[1].guilt)[0];
@@ -163,5 +182,5 @@ export function instinct(m: Mind, who: Character, seed: number, day: number, pla
   m.step = 0;
   m.talk = smallTalk(m, player, day, (l) => rng.pick(l));
   m.musings = [];
-  if (m.planned === 0) m.lines = { ...LINES, ignore: nature.nerve < 40 ? 'N-no. I\'m not going near that.' : LINES.ignore };
+  if (m.planned === 0) m.lines = { ...LINES, ...(nature.nerve < 40 ? TIMID_LINES : nature.nerve > 65 ? BOLD_LINES : {}) };
 }

@@ -8,12 +8,16 @@ import type { WorldOptions } from '../world/biomes.ts';
 import type { SocietyState } from '../minds/mind.ts';
 
 export const MAX_CONTESTANTS = 20;
+export const SPECTATOR = 'spectator'; // the player id of a game you only watch
 export const MAX_OTHERS = 5;
 export const LAST_DAY = 7; // after this the map starts to die
 export const MAX_DAY = 999;
 export const SURVIVORS = 4; // the depths open when this many contestants are left
 export const DAY_START = 8 * 60; // 8:00 AM, in minutes
 export const DAY_END = 24 * 60;
+export const DAY_SECONDS = 300; // real time from 8:00 AM to midnight
+/** Game minutes that pass every real second. */
+export const CLOCK = (DAY_END - DAY_START) / DAY_SECONDS;
 
 export const ROLES = {
   friendly: 'Friendly: wants to stop the battle royale, or is kind to everyone',
@@ -123,6 +127,8 @@ export interface Save {
   seenIntro: boolean;
   now: Snapshot | null; // null until the arena first loads
   dayStart: Snapshot | null; // where dying sends you
+  startItems?: boolean; // the ring of test items around the start. Older saves don't have this, and do have the items
+  spawner?: boolean; // the enemy spawner for testing
   updatedAt: number;
 }
 

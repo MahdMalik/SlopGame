@@ -5,6 +5,7 @@ import type { WeaponId } from '../sim/weapons.ts';
 import type { Slot } from '../sim/world.ts';
 import { clamp } from '../sim/geometry.ts';
 import type { Vec } from '../sim/geometry.ts';
+import { BIOME_IDS } from '../world/biomes.ts';
 
 /** Allies stick together, friendlies help, neutrals ignore each other, and hostiles attack on sight. */
 export const RELATIONS = ['ally', 'friendly', 'neutral', 'hostile'] as const;
@@ -16,12 +17,12 @@ export type Bar = (typeof BARS)[number];
 export type Bond = { relation: Relation } & Record<Bar, number>;
 export const stranger = (): Bond => ({ relation: 'neutral', attachment: 0, trust: 45, guilt: 0, aggression: 10 });
 
-export const GOALS = ['investigate', 'hunt', 'gather', 'explore', 'approach', 'progress', 'bunker'] as const;
+export const GOALS = ['investigate', 'hunt', 'gather', 'explore', 'approach', 'progress', 'bunker', 'search'] as const;
 export const WHYS = ['justice', 'game', 'grudge'] as const;
 export const TOPICS = ['murder', 'item', 'ally', 'pester', 'key'] as const;
 export const SUPPLIES = ['weapon', 'food', 'water', 'lowest'] as const;
 export const OUTCOMES = ['accept', 'refuse', 'accept_fight', 'refuse_fight'] as const;
-export const ACTS = ['ally', 'give_food', 'search', 'fight', 'leave', 'stand_down', 'side', 'give_key'] as const;
+export const ACTS = ['ally', 'give_food', 'search', 'fight', 'leave', 'stand_down', 'side', 'give_key', 'calm', 'scare', 'back_down'] as const;
 export type Act = (typeof ACTS)[number];
 
 export interface Choice {
@@ -29,6 +30,7 @@ export interface Choice {
   to: string | null; // the next node, or null to end the talk
   effect: Partial<Record<Bar, number>>;
   act: Act | null;
+  needs?: Partial<Record<Bar, number>>; // what it takes to calm them down: at least this much attachment and trust, at most this much guilt and aggression
   found: string | null; // where a search leads if you carry a murder weapon, or where asking for something leads if they refuse
 }
 export interface TalkNode { says: string; options: Choice[] }
@@ -54,11 +56,17 @@ export const LINES = {
   threat: 'Prepare to die!', join_yes: 'Alright. Lead the way.', join_no: 'No. I work alone.', lead_yes: 'Fine. Keep up.', lead_no: 'I don\'t want you behind me.',
   goodbye: 'So that\'s it, then. Watch your back.', out: 'You killed them. I\'m out.', body: 'Is that\u2026 a body?', ignore: 'Not my problem.',
   creature: 'What IS that thing?!', busy: 'A bit busy right now!',
+  betrayed: 'You?! I trusted you!', provoked: 'What did I ever do to you?!', expected: 'I knew you\'d try this.', hurt: 'Stop\u2026 please\u2026',
+  hero: 'Stop it! Both of you!', assist: 'Hang on, I\'ve got you!',
 } as const;
 export type LineId = keyof typeof LINES;
 
 export interface Note { day: number; at: number; text: string; weight: number }
 export interface Sighting extends Vec { t: number } // t counts minutes since day 0
+
+/** What somebody does when their mind gives out: attack everything, run off the map, or take their own life. */
+export const BREAKS = ['rampage', 'run', 'end'] as const;
+export type Break = (typeof BREAKS)[number];
 
 export interface Mind {
   id: string;
@@ -71,6 +79,10 @@ export interface Mind {
   /** How likely they are to look into a body they come across. */
   curiosity: number;
   asked: boolean; // Claude has decided the curiosity
+  /** How likely they are to step in when they see a fight. Set anew every day. */
+  hero: number;
+  breaks: Break; // what would happen if their mind reached zero
+  mad: Break | null; // it did
   bonds: Record<string, Bond>; // everyone they think is alive
   dead: string[]; // everyone they know is dead
   cases: { victim: string; weapon: WeaponId }[]; // murder weapons they know about
@@ -100,7 +112,34 @@ export interface Body extends Vec {
   day: number; at: number;
   found: string[];
   examined: string[];
+  bones: boolean; // only a skull and their clothes, at the edge of the white. That is where the fog spits people out
+  own: boolean; // they took their own life. `weapon` is only what they had on them
+  misled: string[]; // who examined it and took it for a murder
 }
+
+/** Where a scene can happen: anywhere in a biome, or close to a building of some kind. */
+export const EVENT_PLACES = [...BIOME_IDS.filter((b) => b !== 'white'), 'tower', 'castle', 'pyramid', 'bar', 'shack', 'office', 'home', 'hut', 'house'] as const;
+export type EventPlace = (typeof EVENT_PLACES)[number];
+export const RESULTS = ['bond', 'ally', 'hurt', 'kill', 'fight'] as const;
+/** What a scene changes. `to` is who it is aimed at, or whoever did it for `hurt` and `kill`. */
+export interface Result { do: (typeof RESULTS)[number]; who: string; to: string | null; effect: Partial<Record<Bar, number>> }
+export interface EventNode {
+  lines: { who: string | null; says: string }[]; // null is the narrator
+  options: { say: string; to: string | null }[]; // none when you only watch
+  then: Result[];
+}
+/** A scene you walk in on. It opens at the node called "start". */
+export interface GameEvent {
+  title: string;
+  memory: string; // what the people in it remember
+  place: EventPlace;
+  from: number; until: number;
+  cast: string[];
+  scene: Record<string, EventNode>;
+}
+
+/** Something to read, somewhere on the map. */
+export interface LoreNote { title: string; text: string; place: EventPlace | null; x: number | null; y: number | null; read: boolean }
 
 export interface SocietyState {
   minds: Mind[];
@@ -110,7 +149,19 @@ export interface SocietyState {
   key: string | null; // who carries the tower key, when it isn't you. It stays on them when they die, until somebody searches the body
   tower: boolean; // somebody unlocked it
   ask: boolean; // offer the prompt every morning
+  events: GameEvent[]; // what can still happen today
+  eventsDay: number; // the last day Claude wrote them
+  alive: number | null; // how many were left last night. Everybody hears it in the dream
+  notes: LoreNote[];
+  lore: boolean; // Claude wrote them
 }
+
+/** How many people they think are alive who can't be, going by the number in the dream. */
+export const missing = (m: Mind, alive: number | null) => (alive === null ? 0 : Math.max(0, Object.keys(m.bonds).length + 1 - alive));
+
+const LEFT = 4; // about how many should be alive when the week is over
+/** How many people should die today to get there in time. */
+export const toll = (alive: number, day: number) => Math.max(0, alive - LEFT) / Math.max(1, 8 - day);
 
 /** Moves a bar and lets the relationship follow it. */
 export function nudge(b: Bond, change: Partial<Record<Bar, number>>) {
@@ -168,7 +219,7 @@ const SPEECH = 5000;
 
 /** `limit` is the most one answer can move a bar. */
 export function readTalk(v: unknown, complain: Complain = () => {}, limit = 60): Talk | null {
-  const nodes = entries(v, 40).filter((e): e is [string, Raw] => isObj(e[1]) && !!text(e[1].says, SPEECH));
+  const nodes = entries(v, 60).filter((e): e is [string, Raw] => isObj(e[1]) && !!text(e[1].says, SPEECH));
   const names = new Set(nodes.map(([k]) => k));
   if (!names.has('start')) {
     if (v !== undefined && v !== null) complain('a conversation has no "start"');
@@ -185,9 +236,9 @@ export function readTalk(v: unknown, complain: Complain = () => {}, limit = 60):
     talk[k] = {
       says: text(n.says, SPEECH),
       options: list(n.options, 6).filter(isObj).filter((o) => text(o.say, 200)).map((o) => {
-        const effect: Choice['effect'] = {};
-        for (const b of BARS) if (isObj(o.effect) && typeof o.effect[b] === 'number') effect[b] = num(o.effect[b], -limit, limit, 0);
-        return { say: text(o.say, 200), to: goto(o.to), effect, act: oneOf(o.act, ACTS), found: goto(o.found ?? o.refused) };
+        const c: Choice = { say: text(o.say, 200), to: goto(o.to), effect: effects(o.effect, limit), act: oneOf(o.act, ACTS), found: goto(o.found ?? o.refused) };
+        const needs = effects(o.needs, 100);
+        return Object.keys(needs).length ? { ...c, needs } : c;
       }),
     };
   }
@@ -229,6 +280,57 @@ export function readLines(v: unknown, before: Record<LineId, string> = LINES): R
   return Object.fromEntries((Object.keys(LINES) as LineId[]).map((k) => [k, text(raw[k], 160) || before[k]])) as Record<LineId, string>;
 }
 
+const effects = (v: unknown, limit: number) => {
+  const effect: Partial<Record<Bar, number>> = {};
+  for (const b of BARS) if (isObj(v) && typeof v[b] === 'number') effect[b] = num(v[b], -limit, limit, 0);
+  return effect;
+};
+
+/** Null when the scene can't be played. The player can be the target of a result, but never speaks or acts here. */
+export function readEvent(v: unknown, who: Who, clock: (v: unknown) => number | null, player: string | null, complain: Complain = () => {}): GameEvent | null {
+  if (!isObj(v)) return null;
+  const title = text(v.title, 80, 'An event') || 'An event';
+  const bad = (why: string) => { complain(`the event "${title}" ${why}`); return null; };
+  const place = oneOf(v.place, EVENT_PLACES);
+  if (!place) return bad('has no known place');
+  const named = list(v.cast, 6);
+  const cast = [...new Set(named.map(who).filter((id): id is string => !!id && id !== player))];
+  if (!cast.length || cast.length > 5 || named.some((x) => !who(x))) return bad('has a cast that doesn\'t work');
+  const nodes = entries(v.scene, 16).filter((e): e is [string, Raw] => isObj(e[1]));
+  const names = new Set(nodes.map(([k]) => k));
+  const scene = Object.create(null) as GameEvent['scene'];
+  for (const [k, n] of nodes) {
+    scene[k] = {
+      lines: list(n.lines, 24).flatMap((l) => {
+        const [by, said] = Array.isArray(l) ? l : isObj(l) ? [l.who, l.says] : [];
+        const says = text(said, SPEECH);
+        const id = who(by);
+        // Somebody who isn't there can't talk. The narrator has no name.
+        return says && (id ? cast.includes(id) : by === null || by === undefined || by === '') ? [{ who: id, says }] : [];
+      }),
+      options: list(n.options, 5).filter(isObj).filter((o) => text(o.say, 200)).map((o) => ({ say: text(o.say, 200), to: typeof o.to === 'string' && names.has(o.to) ? o.to : null })),
+      then: list(n.then, 10).filter(isObj).flatMap((t): Result[] => {
+        const what = oneOf(t.do, RESULTS);
+        const id = who(t.who);
+        const to = who(t.to ?? t.by);
+        if (!what || !id || !cast.includes(id) || id === to || (to && to !== player && !cast.includes(to))) return [];
+        if (to ? to === player && (what === 'kill' || what === 'hurt') : what !== 'kill' && what !== 'hurt') return [];
+        return [{ do: what, who: id, to, effect: effects(t.effect, 40) }];
+      }),
+    };
+  }
+  if (!scene.start?.lines.length) return bad('has nothing at "start"');
+  const from = clock(v.from) ?? 0;
+  const until = clock(v.until) ?? 1440;
+  return { title, memory: text(v.memory, 300), place, from: Math.min(from, until), until: until > from ? until : 1440, cast, scene: { ...scene } };
+}
+
+export const readNotes = (v: unknown): LoreNote[] => list(v, 15).filter(isObj).flatMap((n) => {
+  const said = text(n.text, SPEECH);
+  const at = (x: unknown) => (typeof x === 'number' ? num(x, -1e6, 1e6, 0) : null);
+  return said ? [{ title: text(n.title, 100) || 'A note', text: said, place: oneOf(n.place, EVENT_PLACES), x: at(n.x), y: at(n.y), read: n.read === true }] : [];
+});
+
 export const readMusings = (v: unknown) => list(v, 8).map((x) => text(x, 160)).filter(Boolean);
 
 const readSlots = (v: unknown): Slot[] => {
@@ -245,7 +347,7 @@ const casesOf = (v: unknown, who: Who) => list(v, 60).filter(isObj).flatMap((c) 
 });
 
 /** Reads the contestants out of a save. Anything odd falls back to something harmless. Null when there is nothing to use. */
-export function readSociety(v: unknown, ids: string[]): SocietyState | null {
+export function readSociety(v: unknown, ids: string[], player: string | null = null): SocietyState | null {
   if (!isObj(v) || !Array.isArray(v.minds)) return null;
   const who: Who = (x) => (typeof x === 'string' && ids.includes(x) ? x : null);
   const people = (x: unknown) => [...new Set(list(x, 60).map(who).filter((i): i is string => !!i))];
@@ -257,7 +359,8 @@ export function readSociety(v: unknown, ids: string[]): SocietyState | null {
     return [{
       id, x: position(m.x), y: position(m.y), inside: text(m.inside, 60) || null, hp: num(m.hp, 1, 100, 100),
       food: num(m.food, 0, 100, 100), water: num(m.water, 0, 100, 100), mind: num(m.mind, 0, 100, 100), foods: Math.round(num(m.foods, 0, 99, 0)), slots: readSlots(m.slots),
-      curiosity: num(m.curiosity, 0, 100, 50), asked: m.asked === true,
+      curiosity: num(m.curiosity, 0, 100, 50), asked: m.asked === true, hero: num(m.hero, 0, 100, 40),
+      breaks: oneOf(m.breaks, BREAKS) ?? 'run', mad: oneOf(m.mad, BREAKS),
       bonds: Object.fromEntries(entries(m.bonds, 30).flatMap(([k, b]) => { const bond = readBond(b); return who(k) && k !== id && bond ? [[k, bond]] : []; })),
       dead: people(m.dead), cases: casesOf(m.cases, who),
       seen: Object.fromEntries(entries(m.seen, 30).flatMap(([k, s]) => (who(k) && isObj(s) ? [[k, { x: position(s.x), y: position(s.y), t: num(s.t, 0, 1e7, 0) }]] : []))),
@@ -271,8 +374,11 @@ export function readSociety(v: unknown, ids: string[]): SocietyState | null {
     minds: minds.filter((m, i) => minds.findIndex((o) => o.id === m.id) === i),
     bodies: list(v.bodies, 20).filter(isObj).flatMap((b) => {
       const id = who(b.id);
-      return id ? [{ id, by: who(b.by), weapon: oneOf(b.weapon, [...ALL_WEAPONS, 'fists'] as const), x: position(b.x), y: position(b.y), zone: text(b.zone, 60) || 'over', day: num(b.day, 1, 999, 1), at: num(b.at, 0, 1440, 480), found: people(b.found), examined: people(b.examined) }] : [];
+      return id ? [{ id, by: who(b.by), weapon: oneOf(b.weapon, [...ALL_WEAPONS, 'fists'] as const), x: position(b.x), y: position(b.y), zone: text(b.zone, 60) || 'over', day: num(b.day, 1, 999, 1), at: num(b.at, 0, 1440, 480), found: people(b.found), examined: people(b.examined), bones: b.bones === true, own: b.own === true, misled: people(b.misled) }] : [];
     }),
     stains: people(v.stains), cases: casesOf(v.cases, who), key: who(v.key), tower: v.tower === true, ask: v.ask !== false,
+    events: list(v.events, 12).map((e) => readEvent(e, who, minutes, player)).filter((e): e is GameEvent => !!e),
+    eventsDay: num(v.eventsDay, 0, 999, 0), alive: typeof v.alive === 'number' ? Math.round(num(v.alive, 0, 20, 0)) : null,
+    notes: list(v.notes, 40).flatMap((n) => readNotes([n])), lore: v.lore === true,
   };
 }

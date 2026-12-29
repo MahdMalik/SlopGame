@@ -1,14 +1,16 @@
 import * as Phaser from 'phaser';
 import { put } from '../data/storage.ts';
-import { DAY_END, DAY_START, LAST_DAY, MAX_DAY, SURVIVORS, clockText, completed, freshStory, intoWorld, oneOfEach } from '../data/types.ts';
+import { DAY_END, DAY_START, LAST_DAY, MAX_DAY, SURVIVORS, clockText, SPECTATOR, completed, freshStory, intoWorld, oneOfEach, hostsOf, CLOCK } from '../data/types.ts';
 import type { Character, Pickup, Save, Snapshot, Story } from '../data/types.ts';
 import { portraitOf } from '../data/portraits.ts';
 import { CANTEEN, FOODS, FOOD_IDS, TORCH_TIME, TWO_HANDED, drink, eat, emptyBag, freshVitals, rest, stepVitals } from '../sim/survival.ts';
 import type { Bag, FoodId, Vitals } from '../sim/survival.ts';
-import { AGGRO, LEASH, Squad } from '../sim/ai.ts';
+import { AGGRO, Brain, LEASH, Squad } from '../sim/ai.ts';
 import { opener, smallTalk } from '../minds/instinct.ts';
 import { applyReply } from '../minds/letter.ts';
-import type { Body, Mind, Step, Talk } from '../minds/mind.ts';
+import { BREAKS, nudge } from '../minds/mind.ts';
+import type { Body, Break, EventNode, GameEvent, LoreNote, Mind, Result, Step, Talk } from '../minds/mind.ts';
+import { placesOf, stageAt } from '../minds/events.ts';
 import { fill, pagesOf, sceneOf } from '../minds/scenes.ts';
 import { Society, TICK, freshSociety } from '../minds/society.ts';
 import { letterView } from '../ui/letter.ts';
@@ -32,8 +34,8 @@ import { TUNNEL_SCALE, makeZone, placeOf } from '../world/interiors.ts';
 import { holesAt, makeOverworld } from '../world/overworld.ts';
 import type { Overworld } from '../world/overworld.ts';
 import type { Box } from '../world/grid.ts';
-import type { LootId, Portal, Spawn, Zone } from '../world/zone.ts';
-import { drawAnglers, drawArrow, drawBlast, drawBlood, drawEnemy, drawFighter, drawFlame, drawHazards, drawItem, drawRipples, drawShip } from '../render/actors.ts';
+import type { Loot, LootId, Portal, Spawn, Zone } from '../world/zone.ts';
+import { drawAnglers, drawArrow, drawBlast, drawBlood, drawEnemy, drawFighter, drawFlame, drawHazards, drawItem, drawNote, drawRipples, drawShip, drawSkull } from '../render/actors.ts';
 import { Ground } from '../render/ground.ts';
 import { Light } from '../render/light.ts';
 import type { Shade } from '../render/light.ts';
@@ -45,11 +47,10 @@ import { controlsView } from '../ui/controls.ts';
 import { button, h, show, ui } from '../ui/dom.ts';
 import { fitImage, loadPortraits } from './CutsceneScene.ts';
 import type { SceneData } from './CutsceneScene.ts';
-import { finaleLines, finaleOf, masterminds } from './finale.ts';
+import { dreamLines, finaleLines, finaleOf, masterminds } from './finale.ts';
 import type { Line } from './finale.ts';
 
 const STEP = 1 / 120;
-const MINUTES_PER_SECOND = 1; // a full day lasts 16 real minutes
 const SPAWN_EVERY = 10; // the debug spawner
 const MAX_SPAWNED = 4;
 const PLAYER_TEAM = 0;
@@ -63,6 +64,10 @@ const FOG_TIME = 45; // seconds on dead ground before it swallows you, once the 
 const NEAR_FOE = 450; // enemies this close wear your mind down
 const HOLE_SIGHT = 2800;
 const TALK_RANGE = 75;
+const SHOUT_RANGE = 260; // somebody you are fighting can hear you from further away
+const EVENT_GAP = 30; // seconds between two events
+const GHOST_SPEED = 1100; // the camera of somebody who only watches
+const BODILESS: Cause[] = ['fall', 'tentacle', 'kraken', 'sinkhole', 'crater', 'burn', 'laser', 'angler']; // deaths that leave nothing behind
 const TETHER = 380; // how far you can stray from somebody you tag along with
 
 const DEAD_LAND = 'This area seems entirely devoid of life. What happened here? Is something preventing life from existing?';
@@ -99,6 +104,7 @@ export class GameScene extends Phaser.Scene {
   private society!: Society;
   private overEnv!: ZoneEnv; // the rules outside, for everyone who is there while you aren't
   private societyT = 0;
+  private eventT = 12; // seconds until an event may happen
   private white: { x: number; y: number; r: number }[] = [];
   private bubbles = new Map<string, { text: Phaser.GameObjects.Text; t: number }>();
   private remains: { body: Vec; parts: Phaser.GameObjects.GameObject[] }[] = [];
@@ -123,6 +129,9 @@ export class GameScene extends Phaser.Scene {
   private scripted = false; // dialogue or an ending is on screen
   private talkNext: (() => void) | null = null;
   private met = false;
+  private dreaming = false;
+  private bed: [string, Vec] | null = null; // where you are really sleeping
+  private wakeUp: (() => void) | null = null;
   private boss = false;
   private warned = 0;
   private touchedWall = false;
@@ -149,8 +158,11 @@ export class GameScene extends Phaser.Scene {
   private wakeT = 0;
   private spawnT = 0;
   private spawned = 0;
-  private spawning = false;
+  private ring: Loot[] = []; // the debug items around the start
   private fast = false;
+  private lost: { how: Break; t: number; dark: number; still: number; at: Vec; brain: Brain | null } | null = null; // your mind is gone, and this is how it ends
+  private follow: string | null = null; // who the camera stays with while you watch
+  private told = false; // you have been told that it's over
   private paused = false;
   private mapOpen = false;
   private moving = false; // between two zones
@@ -173,6 +185,8 @@ export class GameScene extends Phaser.Scene {
 
   create() {
     this.over = makeOverworld(this.save.seed, this.save.config.world);
+    this.ring = this.over.loot.filter((l) => l.id.startsWith('start.'));
+    this.placeRing();
     this.overEnv = new ZoneEnv(this.over);
     this.pit = this.add.graphics().setDepth(1);
     this.under = this.add.graphics().setDepth(2);
@@ -182,7 +196,7 @@ export class GameScene extends Phaser.Scene {
     this.wall = [...this.over.sealed].map((i) => this.over.hexes.outline(this.over.hexes.hexes[i]));
     this.glow = this.add.graphics().setDepth(31);
     this.music = new Music(this.save.config.world.music);
-    this.playerImg = fitImage(this.add.image(0, 0, this.save.playerId), 48).setDepth(10);
+    this.playerImg = fitImage(this.add.image(0, 0, this.watching ? this.save.config.contestants[0].id : this.save.playerId), 48).setDepth(10);
 
     this.controls = new Controls(this.game.canvas, {
       active: () => (!this.paused || this.mapOpen) && !this.moving && this.player.state !== 'dead',
@@ -219,6 +233,11 @@ export class GameScene extends Phaser.Scene {
     }
     this.cameras.main.fadeIn(400);
     if (import.meta.env.DEV) (window as unknown as { scene: GameScene }).scene = this;
+  }
+
+  /** Whether you only look on: from the start, or because you died and stayed. */
+  private get watching() {
+    return this.save.playerId === SPECTATOR || this.story.fallen.includes(this.save.playerId);
   }
 
   // ---------- zones ----------
@@ -283,14 +302,18 @@ export class GameScene extends Phaser.Scene {
     this.env.walled = this.overEnv.walled = !this.story.gate;
     let spot: Vec = typeof at === 'string' ? zone.portals.find((p) => p.id === at) ?? this.over.start : at;
     if (id !== zone.id) spot = this.over.start;
-    if (!this.env.standable(spot.x, spot.y, 3)) spot = zone.portals.find((p) => !p.locked) ?? this.over.start;
-    if (zone === this.over) spot = this.outOfHoles(spot);
+    if (!this.watching && !this.env.standable(spot.x, spot.y, 3)) spot = zone.portals.find((p) => !p.locked) ?? this.over.start;
+    if (zone === this.over && !this.watching) spot = this.outOfHoles(spot);
 
     this.world = new World(0, 0, this.env);
     const old = this.player;
     const f = this.world.add({ name: old.name, team: PLAYER_TEAM, x: spot.x, y: spot.y, slots: old.slots, speed: this.pace() });
     Object.assign(f, { hp: old.hp, slot: old.slot, infected: old.infected, facing: old.facing, meter: old.meter });
     this.player = f;
+    if (this.watching) { // only a camera, so nothing can see or touch it
+      f.hidden = true;
+      this.world.fighters = [];
+    }
     for (const m of this.society.state.minds) {
       if (m.withPlayer !== 'follows' || zone !== this.over || !m.inside) continue;
       m.inside = null;
@@ -298,6 +321,7 @@ export class GameScene extends Phaser.Scene {
     }
     this.world.spares = (a, b) => {
       const [x, y] = [this.personOf(a), this.personOf(b)];
+      if (!x !== !y) return this.society.sly((x ?? y)!); // they leave the creature alone, and it leaves them alone
       return !!x && !!y && this.society.spares(x, y);
     };
     this.squad = new Squad();
@@ -311,7 +335,7 @@ export class GameScene extends Phaser.Scene {
     this.hosts.forEach((x) => x.destroy());
     this.hosts = [];
     if (zone.abyss) this.placeHosts();
-    if (zone.id.endsWith(':top')) this.callShip();
+    if (zone.id.endsWith(':top') && !this.dreaming) this.callShip();
     if (zone.id === 'void') this.hazards.enterVoid(spot);
     this.awake.clear();
     this.asleep.clear();
@@ -338,7 +362,7 @@ export class GameScene extends Phaser.Scene {
 
   /** Companions come through the door with you. Somebody you follow won't. */
   private bringFriends(to: Zone) {
-    if (!this.zone) return;
+    if (!this.zone || this.dreaming) return;
     for (const m of this.society.state.minds) {
       const e = this.awake.get(`c:${m.id}`);
       if (e) this.society.sync(m, e.me);
@@ -417,18 +441,19 @@ export class GameScene extends Phaser.Scene {
     return tower || (!key && !this.story.keyAt) || minds.some((m) => m.id === key && m.withPlayer);
   }
 
-  private contestantDied(id: string, at: Vec, by: Fighter | null = null, trace = true) {
+  private contestantDied(id: string, at: Vec, by: Fighter | null = null, trace = true, killer = by && this.personOf(by)) {
     if (this.story.fallen.includes(id)) return;
-    const here = this.awake.has(`c:${id}`);
+    const you = id === this.save.playerId;
+    const here = (you || this.awake.has(`c:${id}`)) && this.zone.id !== 'void';
     this.dismiss(`c:${id}`);
-    if (this.society.mind(id)) this.society.killed(id, by && this.personOf(by), by && weaponOf(by), at, here ? this.zone.id : 'over', trace);
+    if (you || this.society.mind(id)) this.society.killed(id, killer, killer && by ? weaponOf(by) : null, at, here ? this.zone.id : 'over', trace);
     this.layBodies();
     this.story.fallen.push(id);
     const who = this.save.config.contestants.find((c) => c.id === id)!;
     const left = this.alive();
     // The key stays on the body until somebody searches it. Without a body to reach, it falls somewhere safe.
     const { state } = this.society;
-    const spot = here && this.zone !== this.over ? at : this.outOfHoles(at);
+    const spot = here && this.zone !== this.over ? at : this.outOfHoles(this.over.hexes.at(at.x, at.y) ? at : this.over.arrive[this.over.hexes.locate(at.x, at.y).hex.index]);
     if (state.key === id && state.bodies.some((b) => b.id === id) && dist(spot, at) < 5) {
       this.say(here ? `${who.name} is dead. Something metal glints on the body. ${left} left.` : `${who.name} is dead. ${left} left.`);
     } else if (state.key === id) {
@@ -457,6 +482,11 @@ export class GameScene extends Phaser.Scene {
       const ruined = m.inside && this.story.ruins.includes(m.inside.split(':')[1]);
       if (ruined || this.white.some((q) => dist(q, m) < q.r) || this.deadAt(m) > 40) this.lose(m);
     }
+    if (this.watching) {
+      this.foes = 0;
+      if (this.alive() <= 1 && !this.told) this.lastOne();
+      return;
+    }
     if (this.dead()) {
       const step = this.doorstep();
       if (step && this.deadAt(step) > 0) {
@@ -471,6 +501,113 @@ export class GameScene extends Phaser.Scene {
     }
     const p = this.player;
     this.foes = [...this.awake.values()].filter((e) => e.spawn.kind !== 'contestant' && !e.me.hidden && dist(e.me, p) < NEAR_FOE && this.world.sees(p, e.me)).length;
+  }
+
+  /** Your mind is gone. One of three things happens, and two of them you get to watch. */
+  private crack() {
+    const p = this.player;
+    const how = this.zone.id === 'void' ? 'end' : BREAKS[Math.floor(Math.random() * BREAKS.length)];
+    if (this.bag.torch) this.bag.torch.held = false;
+    if (how === 'end') {
+      this.lost = { how, t: 0, dark: 0, still: 0, at: { x: this.player.x, y: this.player.y }, brain: null };
+      this.world.slay(p, 'mind');
+      this.die(undefined, 'mind');
+      return;
+    }
+    const begin = () => {
+      this.lost = { how, t: 0, dark: 0, still: 0, at: { x: this.player.x, y: this.player.y }, brain: null };
+      this.society.possess(how);
+      this.flavour(how === 'rampage' ? 'Something in you gives way. Your hands no longer listen to you. Everyone has to die.' : 'Something in you gives way. Your legs start running, and you can\'t make them stop.');
+    };
+    if (this.zone === this.over) begin();
+    else this.curtain(() => { this.enterZone('over', this.doorstep() ?? { ...this.mapSpot() }); begin(); }, () => {}); // nothing to see in here
+  }
+
+  /** Keeps count of how long it has been going on, and ends it when it has gone on long enough. */
+  private unravel() {
+    const { lost } = this;
+    const p = this.player;
+    if (!lost || p.state === 'dead') return;
+    lost.t += STEP;
+    if (this.zone.id === 'void') lost.dark += STEP;
+    // Walled in, there is nowhere to run.
+    lost.still = dist(p, lost.at) < 150 ? lost.still + STEP : 0;
+    if (!lost.still) lost.at = { x: p.x, y: p.y };
+    if (lost.dark < 5 && lost.t < (lost.how === 'run' ? 150 : 100) && (lost.how !== 'run' || lost.still < 15)) return;
+    this.world.slay(this.player, 'mind');
+    this.die(undefined, 'mind');
+  }
+
+  /** What you do while you aren't yourself. */
+  private lostIntent(): Intent {
+    const p = this.player;
+    const lost = this.lost!;
+    p.unbound = lost.how === 'run';
+    if (lost.brain?.me !== p) lost.brain = new Brain(p, 'aggressive');
+    const i = this.society.intent(this.save.playerId, this.world, lost.brain!, STEP, []);
+    this.aim = i.aim;
+    return i;
+  }
+
+  /** Nothing is left to watch, more or less. */
+  private lastOne() {
+    this.told = true;
+    const last = this.society.state.minds[0];
+    this.paused = true;
+    this.controls.release();
+    this.overlay(last ? `Only ${this.society.name(last.id)} is left` : 'Nobody is left', `Day ${this.day}, ${clockText(this.minutes)}. ${last ? 'All the others are dead.' : 'The place is quiet again.'}`,
+      button('Keep watching', () => this.resume(), 'primary'),
+      button('Save and quit', async () => { if (await this.saveNow()) this.quit(); }));
+  }
+
+  /** You are dead, and the others go on without you. */
+  private stayAsGhost(by: Fighter | undefined, killer: string | null, cause: Cause | undefined) {
+    const me = this.save.playerId;
+    const p = this.player;
+    const at = { x: p.x, y: p.y };
+    const spot = { ...this.mapSpot() };
+    if (this.story.hasKey) {
+      this.story.hasKey = false;
+      this.society.state.key = me;
+    }
+    for (const m of this.society.state.minds) this.society.part(m, null);
+    if (this.zone.id === 'void') this.swallowed(me, at);
+    else this.contestantDied(me, at, by ?? null, !(cause && BODILESS.includes(cause)), killer);
+    if (this.lost?.how === 'end') {
+      const body = this.society.state.bodies.find((b) => b.id === me);
+      if (body) Object.assign(body, { own: true, weapon: weaponOf(p) });
+    }
+    this.lost = this.society.self = null;
+    Object.assign(p, { hp: p.maxHp, infected: null });
+    if (this.bag.torch) Object.assign(this.bag.torch, { held: false, lit: 0 });
+    this.follow = null;
+    this.hud.overlay.replaceChildren();
+    this.curtain(() => this.enterZone('over', spot), () => this.resume());
+  }
+
+  /** The fog keeps whoever goes too far, and what is left of them turns up beside the hole in the white. */
+  private swallowed(id: string, at: Vec) {
+    const spot = this.boneSpot(id);
+    this.contestantDied(id, spot ?? at, null, !!spot);
+    const body = this.society.state.bodies.find((b) => b.id === id);
+    if (!body) return;
+    Object.assign(body, { bones: true, zone: 'over' });
+    this.layBodies();
+  }
+
+  /** Beside the hole, where it won't reach before the next morning. */
+  private boneSpot(id: string): Vec | null {
+    const rng = new Rng(this.save.seed, `bones:${id}`);
+    const holes = holesAt(this.over, this.day, DAY_END);
+    if (!holes.length) return null;
+    const hole = rng.pick(holes);
+    const a = rng.next() * Math.PI * 2;
+    for (let k = 0; k < 60; k++) {
+      const turn = a + (k % 2 ? 1 : -1) * k * 0.055;
+      const q = { x: Math.round(hole.x + Math.cos(turn) * (hole.r + 75)), y: Math.round(hole.y + Math.sin(turn) * (hole.r + 75)) };
+      if (this.over.hexes.at(q.x, q.y) && this.overEnv.standable(q.x, q.y) && !this.society.state.bodies.some((b) => b.id !== id && dist(b, q) < 80)) return q;
+    }
+    return null;
   }
 
   /** A contestant dies without a fight. */
@@ -538,6 +675,7 @@ export class GameScene extends Phaser.Scene {
       wet: p.depth > 0, fire: this.byFire(), torch: !!torch?.held && torch.lit > 0,
       foes: this.foes, dread: id === 'void' ? 2 : deep > 0 ? 1 : 0, haven: this.inHaven(),
     });
+    if (gone === 'mind') return this.crack();
     if (gone) {
       this.world.slay(p, gone);
       this.die(undefined, gone);
@@ -727,7 +865,9 @@ export class GameScene extends Phaser.Scene {
     this.ship = new Ship();
     this.pits = [];
     this.warned = 0;
-    this.scripted = false;
+    this.scripted = this.told = false;
+    this.lost = null;
+    this.follow = null;
     this.talkNext = null;
     this.cameras.main.flashEffect.reset(); // the white of the last death
     this.day = s.day;
@@ -737,7 +877,7 @@ export class GameScene extends Phaser.Scene {
     this.killed = new Set(s.killed);
     this.visited = new Set(s.visited);
     this.cures = s.player.cures;
-    const me = this.save.config.contestants.find((c) => c.id === this.save.playerId)!;
+    const me = this.save.config.contestants.find((c) => c.id === this.save.playerId) ?? { name: 'Spectator' };
     // A stand-in, so entering the zone has somebody to move.
     this.player = new World(0, 0).add({ name: me.name, team: PLAYER_TEAM, x: 0, y: 0, slots: s.player.slots });
     Object.assign(this.player, { hp: s.player.hp, slot: s.player.slot, infected: s.player.infected });
@@ -746,6 +886,8 @@ export class GameScene extends Phaser.Scene {
     this.gather(s);
     this.flavour('');
     this.enterZone(s.zone, { x: s.player.x, y: s.player.y });
+    if (!s.society) this.society.plot(this.save.seed);
+    this.updateHelp();
   }
 
   private async store() {
@@ -770,8 +912,70 @@ export class GameScene extends Phaser.Scene {
     return this.store();
   }
 
+  /** Midnight. Everything that changes overnight happens behind a black screen, and then you dream. */
   private endDay() {
-    if (this.day >= MAX_DAY) return;
+    if (this.day >= MAX_DAY || this.moving) return;
+    const day = this.day;
+    const { alive: before, bodies } = this.society.state;
+    // Older saves don't have last night's number.
+    const count = before ?? (day === 1 ? this.save.config.contestants.length : this.alive() + bodies.filter((b) => b.day === day).length);
+    this.paused = this.scripted = true;
+    this.mapOpen = false;
+    this.talkNext = null;
+    if (this.watching) {
+      let morning = () => {};
+      this.curtain(() => { morning = this.newDay(); }, () => {
+        this.scripted = false;
+        this.resume();
+        morning();
+        if (this.society.state.ask && this.alive() > 1) this.openLetter();
+      });
+      return;
+    }
+    this.curtain(() => {
+      const wake = this.newDay();
+      this.dream(true);
+      this.wakeUp = wake;
+    }, () => {
+      const left = this.alive();
+      this.talk(dreamLines(day, left, Math.max(0, count - left), hostsOf(this.save.config)), () => {
+        this.scripted = this.paused = true;
+        this.curtain(() => {
+          this.dream(false);
+          this.wakeUp?.();
+        }, () => {
+          this.scripted = false;
+          this.resume();
+          if (this.society.state.ask) this.openLetter();
+        });
+      });
+    });
+  }
+
+  /** Puts you on the tower with the masterminds, or takes you back to where you sleep. Nothing about it is real. */
+  private dream(on: boolean) {
+    this.game.canvas.classList.toggle('dream', on);
+    this.hud.clock.parentElement!.classList.toggle('dream', on);
+    this.dreaming = true;
+    const tower = [...this.over.buildings.values()].find((b) => b.kind === 'tower');
+    if (on) {
+      this.bed = [this.zone.id, { x: this.player.x, y: this.player.y }];
+      if (tower) this.enterZone(`in:${tower.id}:top`, 'down');
+      const cast = this.day > VANISH_DAY ? [] : hostsOf(this.save.config);
+      const p = this.player;
+      cast.forEach((c, i) => this.hosts.push(fitImage(this.add.image(p.x + (i - (cast.length - 1) / 2) * 80, p.y - 95, c.id), 60).setDepth(6)));
+      p.facing = this.aim = -Math.PI / 2;
+      this.cam = { x: p.x, y: p.y + 60 };
+      this.items.forEach((i) => i.label.destroy());
+      this.items = [];
+    } else {
+      if (this.bed) this.enterZone(...this.bed);
+      this.dreaming = false;
+    }
+  }
+
+  /** Overnight changes. Gives back what to say once you are awake. */
+  private newDay(): () => void {
     // Walled in underground: no fresh start, or every morning would begin somewhere without a way out.
     const buried = this.zone.id === 'tunnels' && this.tunnelsSealed();
     const [zone, at] = this.dawnSpot();
@@ -786,12 +990,17 @@ export class GameScene extends Phaser.Scene {
     }
     this.enterZone(zone, at);
     this.society.dawn(this.save.seed);
+    // The hole grows, and pushes the bones ahead of it.
+    for (const b of this.society.state.bodies) if (b.bones) Object.assign(b, this.boneSpot(b.id));
+    this.layBodies();
     this.doom();
-    if (!buried) this.checkpoint();
-    this.cameras.main.fadeIn(900);
-    this.say(buried ? `Day ${this.day}. It is still dark, and there is still no way out.` : `Day ${this.day}. You slept until 8:00 AM.`);
-    if (this.day === DOOM_DAY) this.flavour('The seven days are over. In the middle of the map, the land has begun to die, and it is spreading.');
-    if (this.society.state.ask) this.openLetter();
+    if (this.watching && this.save.playerId !== SPECTATOR) void this.saveNow(); // the morning you died on stays, in case you want it back
+    else if (!buried) this.checkpoint();
+    const morning = this.day;
+    return () => {
+      this.say(this.watching ? `Day ${morning}` : buried ? `Day ${morning}. It is still dark, and there is still no way out.` : `Day ${morning}. You slept until 8:00 AM.`);
+      if (morning === DOOM_DAY) this.flavour('The seven days are over. In the middle of the map, the land has begun to die, and it is spreading.');
+    };
   }
 
   /** Where you wake up: where you are, unless that place is about to be gone. */
@@ -835,12 +1044,12 @@ export class GameScene extends Phaser.Scene {
   private buildHud() {
     const make = (cls: string) => h('div', { class: cls });
     this.hud = {
-      clock: make('clock'), place: make('place'), sick: make('sick'), help: make('help'), slots: make('slots'), note: make('note'), flavour: make('flavour'), company: make('company'),
+      clock: make('clock'), place: make('place'), sick: make('sick'), help: make('help'), slots: make('slots'), note: make('note'), flavour: make('flavour'), company: make('company'), watch: make('watch'),
       hp: h('i'), guard: h('i'), hpText: h('span'), overlay: h('div'), food: h('i'), thirst: h('i'), mind: h('i'), temp: h('i'),
     };
     show(h('div', { class: 'hud' },
       this.hud.clock, this.hud.place, this.hud.sick, this.hud.company,
-      this.hud.help, this.hud.flavour,
+      this.hud.help, this.hud.flavour, this.hud.watch,
       h('div', { class: 'vitals' }, this.hud.hpText, h('div', { class: 'bar' }, this.hud.hp), h('div', { class: 'bar guard' }, this.hud.guard),
         h('div', { class: 'needs' }, ...([['food', 'Food'], ['thirst', 'Thirst'], ['mind', 'Mind'], ['temp', 'Temp']] as const).flatMap(([k, label]) => [
           h('span', {}, label), h('div', { class: `bar ${k}` }, this.hud[k])]))),
@@ -851,6 +1060,11 @@ export class GameScene extends Phaser.Scene {
   private updateHelp() {
     const { settings } = this.controls;
     const k = (a: Action) => bindingText(settings, a);
+    this.hud.clock.parentElement!.classList.toggle('watching', this.watching);
+    if (this.watching) {
+      this.hud.help.replaceChildren(...[`${k('up')}, ${k('left')}, ${k('down')}, ${k('right')}: look around`, 'Click a name: follow them', `${k('swap')}: follow the next one`, `${k('map')}: map, Esc: pause and save`, `${k('fast')}: move faster, ${k('skip')}: next morning (debug)`].map((t) => h('div', {}, t)));
+      return;
+    }
     const aiming = settings.aim === 'keys' ? `${k('aimUp')}, ${k('aimLeft')}, ${k('aimDown')}, ${k('aimRight')}: aim` : 'Mouse: aim';
     this.hud.help.replaceChildren(...[
       `${k('up')}, ${k('left')}, ${k('down')}, ${k('right')}: move`, aiming,
@@ -861,9 +1075,31 @@ export class GameScene extends Phaser.Scene {
     ].map((t) => h('div', {}, t)));
   }
 
-  private overlay(title: string, text: string, ...buttons: HTMLElement[]) {
+  private overlay(title: string, text: string, ...buttons: (HTMLElement | false)[]) {
     this.hud.overlay.replaceChildren(h('div', { class: 'overlay' }, h('h1', {}, title), h('p', {}, text), ...buttons));
     ui().querySelector<HTMLButtonElement>('.overlay button')?.focus();
+  }
+
+  /** Everything you have picked up and read so far. */
+  private openNotes() {
+    const read = this.society.state.notes.filter((n) => n.read);
+    this.hud.overlay.replaceChildren(h('div', { class: 'overlay scroll' }, h('h1', {}, 'Notes'),
+      ...read.map((n) => h('article', { class: 'paper' }, h('h2', {}, n.title), h('p', {}, n.text))), button('Back', () => this.pause(), 'primary')));
+    this.hud.overlay.querySelector('button')?.focus({ preventScroll: true });
+  }
+
+  private readNote(n: LoreNote) {
+    this.paused = this.scripted = true;
+    this.controls.release();
+    const close = () => {
+      this.talkNext = null;
+      this.scripted = false;
+      this.resume();
+    };
+    this.talkNext = close;
+    n.read = true;
+    this.hud.overlay.replaceChildren(h('div', { class: 'overlay reading' }, h('article', { class: 'paper' }, h('h2', {}, n.title), h('p', {}, n.text)), button('Put it back', close, 'primary')));
+    this.hud.overlay.querySelector('button')?.focus();
   }
 
   private pause() {
@@ -875,12 +1111,22 @@ export class GameScene extends Phaser.Scene {
       button('Resume', () => this.resume(), 'primary'),
       button('Save', async () => { if (await this.saveNow()) this.say('Saved'); }),
       button('Plan the day with Claude', () => this.openLetter()),
+      this.society.state.notes.some((n) => n.read) && button('Notes you found', () => this.openNotes()),
+      this.watching && this.save.playerId !== SPECTATOR && button(`Go back to day ${this.save.dayStart?.day ?? 1}, alive`, () => this.rewind()),
       button('Controls', () => {
         this.hud.overlay.replaceChildren(h('div', { class: 'overlay scroll' }, controlsView(() => {
           this.controls.reload();
           this.updateHelp();
           this.pause();
         })));
+      }),
+      button(`Debug items at the start: ${this.save.startItems === false ? 'off' : 'on'}`, () => {
+        this.toggleRing();
+        this.pause();
+      }),
+      !this.watching && button(`Debug enemy spawner: ${this.save.spawner ? 'on' : 'off'}`, () => {
+        this.save.spawner = !this.save.spawner;
+        this.pause();
       }),
       button('Save and quit', async () => { if (await this.saveNow()) this.quit(); }));
   }
@@ -942,7 +1188,7 @@ export class GameScene extends Phaser.Scene {
     const me = this.mapSpot();
     const map = svg('svg', { viewBox: box, class: 'map', role: 'group', 'aria-label': 'Map' },
       ...hexes.map((q) => {
-        const seen = this.visited.has(q.index);
+        const seen = this.watching || this.visited.has(q.index);
         const pts = Array.from({ length: 6 }, (_, i) => {
           const a = ((i * 60 - 30) * Math.PI) / 180;
           return `${q.x + Math.cos(a) * outer},${q.y + Math.sin(a) * outer}`;
@@ -953,6 +1199,7 @@ export class GameScene extends Phaser.Scene {
           svg('text', { transform: `translate(${q.x} ${q.y}) scale(${size})` }, name));
         const go = () => {
           this.resume();
+          this.follow = null;
           this.travel('over', this.over.arrive[q.index]);
         };
         g.addEventListener('click', go);
@@ -961,22 +1208,76 @@ export class GameScene extends Phaser.Scene {
       }),
       ...(this.dead() ? [svg('circle', { cx: this.dead()!.x, cy: this.dead()!.y, r: this.dead()!.r, fill: DEAD_GROUND, opacity: 0.85, 'pointer-events': 'none' })] : []),
       ...(this.story.gate ? [] : [...this.over.sealed].filter((i) => this.visited.has(i) || this.touchedWall).map((i) => svg('circle', { cx: hexes[i].x, cy: hexes[i].y, r: inner * 0.94, fill: 'none', stroke: '#7fe0ff', 'stroke-width': 130 * size, 'pointer-events': 'none' }))),
-      svg('circle', { cx: me.x, cy: me.y, r: 330 * size, fill: '#c8473a', stroke: '#fff', 'stroke-width': 110 * size }));
+      ...(this.watching ? this.society.state.minds.map((m) => {
+        const g = svg('g', { class: 'jump', tabindex: 0, role: 'button', 'aria-label': `Follow ${this.society.name(m.id)}` },
+          svg('title', {}, `${this.society.name(m.id)}: ${this.society.status(m)}`),
+          svg('circle', { cx: m.x, cy: m.y, r: 330 * size, fill: m.mad ? '#a03bd0' : '#e0a13c', stroke: '#14110f', 'stroke-width': 90 * size }),
+          svg('text', { class: 'name', transform: `translate(${m.x} ${m.y - 800 * size}) scale(${size * 0.62})` }, this.society.name(m.id)));
+        const go = () => {
+          this.resume();
+          this.watch(m.id);
+        };
+        g.addEventListener('click', go);
+        g.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Enter') go(); });
+        return g;
+      }) : []),
+      svg('circle', { cx: me.x, cy: me.y, r: (this.watching ? 210 : 330) * size, fill: '#c8473a', stroke: '#fff', 'stroke-width': 110 * size, 'pointer-events': 'none' }));
     this.hud.overlay.replaceChildren(h('div', { class: 'overlay' }, h('h1', {}, 'Map'),
-      map as unknown as HTMLElement, h('p', { class: 'dim' }, 'The red dot is you. Click a biome to jump there (debug).'),
+      map as unknown as HTMLElement, h('p', { class: 'dim' }, this.watching ? 'The red dot is where you are looking. Click a person to follow them, or a biome to look there.' : 'The red dot is you. Click a biome to jump there (debug).'),
       button('Close', () => this.resume(), 'primary')));
     ui().querySelector<HTMLButtonElement>('.overlay > button')?.focus();
   }
 
   // ---------- play ----------
 
+  /** Keeps the camera on somebody. */
+  private watch(id: string) {
+    const m = this.society.mind(id);
+    if (!m) return;
+    this.follow = id;
+    const far = dist(m, this.player) > 1200;
+    Object.assign(this.player, { x: m.x, y: m.y });
+    if (far) this.cam = { x: m.x, y: m.y };
+    this.wakeT = 0;
+  }
+
+  private watchNext() {
+    const { minds } = this.society.state;
+    if (minds.length) this.watch(minds[(minds.findIndex((m) => m.id === this.follow) + 1) % minds.length].id);
+  }
+
+  /** Moves the camera of somebody who only watches, instead of a body. */
+  private drift() {
+    const c = this.controls;
+    const p = this.player;
+    const axis = (neg: Action, pos: Action) => Number(c.held(pos)) - Number(c.held(neg));
+    const [x, y] = [axis('left', 'right'), axis('up', 'down')];
+    if (x || y) this.follow = null;
+    const m = this.follow ? this.society.mind(this.follow) : null;
+    if (!m) this.follow = null;
+    const at = m && (this.awake.get(`c:${m.id}`)?.me ?? m);
+    if (at) return void Object.assign(p, { x: at.x, y: at.y });
+    const k = ((this.fast ? 3 : 1) * GHOST_SPEED * STEP) / (Math.hypot(x, y) || 1);
+    const to = { x: p.x + x * k, y: p.y + y * k };
+    if (this.over.hexes.locate(to.x, to.y).out < Math.max(EDGE.void, this.over.hexes.locate(p.x, p.y).out)) Object.assign(p, to);
+  }
+
   private swap() {
+    if (this.watching || this.lost) return;
     this.world.switchTo(this.player, 1 - this.player.slot);
   }
 
   private onPress(action: Action) {
     if (this.mapOpen) {
       if (action === 'map') this.resume();
+      return;
+    }
+    if (this.lost) return; // you aren't in charge anymore
+    if (this.watching) {
+      if (action === 'map') this.openMap();
+      else if (action === 'swap') this.watchNext();
+      else if (action === 'skip') this.endDay();
+      else if (action === 'fast') this.fast = !this.fast;
       return;
     }
     if (action === 'thrust' || action === 'slash') this.pressed = action;
@@ -1004,8 +1305,8 @@ export class GameScene extends Phaser.Scene {
       this.player.speed = this.pace();
       this.say(this.fast ? 'Super speed on (debug)' : 'Super speed off');
     } else if (action === 'spawner') {
-      this.spawning = !this.spawning;
-      this.say(this.spawning ? 'Enemy spawner on' : 'Enemy spawner off');
+      this.save.spawner = !this.save.spawner;
+      this.say(this.save.spawner ? 'Enemy spawner on' : 'Enemy spawner off');
     }
   }
 
@@ -1043,6 +1344,7 @@ export class GameScene extends Phaser.Scene {
 
   /** Something here to use with the pick up key, besides items and doors. */
   private nearby(): { text: string; use: () => void } | null {
+    if (this.lost) return null;
     const p = this.player;
     const { lever, fires } = this.zone;
     if (lever && !this.story.gate && dist(lever, p) < 60) {
@@ -1064,9 +1366,11 @@ export class GameScene extends Phaser.Scene {
           state.key = this.story.keyAt = null;
           this.story.hasKey = true;
         }
-        this.flavour(`${!body.weapon ? `${name}. No person did this.` : `${name}. ${body.weapon === 'fists' ? 'Beaten to death with bare hands.' : `Killed with a ${body.weapon}.`}${body.by === this.save.playerId ? ' You remember.' : ''}`}${key ? ' You find the key to the tower in their pocket.' : ''}`);
+        this.flavour(`${body.bones ? `A skull, in ${name}'s clothes. But they ran into the fog, far away from here\u2026` : body.own ? `${name}. Seems they took their own life\u2026` : !body.weapon ? `${name}. No person did this.` : `${name}. ${body.weapon === 'fists' ? 'Beaten to death with bare hands.' : `Killed with a ${body.weapon}.`}${body.by === this.save.playerId ? ' You remember.' : ''}`}${key ? ' You find the key to the tower in their pocket.' : ''}`);
       } };
     }
+    const note = this.zone === this.over && state.notes.find((n) => n.x !== null && !n.read && dist({ x: n.x, y: n.y! }, p) < 60);
+    if (note) return { text: `read: ${note.title}`, use: () => this.readNote(note) };
     const { torch, canteen } = this.bag;
     if (torch && torch.lit < TORCH_TIME - 15 && fires.some((f) => dist(f, p) < 80)) {
       return { text: 'light your torch', use: () => {
@@ -1150,6 +1454,25 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
+  /** Puts the debug items around the start, or leaves them out. The others can't find them either then. */
+  private placeRing() {
+    const { over } = this;
+    over.loot = over.loot.filter((l) => !this.ring.includes(l));
+    if (this.save.startItems !== false) over.loot.push(...this.ring);
+  }
+
+  private toggleRing() {
+    this.save.startItems = this.save.startItems === false;
+    this.placeRing();
+    if (this.zone !== this.over) return;
+    this.items = this.items.filter((i) => {
+      const gone = !!i.id?.startsWith('start.');
+      if (gone) i.label.destroy();
+      return !gone;
+    });
+    if (this.save.startItems) for (const l of this.ring) if (!this.taken.has(l.id)) this.addItem(l.item, null, l, l.id);
+  }
+
   private addItem(item: LootId, slot: Slot | null, at: Vec, id: string | null, drop: Pickup | null = null) {
     this.items.push({
       id, item, slot, x: at.x, y: at.y, drop,
@@ -1227,6 +1550,7 @@ export class GameScene extends Phaser.Scene {
     const e = wake(this.world, s, () => rng.next(), 'fists');
     e.me.slots = m.slots;
     e.me.hp = m.hp;
+    e.me.unbound = m.mad === 'run';
     this.world.switchTo(e.me, m.slots[1] && m.slots[1].ammo > 0 ? 1 : 0);
     this.enlist(e);
   }
@@ -1234,7 +1558,7 @@ export class GameScene extends Phaser.Scene {
   /** Sends every enemy after whoever is closest, and keeps it there until it loses them. */
   private pickPrey() {
     const p = this.player;
-    const people = [...this.awake.values()].filter((e) => e.spawn.kind === 'contestant' && e.me.state !== 'dead').map((e) => e.me);
+    const people = [...this.awake.values()].filter((e) => e.spawn.kind === 'contestant' && e.me.state !== 'dead' && !this.society.sly(e.spawn.id.slice(2))).map((e) => e.me);
     if (p.state !== 'dead' && !p.hidden) people.push(p);
     for (const [key, e] of this.awake) {
       const b = e.brain;
@@ -1273,7 +1597,7 @@ export class GameScene extends Phaser.Scene {
       minutes: () => this.minutes,
       player: () => {
         const p = this.player;
-        return { id: this.save.playerId, x: p.x, y: p.y, zone: this.zone.id, alive: p.state !== 'dead', hidden: p.hidden, weapon: weaponOf(p) };
+        return { id: this.save.playerId, x: p.x, y: p.y, zone: this.zone.id, alive: p.state !== 'dead' && !this.watching, hidden: p.hidden, weapon: weaponOf(p) };
       },
       story: () => this.story,
       taken: () => this.taken,
@@ -1282,13 +1606,28 @@ export class GameScene extends Phaser.Scene {
       refuge: (p) => this.refuge(p),
       fighter: (id) => this.awake.get(`c:${id}`)?.me ?? null,
       threat: (id) => this.threatTo(id),
+      prey: () => [...this.packs].filter(([, q]) => q.brains.some((b) => b.alert && b.me.state !== 'dead')).flatMap(([id]) => {
+        const f = this.world.get(id);
+        const who = f && f.state !== 'dead' && this.personOf(f);
+        return who ? [who] : [];
+      }),
+      stepIn: (id, other) => this.steppedIn(id, other),
       creature: (m) => this.creatureBy(m),
       shout: (id, text) => this.shout(id, text),
       tell: (text) => this.say(text),
       died: (id, at) => this.contestantDied(id, at),
       approach: (id, step) => this.visitedBy(id, step),
       openGate: (id) => this.dropWall(`Somewhere far away, a wall of light flickers and falls. ${this.society.name(id)} got to the switch first.`),
+      lost: (id) => {
+        const m = this.society.mind(id);
+        if (!m) return;
+        const { name } = this.society.who(id);
+        this.swallowed(id, { x: m.x, y: m.y });
+        this.say(`${name} ran into the fog and is gone. ${this.alive()} left.`);
+      },
     });
+    this.society.settleNotes(this.save.seed);
+    this.eventT = 12;
   }
 
   private dropWall(text: string) {
@@ -1300,12 +1639,13 @@ export class GameScene extends Phaser.Scene {
 
   /** The closest enemy that is after them, or after you while they stand with you. */
   private threatTo(id: string): Fighter | null {
-    const me = this.awake.get(`c:${id}`)?.me;
+    const you = id === this.save.playerId;
+    const me = you ? this.player : this.awake.get(`c:${id}`)?.me;
     const m = this.society.mind(id);
-    if (!me || !m) return null;
+    if (!me || (!m && !you)) return null;
     const packs = [this.packs.get(me.id)];
-    const relation = m.bonds[this.save.playerId]?.relation;
-    if ((m.withPlayer || relation === 'ally' || relation === 'friendly') && dist(me, this.player) < 450) packs.push(this.squad);
+    const relation = m?.bonds[this.save.playerId]?.relation;
+    if ((m?.withPlayer || relation === 'ally' || relation === 'friendly') && dist(me, this.player) < 450) packs.push(this.squad);
     return packs.flatMap((q) => q?.brains ?? []).filter((b) => b.alert && b.me.state !== 'dead' && dist(b.me, me) < 450)
       .sort((a, b) => dist(a.me, me) - dist(b.me, me))[0]?.me ?? null;
   }
@@ -1335,25 +1675,41 @@ export class GameScene extends Phaser.Scene {
   /** Puts the dead where they fell. */
   private layBodies() {
     this.remains.forEach((r) => r.parts.forEach((x) => x.destroy()));
-    this.remains = this.society.state.bodies.filter((b) => b.zone === this.zone.id).map((body) => ({ body, parts: [
+    this.remains = this.society.state.bodies.filter((b) => b.zone === this.zone.id).map((body) => ({ body, parts: body.bones ? this.bones(body) : [
       this.add.ellipse(body.x, body.y + 10, 74, 40, 0x6b1512, 0.75).setDepth(1.5),
       fitImage(this.add.image(body.x, body.y, body.id), 52).setDepth(4).setRotation(1.5).setTint(0x9a8f8f),
       this.add.text(body.x, body.y + 30, this.society.name(body.id), { fontSize: '12px', color: '#b9a9a0', stroke: '#000', strokeThickness: 3, resolution: 2 }).setOrigin(0.5, 0).setDepth(4),
     ] }));
   }
 
+  /** A skull on top of what they were wearing. */
+  private bones(body: Body): Phaser.GameObjects.GameObject[] {
+    const clothes = fitImage(this.add.image(body.x, body.y + 2, body.id), 60).setDepth(4).setTint(0xb8b2ac);
+    const { width, height } = clothes;
+    clothes.setCrop(0, height * 0.52, width, height * 0.48).setAngle(8);
+    const skull = this.add.graphics().setDepth(4.1);
+    drawSkull(skull, body.x, body.y - 9);
+    return [clothes, skull, this.add.text(body.x, body.y + 34, this.society.name(body.id), { fontSize: '12px', color: '#b9a9a0', stroke: '#000', strokeThickness: 3, resolution: 2 }).setOrigin(0.5, 0).setDepth(4)];
+  }
+
   private nearestPerson(): Mind | null {
-    const near = [...this.awake].filter(([k, e]) => k.startsWith('c:') && e.me.state !== 'dead' && dist(e.me, this.player) < TALK_RANGE)
+    const near = [...this.awake].filter(([k, e]) => k.startsWith('c:') && e.me.state !== 'dead' && dist(e.me, this.player) < (this.society.run(this.society.mind(k.slice(2))!).foe === this.save.playerId ? SHOUT_RANGE : TALK_RANGE))
       .sort((a, b) => dist(a[1].me, this.player) - dist(b[1].me, this.player))[0];
-    const m = near && this.society.mind(near[0].slice(2));
-    return m && this.society.run(m).foe !== this.save.playerId ? m : null;
+    return (near && this.society.mind(near[0].slice(2))) ?? null;
   }
 
   private approachPerson() {
     const m = this.nearestPerson();
     if (!m) return;
     const { at, other } = this.society.mood(m);
+    if (at === 'mad') return this.unreachable(m);
     if (at === 'busy') return this.society.brush(m); // no time for a talk, and the fight goes on
+    if (at === 'you_attacked' || at === 'attacking_you') {
+      if (this.player.state === 'dead') return;
+      if (this.society.run(m).deaf === this.save.playerId) return this.society.say(m, 'threat'); // you had your chance
+      const b = this.society.run(m).before?.bond ?? m.bonds[this.save.playerId];
+      return this.converse(m, m.talk[at] ? m.talk : sceneOf(at, this.society.nerve(m), b), '', at);
+    }
     if (this.player.state !== 'idle') return;
     if (at === 'start') {
       // The built-in talk follows how they feel about you right now, not how they felt this morning.
@@ -1363,11 +1719,30 @@ export class GameScene extends Phaser.Scene {
     this.converse(m, m.talk[at] ? m.talk : sceneOf(at, this.society.nerve(m), other ? m.bonds[other] : undefined), '', at, other);
   }
 
+  /** Talking to somebody who has lost their mind. */
+  private unreachable(m: Mind) {
+    if (this.player.state === 'dead') return;
+    const text = m.mad === 'rampage' ? 'You can\'t seem to communicate with them. They seem hell-bent on killing everything they see.'
+      : m.mad === 'run' ? 'They pay you no heed. Their eyes look crazed.' : 'They look right through you, as if you had already left.';
+    this.talk([{ who: null, text }], () => {
+      this.scripted = false;
+      this.resume();
+    });
+  }
+
   /** Somebody walks up to you. They wait until you have a moment. */
   private visitedBy(id: string, step: Step) {
     const m = this.society.mind(id);
-    if (!m || this.paused || this.moving || this.foes > 0 || this.player.state !== 'idle' || !this.awake.has(`c:${id}`)) return false;
+    if (!m || this.lost || this.paused || this.moving || this.foes > 0 || this.player.state !== 'idle' || !this.awake.has(`c:${id}`)) return false;
     this.converse(m, step.talk ?? opener(m, step.about, this.day, { has: this.story.hasKey, known: this.story.hasKey && m.holder === this.save.playerId }), step.talk ? '' : step.line);
+    return true;
+  }
+
+  /** Somebody comes between you and whoever you are attacking. */
+  private steppedIn(id: string, other: string) {
+    const m = this.society.mind(id);
+    if (!m || this.paused || this.moving || this.player.state === 'dead' || !this.awake.has(`c:${id}`)) return false;
+    this.converse(m, m.talk.stepping_in ? m.talk : sceneOf('stepping_in', this.society.nerve(m)), '', 'stepping_in', other);
     return true;
   }
 
@@ -1381,20 +1756,25 @@ export class GameScene extends Phaser.Scene {
     const me = this.save.playerId;
     this.paused = this.scripted = true;
     this.controls.release();
+    const heated = entry === 'you_attacked' || entry === 'attacking_you';
+    let ignored = entry === 'stepping_in'; // until you give in
     const close = () => {
       this.scripted = false;
       this.resume();
+      if (ignored && other) society.defied(m, other);
     };
+    const fighting = () => heated && society.run(m).foe === me;
+    const leave = () => (fighting() ? '(Keep fighting)' : '(Leave)');
     const page = (says: string, final: [string, () => void][]) => {
       // Long speeches come a page at a time, and the answers wait for the last one.
       const [now, ...rest] = pagesOf(says);
-      const answers: typeof final = rest.length ? [['Continue', () => page(rest.join('\n\n'), final)], ['(Leave)', close]] : final;
+      const answers: typeof final = rest.length ? [['Continue', () => page(rest.join('\n\n'), final)], [leave(), close]] : final;
       this.talkNext = answers[answers.length - 1][1];
       this.hud.overlay.replaceChildren(h('div', { class: 'talk choices' }, h('div', { class: 'dialogue' }, h('img', { src: portraitOf(who), alt: '' }),
         h('div', { class: 'grow' }, h('h2', {}, who.name), h('p', { class: 'says' }, now), h('div', { class: 'answers' }, ...answers.map(([text, go]) => button(text, go)))))));
       this.hud.overlay.querySelector('button')?.focus();
     };
-    const last = (says: string) => page(says, [['Leave', close]]);
+    const last = (says: string) => page(says, [[fighting() ? 'Keep fighting' : 'Leave', close]]);
     const tag = (how: 'follows' | 'leads') => {
       const { yes, line } = society.tag(m.id, how);
       if (yes) this.say(how === 'follows' ? `${who.name} is following you` : `You are tagging along with ${who.name}`);
@@ -1406,7 +1786,8 @@ export class GameScene extends Phaser.Scene {
         const food = FOOD_IDS.find((f) => this.bag.foods[f]);
         if (o.act === 'give_food' && !food) return null;
         if (o.act === 'give_key' && !this.story.hasKey) return null;
-        return [say(o.say), () => {
+        const sort = o.act === 'calm' ? '[Persuade] ' : o.act === 'scare' ? '[Intimidate] ' : '';
+        return [sort + say(o.say), () => {
           society.answer(m, name, i, talk);
           let to = o.to;
           if (o.act === 'give_food') {
@@ -1431,7 +1812,18 @@ export class GameScene extends Phaser.Scene {
             if (yes) this.say(asked ? `${who.name} is your ally now` : `${who.name} leaves ${foe} alone`);
             to = yes ? o.to : o.found;
             if (!to) return last(asked ? (yes ? 'Then let\'s go!' : 'I don\'t want your help.') : yes ? 'Fine. I\'m done here.' : 'No. Stay out of this.');
+          } else if (heated && (o.act === 'calm' || o.act === 'stand_down' || o.act === 'scare')) {
+            const scare = o.act === 'scare';
+            const yes = scare ? society.scare(m) : society.calm(m, o.needs);
+            this.say(yes ? `${who.name} ${scare ? 'backs off' : 'stops fighting you'}` : `${who.name} isn't having it`);
+            to = yes ? o.to : o.found;
+            if (!to) return last(yes ? 'Fine. We\'re done here.' : 'No.');
+          } else if (o.act === 'back_down' && ignored && other) {
+            ignored = false;
+            society.backDown(m, other);
+            this.say(`You let ${foe} go`);
           } else if (o.act === 'fight') {
+            ignored = false;
             society.provoke(m, me);
             return close();
           }
@@ -1439,7 +1831,7 @@ export class GameScene extends Phaser.Scene {
           else close();
         }];
       }).filter((x): x is [string, () => void] => !!x);
-      if (name === entry && !other) {
+      if (name === entry && !other && !heated) {
         if (!this.story.hasKey && !society.state.tower) {
           answers.push(['Do you know who has the tower key?', () => {
             const { line, gives } = society.askKey(m);
@@ -1463,11 +1855,149 @@ export class GameScene extends Phaser.Scene {
           }]);
         }
       }
-      page(say(name === entry && greeting ? greeting : node.says), [...answers, ['(Leave)', close]]);
+      page(say(name === entry && greeting ? greeting : node.says), [...answers, [leave(), close]]);
     };
-    society.chat(m);
+    if (!heated && !ignored) society.chat(m);
     if (entry === 'first_creature') m.shaken = null;
     open(entry);
+  }
+
+  // ---------- events ----------
+
+  /** Now and then, somewhere that fits, you walk in on the others. */
+  private maybeEvent() {
+    this.eventT -= TICK;
+    if (this.watching || this.lost) return;
+    const p = this.player;
+    if (this.eventT > 0 || this.zone !== this.over || this.foes > 0 || p.state !== 'idle' || p.hidden || this.story.ship) return;
+    if (this.society.state.minds.some((m) => this.society.run(m).foe === this.save.playerId)) return;
+    const { x0, y0, x1, y1 } = this.view();
+    const e = this.society.eventAt(p, (m) => !m.inside && m.x > x0 - 60 && m.x < x1 + 60 && m.y > y0 - 60 && m.y < y1 + 60);
+    if (!e) return;
+    const open = (q: Vec) => this.env.standable(q.x, q.y, 4) && this.env.depth(q.x, q.y) === 0 && !this.pits.some((c) => dist(c, q) < c.r + 40)
+      && !this.white.some((c) => dist(c, q) < c.r + 80) && this.deadAt(q, 5) <= 0 && ![...this.awake.values()].some((x) => dist(x.me, q) < 45);
+    const stage = stageAt(p, e.cast.length, open, (a, b) => this.env.clear(a, b), this.aim);
+    if (!stage) {
+      this.eventT = 3; // no room here
+      return;
+    }
+    this.eventT = EVENT_GAP;
+    this.society.state.events = this.society.state.events.filter((x) => x !== e);
+    this.playEvent(e, stage);
+  }
+
+  /** Fades out, does something nobody should see, and fades back in. */
+  private curtain(change: () => void, then: () => void) {
+    this.moving = true;
+    this.controls.release();
+    const cam = this.cameras.main;
+    cam.fadeOut(260);
+    cam.once('camerafadeoutcomplete', () => {
+      change();
+      this.draw();
+      cam.fadeIn(320);
+      this.moving = false;
+      then();
+    });
+  }
+
+  /** Puts a contestant somewhere else, as if they had walked there. */
+  private moveTo(m: Mind, at: { x: number; y: number; inside: string | null }) {
+    const e = this.awake.get(`c:${m.id}`);
+    if (e) this.society.sync(m, e.me);
+    this.dismiss(`c:${m.id}`);
+    this.society.moved(m);
+    Object.assign(m, at);
+  }
+
+  private playEvent(e: GameEvent, { middle, spots }: { middle: Vec; spots: Vec[] }) {
+    const { society } = this;
+    const before = new Map<string, { x: number; y: number; inside: string | null }>();
+    const said: string[] = [];
+    const fights: Result[] = [];
+    this.paused = this.scripted = true;
+    this.mapOpen = false;
+    this.talkNext = null;
+    const finish = () => {
+      this.talkNext = null;
+      this.hud.overlay.replaceChildren();
+      society.recall(e, said);
+      this.curtain(() => {
+        const stay = new Set(fights.flatMap((f) => [f.who, f.to]));
+        for (const [id, at] of before) {
+          const m = society.mind(id);
+          if (m && !stay.has(id)) this.moveTo(m, at);
+        }
+        this.cam = { x: this.player.x, y: this.player.y };
+      }, () => {
+        this.scripted = false;
+        this.resume();
+        for (const f of fights) society.clash(f.who, f.to!);
+      });
+    };
+    const show = (who: Character | null, text: string, answers: [string, () => void][]) => {
+      this.talkNext = answers.length === 1 ? answers[0][1] : null; // Escape never chooses for you
+      this.hud.overlay.replaceChildren(h('div', { class: 'talk choices' }, h('div', { class: 'dialogue' }, who && h('img', { src: portraitOf(who), alt: '' }),
+        h('div', { class: 'grow' }, who && h('h2', {}, who.name), h('p', { class: 'says' }, text), h('div', { class: 'answers' }, ...answers.map(([t, go]) => button(t, go)))))));
+      this.hud.overlay.querySelector('button')?.focus();
+    };
+    const open = (n: EventNode) => {
+      const options = n.options.map((o): [string, () => void] => [o.say, () => {
+        said.push(o.say);
+        const next = o.to ? e.scene[o.to] : null;
+        if (next) open(next);
+        else finish();
+      }]);
+      const pages = n.lines.flatMap((l) => pagesOf(l.says).map((text) => ({ who: l.who, text })));
+      const line = (i: number) => {
+        const { who, text } = pages[i];
+        const last = i === pages.length - 1;
+        const after = () => {
+          n.then.forEach((t) => this.happen(t, fights));
+          finish();
+        };
+        show(who ? society.who(who) : null, text, !last ? [['Continue', () => line(i + 1)]] : options.length ? options : [['Continue', after]]);
+      };
+      if (options.length) n.then.forEach((t) => this.happen(t, fights));
+      if (pages.length) line(0);
+      else if (options.length) show(null, '\u2026', options);
+      else {
+        n.then.forEach((t) => this.happen(t, fights));
+        finish();
+      }
+    };
+    this.curtain(() => {
+      e.cast.forEach((id, i) => {
+        const m = society.mind(id)!;
+        const f = this.awake.get(`c:${id}`)?.me;
+        before.set(id, f && !m.inside ? { x: f.x, y: f.y, inside: null } : { x: m.x, y: m.y, inside: m.inside });
+        this.moveTo(m, { ...spots[i], inside: null });
+        this.wakePerson({ id: `c:${id}`, ...spots[i], kind: 'contestant' });
+        this.awake.get(`c:${id}`)!.me.facing = angleTo(spots[i], e.cast.length > 1 ? middle : this.player);
+      });
+      this.player.facing = this.aim = angleTo(this.player, middle);
+      this.cam = { x: (this.player.x + middle.x) / 2, y: (this.player.y + middle.y) / 2 + 90 };
+    }, () => open(e.scene.start));
+  }
+
+  /** What a scene does to the people in it. Fights wait until it is over. */
+  private happen(t: Result, fights: Result[]) {
+    const { society } = this;
+    const m = society.mind(t.who);
+    if (!m) return; // already dead
+    const b = t.to ? m.bonds[t.to] : undefined;
+    const f = this.awake.get(`c:${t.who}`)?.me;
+    if (t.do === 'bond' && b) nudge(b, t.effect);
+    else if (t.do === 'ally' && t.to) {
+      society.ally(m, t.to);
+      const o = society.mind(t.to);
+      if (o) society.ally(o, m.id);
+    } else if (t.do === 'fight' && b) fights.push(t);
+    else if (t.do === 'hurt' && f) {
+      f.hp = m.hp = Math.max(8, f.hp - 35);
+      this.float(f.x, f.y, '-35', '#ffffff');
+      if (b) nudge(b, { trust: -30, aggression: 25, attachment: -10 });
+    } else if (t.do === 'kill' && f) this.contestantDied(t.who, { x: f.x, y: f.y }, (t.to && this.awake.get(`c:${t.to}`)?.me) || null);
   }
 
   /** The morning prompt for Claude. */
@@ -1485,9 +2015,10 @@ export class GameScene extends Phaser.Scene {
     };
     this.talkNext = close;
     this.hud.overlay.replaceChildren(letterView({
-      state: this.society.state, config: this.save.config, player: this.save.playerId, day: this.day, close,
+      state: this.society.state, config: this.save.config, player: this.watching ? null : this.save.playerId, day: this.day, close, places: placesOf(this.over, this.story.gate),
       used: (reply) => {
         this.society.replanned();
+        this.society.settleNotes(this.save.seed);
         // Dying brings you back to this morning, and the plans should still be there.
         const { dayStart } = this.save;
         if (dayStart?.society && dayStart.day === this.day) applyReply(dayStart.society, reply, this.day);
@@ -1592,12 +2123,14 @@ export class GameScene extends Phaser.Scene {
     const inVoid = this.zone.id === 'void';
     if (p.state !== 'dead') {
       // Time stands still in the void, or a new day could begin there with no way out.
-      if (!inVoid) this.minutes += STEP * MINUTES_PER_SECOND;
+      if (!inVoid) this.minutes += STEP * CLOCK;
+      if (this.lost) this.minutes = Math.min(this.minutes, DAY_END - 1); // no morning comes for you
       if (this.minutes >= DAY_END) {
         this.endDay();
         return;
       }
-      this.explore();
+      if (this.watching) this.drift();
+      else this.explore();
       this.wakeT -= STEP;
       if (this.wakeT <= 0) {
         this.wakeT = 0.25;
@@ -1616,18 +2149,19 @@ export class GameScene extends Phaser.Scene {
       this.spawnT -= STEP;
       if (this.spawnT <= 0) {
         this.spawnT = SPAWN_EVERY;
-        if (this.spawning && !inVoid) this.spawnTest();
+        if (this.save.spawner && !inVoid && !this.watching) this.spawnTest();
       }
       if (this.story.ship && !inVoid) {
         const { story } = this;
-        const landed = this.ship.step(STEP, this.over, this.zone === this.over ? p : null, new Set(story.ruins), !!story.opened);
+        const landed = this.ship.step(STEP, this.over, this.zone === this.over && !this.watching ? p : null, new Set(story.ruins), !!story.opened);
         const aimed = this.ship.blasts.find((b) => b.id && b.t < STEP * 1.5 && this.zone.id.startsWith(`in:${b.id}:`));
         if (aimed) this.say('The ceiling is starting to glow. Get out!');
         landed.forEach((b) => this.land(b));
       }
-      this.survive();
+      if (this.lost) this.unravel();
+      else if (!this.watching) this.survive();
       // In the oasis nothing can touch you, and nothing remembers you.
-      p.hidden = this.zone === this.over && this.inHaven();
+      p.hidden = this.watching || (this.zone === this.over && this.inHaven());
       if (p.depth > 0 && this.society.state.stains.length) {
         this.society.state.stains = [];
         this.say('The water washes the blood off you');
@@ -1644,6 +2178,7 @@ export class GameScene extends Phaser.Scene {
         if (gone) i.label.destroy();
         return !gone;
       });
+      if (!this.paused) this.maybeEvent();
       if (this.paused) return; // somebody started talking to you
     }
     this.pullAlong();
@@ -1653,7 +2188,7 @@ export class GameScene extends Phaser.Scene {
       const target = prey.get(id);
       if (target) q.coordinate(target, STEP);
     }
-    const intents = new Map<number, Intent>([[this.player.id, this.playerIntent()]]);
+    const intents = new Map<number, Intent>(this.watching ? [] : [[this.player.id, this.lost && this.society.self ? this.lostIntent() : this.playerIntent()]]);
     const { shadow } = this.hazards;
     for (const [id, q] of this.packs) {
       const target = prey.get(id);
@@ -1787,11 +2322,20 @@ export class GameScene extends Phaser.Scene {
   }
 
   private die(by?: Fighter, cause?: Cause) {
+    if (this.watching) return;
+    const killer = (by && this.personOf(by)) ?? null; // they may be long gone when you decide
     const w = by && weaponOf(by);
-    const text = cause ? DEATHS[cause]
+    const { lost } = this;
+    const plain = cause ? DEATHS[cause]
       : by ? `${by.species === 'mastermind' || by.species === 'contestant' ? '' : 'The '}${by.name}${w && w !== 'fists' ? ` with the ${w}` : ''} got you at ${clockText(this.minutes)}.` : `Something got you at ${clockText(this.minutes)}.`;
+    // If your mind went first, that is the story to tell.
+    const text = !lost ? plain
+      : lost.how === 'end' ? 'Your mind gave out, and you took your own life.'
+      : lost.how === 'run' ? `Your mind gave out, and you ran. ${this.zone.id === 'void' ? 'You never stopped, and nothing was left to run back to.' : cause === 'mind' ? 'You ran until your heart gave out.' : plain}`
+      : `Your mind gave out, and you turned on everyone. ${cause === 'mind' ? 'In the end your body gave out too.' : plain}`;
     this.overlay('You died', text,
       button(`Wake up on day ${this.save.dayStart?.day ?? this.day} at 8:00 AM`, () => this.rewind(), 'primary'),
+      button('Stay dead and spectate', () => this.stayAsGhost(by, killer, cause)),
       button('Quit to menu', async () => {
         this.save.now = this.save.dayStart;
         if (await this.store()) this.quit();
@@ -1821,6 +2365,10 @@ export class GameScene extends Phaser.Scene {
       if (!i.label.visible || dist(i, this.cam) > 1400) continue;
       under.fillStyle(0x000000, 0.25).fillEllipse(i.x, i.y + 6, 44, 14);
       drawItem(under, i.item, i.x, i.y);
+    }
+
+    if (this.zone === this.over) {
+      for (const n of this.society.state.notes) if (n.x !== null && dist({ x: n.x, y: n.y! }, this.cam) < 1400) drawNote(under, n.x, n.y!, n.read, time);
     }
 
     this.drawEnd(time);
@@ -1856,10 +2404,11 @@ export class GameScene extends Phaser.Scene {
     this.playerImg.setPosition(p.x, p.y - bob);
     this.playerImg.rotation = p.state === 'roll' ? (p.t / 0.28) * Math.PI * 2 * (Math.cos(p.rollDir) < 0 ? -1 : 1) : 0;
     if (!this.scripted) this.playerImg.setAlpha(p.state === 'dead' ? 0.35 : 1);
-    if (!p.depth) under.fillStyle(0x000000, 0.3).fillEllipse(p.x, p.y + 18, 34, 12);
+    this.playerImg.setVisible(!this.watching);
+    if (!p.depth && !this.watching) under.fillStyle(0x000000, 0.3).fillEllipse(p.x, p.y + 18, 34, 12);
     drawHazards(under, top, this.hazards, time);
-    drawRipples(top, p, time);
-    if (p.state !== 'dead') drawFighter(top, p, time);
+    if (!this.watching) drawRipples(top, p, time);
+    if (p.state !== 'dead' && !this.watching) drawFighter(top, p, time);
 
     for (const [id, e] of this.awake) {
       drawEnemy(under, top, e, time);
@@ -1884,7 +2433,7 @@ export class GameScene extends Phaser.Scene {
     const blasts = this.ship.blasts;
     if (this.zone.id.endsWith(':top')) {
       // From up here you can watch it happen.
-      drawShip(top, cam.x, view.y0 + 90, time);
+      if (!this.dreaming) drawShip(top, cam.x, view.y0 + 90, time);
       const mid = (bounds!.x0 + bounds!.x1) / 2;
       const map = (p: Vec) => ({ x: mid + (p.x - backdrop!.x) * backdrop!.scale, y: bounds!.y0 + (p.y - backdrop!.y) * backdrop!.scale });
       for (const c of this.story.craters) {
@@ -1976,6 +2525,28 @@ export class GameScene extends Phaser.Scene {
     return out;
   }
 
+  /** Who is left and what they are up to. The buttons stay the same ones, so clicking them always works. */
+  private updateWatch() {
+    const { minds } = this.society.state;
+    const box = this.hud.watch;
+    const key = minds.map((m) => m.id).join();
+    if (box.dataset.key !== key) {
+      box.dataset.key = key;
+      box.replaceChildren(h('strong', {}, `${minds.length} left`), ...minds.map((m) => h('button', { type: 'button', onclick: (e: Event) => {
+        (e.currentTarget as HTMLElement).blur(); // or the movement keys would press it
+        this.watch(m.id);
+      } }, h('b', {}, this.society.name(m.id)), h('span'), h('i', { title: 'Health' }), h('i', { class: 'sanity', title: 'Mind' }))));
+    }
+    minds.forEach((m, i) => {
+      const row = box.children[i + 1] as HTMLElement;
+      const text = this.society.status(m);
+      if (row.children[1].textContent !== text) row.children[1].textContent = text;
+      (row.children[2] as HTMLElement).style.width = `${m.hp}%`;
+      (row.children[3] as HTMLElement).style.width = `${m.mind}%`;
+      row.className = `${m.id === this.follow ? 'on' : ''}${m.mad ? ' mad' : ''}`;
+    });
+  }
+
   private updateHud() {
     const p = this.player;
     const set = (k: string, text: string) => {
@@ -1987,6 +2558,13 @@ export class GameScene extends Phaser.Scene {
     this.hud.clock.parentElement!.classList.toggle('blind', inVoid && p.state !== 'dead' && this.hazards.darkness(p.x, p.y) > 0.95);
     set('clock', inVoid ? '' : `Day ${this.day}${this.day > LAST_DAY ? '' : ` of ${LAST_DAY}`}, ${clockText(this.minutes)}`);
     set('place', this.zone !== this.over ? this.zone.name : this.inHaven() ? 'Oasis' : biome && this.deadAt(p) > 0 ? 'Dead land' : biome ? BIOMES[biome] : '');
+    if (this.watching) {
+      set('sick', '');
+      set('company', '');
+      set('note', this.noteT > 0 ? this.note : '');
+      this.updateWatch();
+      return;
+    }
     set('sick', p.infected === null ? '' : `Infected. You turn in ${Math.floor(p.infected / 60)}h ${Math.floor(p.infected % 60)}m.`);
     set('hpText', `${p.name}  ${Math.ceil(p.hp)} / ${p.maxHp}`);
     this.hud.hp.style.width = `${(p.hp / p.maxHp) * 100}%`;
@@ -2006,7 +2584,7 @@ export class GameScene extends Phaser.Scene {
     const person = this.nearestPerson();
     const pals = this.society.state.minds.filter((m) => m.withPlayer);
     set('company', pals.map((m) => (m.withPlayer === 'follows' ? `${this.society.name(m.id)} is with you` : `Tagging along with ${this.society.name(m.id)}`)).join(', '));
-    set('note', this.noteT > 0 ? this.note : here ? `${e}: ${here.text}` : item ? `${e}: pick up the ${item.item}` : portal ? `${e}: ${portal.label.toLowerCase()}` : person ? `${bindingText(this.controls.settings, 'talk')}: talk to ${this.society.name(person.id)}` : '');
+    set('note', this.noteT > 0 ? this.note : this.lost ? '' : here ? `${e}: ${here.text}` : item ? `${e}: pick up the ${item.item}` : portal ? `${e}: ${portal.label.toLowerCase()}` : person ? `${bindingText(this.controls.settings, 'talk')}: talk to ${this.society.name(person.id)}` : '');
     const key = `${p.slots.map((s) => `${s.id}${s.ammo}`).join()}${p.slot}/${this.cures}/${JSON.stringify({ ...this.bag, torch: this.bag.torch && [this.bag.torch.held, Math.ceil(this.bag.torch.lit)] })}${this.story.hasKey}`;
     if (this.hud.slots.dataset.key !== key) {
       this.hud.slots.dataset.key = key;

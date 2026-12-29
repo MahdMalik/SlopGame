@@ -1,6 +1,6 @@
 import { list, put, remove } from '../data/storage.ts';
 import { portraitOf, tungGodPortrait } from '../data/portraits.ts';
-import { clockText, newCharacter, newConfig, newId, newOutsider } from '../data/types.ts';
+import { clockText, newCharacter, newConfig, newId, newOutsider, SPECTATOR } from '../data/types.ts';
 import type { Config, Save } from '../data/types.ts';
 import { button, h, show } from './dom.ts';
 import { controlsView } from './controls.ts';
@@ -94,32 +94,38 @@ async function createGame() {
 
 function pickPlayer(config: Config) {
   const name = h('input', { value: config.name, maxLength: 60, id: 'save-name' });
+  const items = h('input', { type: 'checkbox', checked: true });
+  const spawner = h('input', { type: 'checkbox' });
+  const begin = async (playerId: string) => {
+    const save: Save = {
+      id: newId(), name: name.value.trim() || config.name, config: structuredClone(config), playerId,
+      seed: Math.floor(Math.random() * 2 ** 31), seenIntro: false, now: null, dayStart: null,
+      startItems: items.checked, spawner: spawner.checked, updatedAt: 0,
+    };
+    await put('saves', save);
+    startGame(save);
+  };
   page('Who are you?',
     h('label', { for: 'save-name' }, 'Save name', name),
+    h('label', { class: 'check' }, items, 'Debug items: every weapon and some supplies in a ring around the start'),
+    h('label', { class: 'check' }, spawner, 'Debug enemy spawner: enemies keep appearing near you'),
     h('div', { class: 'cast' }, ...config.contestants.map((c) =>
       h('button', {
         type: 'button', class: 'pick', title: c.description,
-        onclick: async () => {
-          const save: Save = {
-            id: newId(), name: name.value.trim() || config.name, config: structuredClone(config), playerId: c.id,
-            seed: Math.floor(Math.random() * 2 ** 31), seenIntro: false, now: null, dayStart: null, updatedAt: 0,
-          };
-          await put('saves', save);
-          startGame(save);
-        },
+        onclick: () => void begin(c.id),
       }, h('img', { src: portraitOf(c), alt: '' }), c.name))),
-    h('footer', {}, button('Back', createGame)));
+    h('footer', {}, button('Nobody, just spectate', () => void begin(SPECTATOR)), button('Back', createGame)));
 }
 
 async function loadGame() {
   const all = await list('saves');
   page('Load game',
     ...all.map((s) => {
-      const me = s.config.contestants.find((c) => c.id === s.playerId)!;
+      const me = s.config.contestants.find((c) => c.id === s.playerId);
       return h('article', { class: 'card' },
-        h('img', { class: 'face', src: portraitOf(me), alt: '' }),
+        h('img', { class: 'face', src: portraitOf(me ?? s.config.contestants[0]), alt: '' }),
         h('div', { class: 'grow' }, h('h2', {}, s.name),
-          h('p', {}, `${me.name}, ${s.now ? `day ${s.now.day}, ${clockText(s.now.minutes)}` : 'not started'}`),
+          h('p', {}, `${me?.name ?? 'Spectating'}, ${s.now ? `day ${s.now.day}, ${clockText(s.now.minutes)}` : 'not started'}`),
           h('p', { class: 'dim' }, `Saved ${new Date(s.updatedAt).toLocaleString()}`)),
         h('div', { class: 'actions' },
           button('Load', () => startGame(s), 'primary'),

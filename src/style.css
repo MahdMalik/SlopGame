@@ -122,11 +122,28 @@ textarea { resize: vertical; }
 .letter ol, .letter ul { margin: 0; padding-left: 22px; }
 .letter summary { cursor: pointer; }
 .letter textarea { font: 13px/1.4 ui-monospace, monospace; }
-.letter .check { display: flex; gap: 8px; align-items: center; }
-.letter .check input { width: auto; }
+.check { display: flex; gap: 8px; align-items: center; }
+.check input { width: auto; }
 .talk.choices { cursor: default; }
+canvas.dream { filter: saturate(0.45) hue-rotate(35deg) brightness(0.85) contrast(1.15) blur(0.6px); }
+.hud.dream { visibility: hidden; }
 .talk .says { white-space: pre-line; }
 .talk .answers { display: grid; gap: 6px; margin-top: 10px; }
 .talk .dialogue .answers button { justify-self: stretch; text-align: left; font-size: 16px; padding: 6px 12px; }
 .talk.choices .dialogue { max-height: calc(100% - 48px); overflow-y: auto; }
 .hud .company:not(:empty) { width: fit-content; background: #000a; padding: 2px 10px; color: #9fd3a4; }
+.map .name { fill: #fff; stroke: #14110f; stroke-width: 260; paint-order: stroke; }
+.paper { width: min(620px, 100vw - 64px); max-height: 66vh; overflow-y: auto; background: #e9dcbc; color: #2a2118; padding: 28px 34px; text-align: left; box-shadow: 0 10px 40px #000a; }
+.paper h2 { font-size: 21px; margin-bottom: 14px; color: #5a3d20; }
+.paper p { white-space: pre-line; font: 17px/1.6 Georgia, serif; }
+.overlay.scroll .paper { max-height: none; }
+.watch { display: none; }
+.hud.watching .vitals, .hud.watching .slots { display: none; }
+.hud.watching .watch { position: absolute; left: 16px; top: 92px; width: 270px; max-height: calc(100% - 120px); overflow-y: auto; display: grid; gap: 3px; pointer-events: auto; }
+.watch strong { background: #000a; padding: 2px 10px; width: fit-content; }
+.watch button { display: grid; gap: 1px; text-align: left; padding: 1px 8px 3px; min-height: 0; font-size: 11.5px; line-height: 1.25; background: #000a; border-color: transparent; }
+.watch button:hover, .watch .on { border-color: var(--accent); }
+.watch span { color: #d8ccb8; }
+.watch i { display: block; height: 2px; background: #c8473a; }
+.watch .sanity { background: #b58ad6; }
+.watch .mad b { color: #d08af0; }

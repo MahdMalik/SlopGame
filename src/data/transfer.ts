@@ -9,7 +9,7 @@ import { CROSSINGS, MAX_BIOMES, MIN_BIOMES, MUSIC_IDS, defaultWorld, halve } fro
 import type { WorldOptions } from '../world/biomes.ts';
 import type { Slot } from '../sim/world.ts';
 import { readSociety } from '../minds/mind.ts';
-import { DAY_END, MAX_DAY, MAX_CONTESTANTS, MAX_OTHERS, OLD_ARENA, ROLES, hostsOf, newId } from './types.ts';
+import { DAY_END, MAX_DAY, MAX_CONTESTANTS, SPECTATOR, MAX_OTHERS, OLD_ARENA, ROLES, hostsOf, newId } from './types.ts';
 import type { Character, Config, Outsider, Role, Save, Snapshot, Story } from './types.ts';
 
 export type Kind = 'config' | 'save';
@@ -131,14 +131,14 @@ function story(v: unknown): Story {
   };
 }
 
-function snapshot(v: unknown, people: string[]): Snapshot | null {
+function snapshot(v: unknown, people: string[], player: string): Snapshot | null {
   if (v === null) return null;
   const s = obj(v, 'the saved moment is missing');
   const p = obj(s.player, 'the player is missing');
   const slots = arr(p.slots, 20, 'the weapons are wrong').map(slot);
   const at = (x: unknown) => num(x, -1e6, 1e6, 'a position is wrong');
   const zone = s.zone === undefined ? OLD_ARENA : name(s.zone, 60, 'the place is wrong');
-  const society = readSociety(s.society, people);
+  const society = readSociety(s.society, people, player);
   const ids = (v: unknown) => (v === undefined ? [] : arr(v, 20000, 'the progress is wrong').map((x) => str(x, 60, 'the progress is wrong')));
   return {
     day: Math.floor(num(s.day, 1, MAX_DAY, 'the day is wrong')), minutes: num(s.minutes, 0, DAY_END, 'the time is wrong'),
@@ -162,14 +162,14 @@ function save(v: unknown): Save {
   const s = obj(v, 'the save is missing');
   const cfg = config(s.config);
   const playerId = str(s.playerId, 100, 'the player is missing');
-  if (!cfg.contestants.some((c) => c.id === playerId)) fail('the player is not one of the contestants');
+  if (playerId !== SPECTATOR && !cfg.contestants.some((c) => c.id === playerId)) fail('the player is not one of the contestants');
   const people = cfg.contestants.map((c) => c.id);
-  const now = snapshot(s.now, people);
-  const dayStart = snapshot(s.dayStart, people);
+  const now = snapshot(s.now, people, playerId);
+  const dayStart = snapshot(s.dayStart, people, playerId);
   if (!now !== !dayStart) fail('part of the progress is missing');
   return {
     id: newId(), name: name(s.name, 60, 'the save has no name'), config: cfg, playerId,
-    seed: num(s.seed, 0, 2 ** 32, 'the world seed is wrong'), seenIntro: s.seenIntro === true, now, dayStart, updatedAt: 0,
+    seed: num(s.seed, 0, 2 ** 32, 'the world seed is wrong'), seenIntro: s.seenIntro === true, now, dayStart, startItems: s.startItems !== false, spawner: s.spawner === true, updatedAt: 0,
   };
 }
 

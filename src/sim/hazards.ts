@@ -111,6 +111,7 @@ export class Hazards {
       if (!down || s.done) continue;
       for (const f of world.fighters) {
         if (s.done || f.state === 'dead' || dist(f, s) > s.r + RADIUS * 0.6 || (s.kind === 'tentacle' && f !== p && z.dead(f.x, f.y) <= 0)) continue;
+        if (s.kind === 'tentacle' && f.unbound) continue;
         s.done = true;
         if (s.kind === 'tentacle') world.slay(f, 'tentacle');
         else world.harm(f, ICICLE_DAMAGE, 'icicle');
