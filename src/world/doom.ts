@@ -30,20 +30,27 @@ export interface Blast extends Vec { t: number; warn: number; hits: 'ground' | '
 /** Fires at the land until nothing is left. */
 export class Ship {
   blasts: Blast[] = [];
-  private wait = 6;
+  private wait = 5;
   private rng: () => number;
+  private grate: number; // seconds until it goes for the grate
 
   constructor(rng: () => number = Math.random) {
     this.rng = rng;
+    this.grate = 25 + rng() * 20;
   }
 
   /** `player` is null when you aren't outside. Returns the shots that landed this step. */
   step(dt: number, over: Overworld, player: Vec | null, ruins: Set<string>, opened: boolean): Blast[] {
     this.wait -= dt;
+    this.grate -= dt;
+    if (!opened && this.grate <= 0) {
+      this.grate = 30;
+      this.blasts.push({ ...over.pit, t: 0, warn: 1.5, hits: 'depths', id: null });
+    }
     if (this.wait <= 0) {
-      this.wait = 1.6 + this.rng() * 1.8;
+      this.wait = 0.9 + this.rng() * 1.3;
       const taken = new Set([...ruins, ...this.blasts.flatMap((q) => q.id ?? [])]); // one shot per building
-      const b = this.aim(over, player, taken, opened);
+      const b = this.aim(over, player, taken);
       if (b) this.blasts.push(b);
     }
     for (const b of this.blasts) b.t += dt;
@@ -52,18 +59,17 @@ export class Ship {
     return landed;
   }
 
-  private aim(over: Overworld, player: Vec | null, ruins: Set<string>, opened: boolean): Blast | null {
+  private aim(over: Overworld, player: Vec | null, ruins: Set<string>): Blast | null {
     const { rng } = this;
     const roll = rng();
-    if (!opened && roll < 0.025) return { ...over.pit, t: 0, warn: 1.5, hits: 'depths', id: null };
-    if (roll < 0.3) {
+    if (roll < 0.25) {
       const all = [...over.buildings.values()].filter((b) => b.kind !== 'tower' && !ruins.has(b.id));
       const b = all[Math.floor(rng() * all.length)];
       return b ? { x: b.x, y: b.y, t: 0, warn: 4, hits: 'building', id: b.id } : null;
     }
     for (let i = 0; i < 12; i++) {
       let p: Vec;
-      if (player && roll < 0.65) {
+      if (player && roll < 0.45 && i < 4) {
         const a = rng() * Math.PI * 2;
         const r = rng() * 380;
         p = { x: player.x + Math.cos(a) * r, y: player.y + Math.sin(a) * r };

@@ -103,11 +103,18 @@ export class Brain {
   /** Set while lining up a gun shot, so the scene can draw a warning line. */
   aiming: number | null = null;
   lastPlan = '';
+  /** Everybody it could be fighting, and everybody on its side, who is close by. Refreshed a few times a second. */
+  foes: Fighter[] = [];
+  mates: Brain[] = [];
+  backup = 0; // friends who don't have a brain here: the player
+  private focus: Fighter | null = null; // somebody else it has to deal with first
+  private focusUntil = 0;
+  private lookT = 0;
   private rng: () => number;
   private cooldown = 0.6;
   private spin: 1 | -1;
   private spinT = 0;
-  private reaction: { at: number; until: number; act: 'block' | 'roll' | 'back'; aim: number } | null = null;
+  private reaction: { at: number; until: number; act: 'block' | 'roll' | 'back'; aim: number; from?: Fighter } | null = null; // `from` is who to face while blocking
   private feintUntil = 0;
   private willFeint = false;
   private aimT = 0;
@@ -154,6 +161,7 @@ export class Brain {
 
   /** Drops the chase, but keeps what it learned. */
   forget() {
+    this.focus = null;
     this.alert = false;
     this.hasToken = false;
     this.reaction = null;
@@ -184,10 +192,10 @@ export class Brain {
     const mem = this.memory;
     const chain = mem.habit('rhythm', 'chain');
     const w = {
-      block: this.beast ? 0 : s.block + 0.3 * chain,
+      block: this.beast ? 0 : (s.block + 0.3 * chain) * (this.outnumbered ? 1.3 : 1),
       // Mashing is the easiest thing to parry, so everyone learns to do it.
       parry: this.beast ? 0 : s.parry * (1 + mem.habit('attack', p.kind)) + 1.6 * chain,
-      roll: s.roll + 0.3 * mem.habit('attack', 'thrust'), // sidestep a predictable thrust
+      roll: (s.roll + 0.3 * mem.habit('attack', 'thrust')) * (this.outnumbered ? 1.3 : 1), // sidestep a predictable thrust
       back: 0.15 + 0.35 * mem.habit('attack', 'slash'), // slashes are short, so give ground
       none: 0.45 / (1 + 0.4 * mem.seen('attack')), // sharpens up as it watches you
     };
@@ -204,18 +212,29 @@ export class Brain {
     if (act === 'parry') {
       const jitter = (this.rng() - 0.5) * 0.16 * (1 - 0.6 * Math.max(chain, mem.habit('attack', p.kind)));
       at = Math.max(at, now + atk.windup - 0.03 + jitter);
-      this.reaction = { at, until: at + 0.21, act: 'block', aim: 0 };
+      this.reaction = { at, until: at + 0.21, act: 'block', aim: 0, from: p };
     } else {
       const side = this.rng() < 0.5 ? 1 : -1;
       const aim = angleTo(p, m) + (act === 'roll' ? side * 1.2 : 0);
-      this.reaction = { at, until: at + (act === 'block' ? 0.35 + s.block * 0.5 : 0.3), act, aim };
+      this.reaction = { at, until: at + (act === 'block' ? 0.35 + s.block * 0.5 : 0.3), act, aim, from: p };
     }
   }
 
   /** `trail` is where the player has recently been, newest last. It lets enemies follow around corners. */
   think(world: World, p: Fighter, allies: Brain[], dt: number, trail: Vec[] = []): Intent {
     this.sense(world, p, dt, trail);
-    const out = this.decide(world, p, allies, dt);
+    const now = this.attend(world, p);
+    const near = this.mates.length ? this.mates : allies;
+    let out: Intent;
+    if (now === p) out = this.decide(world, p, near, dt);
+    else {
+      // Whoever is at its throat can't wait for a turn, and is in plain sight.
+      const { los, crumb } = this;
+      Object.assign(this, { los: true, crumb: null, hasToken: true });
+      this.slotAngle = angleTo(now, this.me);
+      out = this.decide(world, now, near, dt);
+      Object.assign(this, { los, crumb });
+    }
     if (this.beast) out.block = false;
     if (this.hush && !this.mindless && !this.beast) {
       out.mx = out.my = 0;
@@ -226,6 +245,48 @@ export class Brain {
     }
     this.wanted = Math.hypot(out.mx, out.my);
     return out;
+  }
+
+  /** More of them than of us, right here. */
+  private get outnumbered() { return this.foes.length > this.mates.length + this.backup + 1; }
+
+  /** Somebody it wasn't watching got a hit in. It turns on them, if they are close enough. */
+  struck(by: Fighter, now: number) {
+    if (by.state === 'dead' || dist(by, this.me) > 170) return;
+    this.focus = by;
+    this.focusUntil = now + 0.9;
+  }
+
+  /** Who needs dealing with right now: usually its target, but not while somebody else stands next to it. */
+  private attend(world: World, p: Fighter): Fighter {
+    const m = this.me;
+    const now = world.time;
+    const { focus } = this;
+    if (focus && (focus === p || focus.state === 'dead' || focus.hidden || dist(focus, m) > 190)) this.focus = null;
+    if (!this.alert || m.state === 'attack' || now < this.focusUntil || now < this.lookT) return this.focus ?? p;
+    this.lookT = now + 0.15;
+    const w = weaponOf(m);
+    const reach = isMelee(w) ? reachOf(w, 'thrust') + 30 : 110;
+    const urgency = (f: Fighter) => {
+      const phase = phaseOf(f);
+      const swinging = (phase === 'windup' || phase === 'active') && Math.abs(wrap(angleTo(f, m) - f.facing)) < 0.9;
+      return dist(f, m) - (this.opening(f) ? 60 : 0) - (swinging ? 45 : 0) - (f === p ? 50 : 0) - (f === this.focus ? 25 : 0);
+    };
+    let best = p;
+    let top = urgency(p);
+    for (const f of this.foes) {
+      if (f === p || f.state === 'dead' || f.hidden || dist(f, m) > reach) continue;
+      const u = urgency(f);
+      if (u < top) [best, top] = [f, u];
+    }
+    if (best !== (this.focus ?? p)) this.focusUntil = now + 0.5;
+    this.focus = best === p ? null : best;
+    return best;
+  }
+
+  /** The nearest other one it has to keep an eye on while it fights `p`. */
+  private second(p: Fighter): Fighter | null {
+    return this.foes.find((f) => f !== p && f.state !== 'dead' && !f.hidden && dist(f, this.me) < 260) ?? null;
   }
 
   private sense(world: World, p: Fighter, dt: number, trail: Vec[]) {
@@ -335,8 +396,10 @@ export class Brain {
       if (now > r.until) this.reaction = null;
       else {
         this.lastPlan = r.act;
-        if (r.act === 'block') out.block = true;
-        else {
+        if (r.act === 'block') {
+          out.block = true;
+          if (r.from) out.aim = angleTo(m, r.from);
+        } else {
           out.mx = Math.cos(r.aim);
           out.my = Math.sin(r.aim);
           if (r.act === 'roll') {
@@ -454,6 +517,9 @@ export class Brain {
     slash += 0.4 * mem.habit('response', 'roll'); // wide swings catch rollers
     slash -= 0.4 * mem.habit('response', 'counter'); // quick stabs beat counterattacks
     if (p.state === 'block') slash = MELEE[w].slash.damage > MELEE[w].thrust.damage ? 1 : 0;
+    // One swing for both, if they stand close together.
+    const other = this.second(p);
+    if (other && dist(other, this.me) < reachOf(w, 'slash') && Math.abs(wrap(angleTo(this.me, other) - angleTo(this.me, p))) < MELEE[w].slash.arc / 2) slash += 0.5;
     return this.rng() < slash ? 'slash' : 'thrust';
   }
 
@@ -495,9 +561,11 @@ export class Brain {
     // 2. Hold a position just outside the player's reach, spread around them by the Squad.
     const pw = weaponOf(p);
     const danger = isMelee(pw) ? reachOf(pw, 'thrust') + 24 : 90;
-    const hold = Math.max(reach + 20, danger) + s.patience * 25;
+    const hold = Math.max(reach + 20, danger) + s.patience * 25 + (this.outnumbered ? 25 : 0);
     // Only a lone enemy circles freely. In a group, holding the flank matters more.
-    const roam = this.slotAngle + this.spin * s.circle * (allies.length > 1 ? 0.25 : 0.9);
+    // Against several it goes where one of them stands in the way of the other, instead of between them.
+    const other = this.second(p);
+    const roam = other && this.outnumbered ? angleTo(other, p) : this.slotAngle + this.spin * s.circle * (allies.length > 1 ? 0.25 : 0.9);
 
     if (this.hasToken && this.cooldown <= 0) {
       // Against a raised guard, go around it rather than into it.

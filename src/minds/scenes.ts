@@ -4,7 +4,7 @@ import type { BiomeId } from '../world/biomes.ts';
 import type { Bond, Choice, Mind, Talk } from './mind.ts';
 
 /** Where a conversation opens when it isn't an ordinary one. Claude writes these as extra nodes with the same names. */
-export const SCENES = ['first_creature', 'attacking', 'attacked', 'you_attacked', 'attacking_you', 'stepping_in', 'after_fight', 'scared_off'] as const;
+export const SCENES = ['first_creature', 'attacking', 'attacked', 'you_attacked', 'attacking_you', 'stepping_in', 'after_fight', 'scared_off', 'dead_zone', 'ship', 'grate_open', 'grate_open_killer'] as const;
 export type SceneId = (typeof SCENES)[number];
 
 const say = (text: string, to: string | null = null, effect: Choice['effect'] = {}, more: Partial<Choice> = {}): Choice => ({ say: text, to, effect, act: null, found: null, ...more });
@@ -81,6 +81,52 @@ export function sceneOf(id: SceneId, nerve: number, why?: Bond): Talk {
       forgiven: { says: 'Truce. Break it, and there won\'t be a second one.', options: [say('Understood.', null, { trust: 4 })] },
       never: { says: 'I\'m still bleeding, and you want to shake hands? No. Get out of my sight.', options: [say('(Leave)')] },
       same: { says: 'Maybe. That doesn\'t mean I have to stand here and chat about it.', options: [say('(Leave)')] },
+    };
+  }
+  if (id === 'dead_zone') {
+    return {
+      dead_zone: { says: timid ? 'The ground is\u2026 it\'s just gone. It\'s all white, and it\'s getting bigger. It\'s getting bigger!' : 'Have you seen the middle of the map? It\'s turning white. Everything it touches just stops being there.', options: [
+        say('Then we keep to the edges and keep moving.', 'edges', { trust: 6, attachment: 4 }),
+        say('He warned us about the seventh day.', 'warned', { trust: 4 }),
+        say('Save yourself. I have my own problems.', null, { trust: -8, attachment: -5 }),
+      ] },
+      edges: { says: 'And when there are no edges left? \u2026No. You\'re right. One step at a time.', options: [say('One step at a time.', null, { attachment: 5 })] },
+      warned: { says: 'So this is what happens when too many of us are still breathing. He\'s not even going to do it himself.', options: [say('We\'re not dead yet.', null, { trust: 4 }), say('Maybe fewer of us should be breathing, then.', null, { trust: -12, guilt: 14 })] },
+    };
+  }
+  if (id === 'ship') {
+    return {
+      ship: { says: timid ? 'What is that thing?! It\'s shooting at us! It\'s shooting at everything!' : 'Something in the sky is blowing this place to pieces. Tell me you see it too.', options: [
+        say('I see it. Don\'t stand still.', 'move', { trust: 6, attachment: 4 }),
+        say('Maybe it\'s here to get us out.', 'hope', { trust: 2 }),
+        say('Every one it hits is one less for me.', null, { trust: -18, guilt: 16 }),
+      ] },
+      move: { says: 'Not planning to. If you find a hole deep enough to hide in, save me a spot.', options: [say('Watch the lights on the ground.', null, { trust: 5 })] },
+      hope: { says: 'Get us out? Look at those craters. It isn\'t looking for survivors. It\'s making sure there are none.', options: [say('Then we go where it can\'t reach.', null, { trust: 4 })] },
+    };
+  }
+  if (id === 'grate_open') {
+    return {
+      grate_open: { says: timid ? 'It\'s open. The grate, it\'s really open. Is it over? Can we go?' : 'You heard it too. The way down is open. So we\'re the last ones.', options: [
+        say('Let\'s go down together.', 'together', { trust: 12, attachment: 10 }, { act: 'ally' }),
+        say('Do you trust what\'s down there?', 'doubt', { trust: 5 }),
+        say('You first.', 'first', { trust: -6 }),
+      ] },
+      together: { says: 'Together. After all this, I don\'t think I could walk down there alone.', options: [say('Stay close.', null, { attachment: 5 })] },
+      doubt: { says: 'Not for a second. But I know what\'s up here, and I\'m done with it.', options: [say('Fair enough.', null, { trust: 4 })] },
+      first: { says: 'So you can stand behind me? No. We walk side by side, or not at all.', options: [say('Side by side, then.', null, { trust: 8 }), say('Then not at all.', null, { trust: -8 })] },
+    };
+  }
+  if (id === 'grate_open_killer') {
+    return {
+      grate_open_killer: { says: timid ? 'Stay over there. It\'s open now, you don\'t need to\u2026 you don\'t need to do that anymore. Right?' : 'It\'s open. Congratulations. I know what you did to get us here, and I won\'t pretend I don\'t.', options: [
+        say('I did what I had to.', 'had', { trust: -4 }),
+        say('I\'m sorry. For all of it.', 'sorry', { trust: 6, guilt: -8 }),
+        say('And I\'m not finished.', 'more', { trust: -25, aggression: 30 }),
+      ] },
+      had: { says: 'Did you? They probably thought so too, right up until you showed up.', options: [say('It\'s over now.', null, {}), say('Say what you like. You\'re alive because of it.', null, { aggression: 8 })] },
+      sorry: { says: 'Don\'t say it to me. Say it to them, if there\'s anything left to say it to. I\'m walking down there, and you\'re staying where I can see you.', options: [say('That\'s fair.', null, { trust: 6 })] },
+      more: { says: 'Then I guess neither of us walks away from this just yet.', options: [say('(Attack)', null, { aggression: 40 }, { act: 'fight' }), say('\u2026No. Go.', null, { trust: 3 })] },
     };
   }
   if (id === 'attacking') {

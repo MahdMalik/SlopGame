@@ -3,7 +3,7 @@ import { hostsOf } from '../data/types.ts';
 import type { Character, Save } from '../data/types.ts';
 import { portraitOf } from '../data/portraits.ts';
 import { put } from '../data/storage.ts';
-import { h, show } from '../ui/dom.ts';
+import { dialogue, h, show } from '../ui/dom.ts';
 
 export interface SceneData { save: Save; quit: () => void }
 
@@ -130,10 +130,7 @@ export class CutsceneScene extends Phaser.Scene {
     this.shown = 0;
     if (this.line >= this.lines.length) return this.finish();
     const { who } = this.lines[this.line];
-    show(h('div', { class: 'dialogue' },
-      h('img', { src: portraitOf(who), alt: '' }),
-      h('div', {}, h('h2', {}, who.name), h('p', { id: 'line' })),
-      h('span', { class: 'dim' }, 'Click to continue, Esc to skip')));
+    show(dialogue(who, h('p', { id: 'line' }), h('span', { class: 'dim' }, 'Click to continue, Esc to skip')));
   }
 
   update(_t: number, dt: number) {

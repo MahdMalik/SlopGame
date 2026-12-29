@@ -1,0 +1,126 @@
+// The night scene: everybody in your group around a fire, one line at a time.
+import type { Character } from '../data/types.ts';
+import type { Camp, EventNode, Result } from '../minds/mind.ts';
+import { pagesOf } from '../minds/scenes.ts';
+import { portraitOf } from '../data/portraits.ts';
+import { button, dialogue, h } from './dom.ts';
+
+interface Fire {
+  camp: Camp;
+  people: Character[]; // the player included
+  you: string;
+  sound: (who: string | null) => void;
+  done: (results: Result[], said: string[]) => void;
+}
+
+/** Trees, stars and embers. Stops by itself once it is off the page. */
+function paint(canvas: HTMLCanvasElement) {
+  const g = canvas.getContext('2d')!;
+  const rnd = (i: number) => { const v = Math.sin(i * 127.1 + 11.7) * 43758.5453; return v - Math.floor(v); };
+  let seen = false;
+  const frame = (ms: number) => {
+    if (canvas.isConnected) seen = true;
+    else if (seen) return;
+    const t = ms / 1000;
+    const w = canvas.width = canvas.clientWidth || 1;
+    const hh = canvas.height = canvas.clientHeight || 1;
+    const [fx, fy] = [w / 2, hh * 0.6];
+    const sky = g.createLinearGradient(0, 0, 0, hh);
+    sky.addColorStop(0, '#070912'); sky.addColorStop(0.5, '#10131f'); sky.addColorStop(0.52, '#14150f'); sky.addColorStop(1, '#0a0a07');
+    g.fillStyle = sky;
+    g.fillRect(0, 0, w, hh);
+    for (let i = 0; i < 90; i++) {
+      g.fillStyle = `rgba(235,235,255,${0.25 + 0.45 * Math.abs(Math.sin(t * (0.3 + rnd(i)) + i))})`;
+      g.fillRect(rnd(i) * w, rnd(i + 200) * hh * 0.42, 2, 2);
+    }
+    for (let i = 0; i < 26; i++) {
+      const x = (i + rnd(i + 50) * 0.8) * (w / 25);
+      const tall = hh * (0.18 + rnd(i + 90) * 0.24);
+      g.fillStyle = i % 2 ? '#0b0e0b' : '#0e120e';
+      g.beginPath();
+      g.moveTo(x - tall * 0.2, hh * 0.53); g.lineTo(x, hh * 0.53 - tall); g.lineTo(x + tall * 0.2, hh * 0.53);
+      g.fill();
+    }
+    const flick = 1 + Math.sin(t * 9) * 0.03 + Math.sin(t * 23) * 0.02;
+    const glow = g.createRadialGradient(fx, fy, 10, fx, fy, Math.min(w, hh) * 0.75 * flick);
+    glow.addColorStop(0, 'rgba(255,170,80,.55)'); glow.addColorStop(0.35, 'rgba(210,100,40,.22)'); glow.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = glow;
+    g.fillRect(0, 0, w, hh);
+    g.lineCap = 'round';
+    g.lineWidth = 13;
+    for (const [a, b, c] of [[-46, 14, '#4a2f1c'], [46, 14, '#3a2415'], [-30, 22, '#5b3a22']] as const) {
+      g.strokeStyle = c;
+      g.beginPath(); g.moveTo(fx + a, fy + b); g.lineTo(fx - a * 0.7, fy + 2); g.stroke();
+    }
+    for (const [size, color] of [[1, '#d8541f'], [0.72, '#f08a2c'], [0.42, '#ffd977']] as const) {
+      g.fillStyle = color;
+      g.beginPath();
+      g.moveTo(fx - 34 * size, fy + 6);
+      for (let k = -2; k <= 2; k++) {
+        const top = (95 - Math.abs(k) * 26) * size * (1 + Math.sin(t * 8 + k * 2.1 + size * 4) * 0.18);
+        g.quadraticCurveTo(fx + (k * 15 - 8) * size, fy - top * 0.5, fx + (k * 14 + Math.sin(t * 6 + k) * 5) * size, fy - top);
+        g.quadraticCurveTo(fx + (k * 15 + 8) * size, fy - top * 0.35, fx + (k * 15 + 10) * size, fy - 8);
+      }
+      g.lineTo(fx + 34 * size, fy + 6);
+      g.fill();
+    }
+    for (let i = 0; i < 16; i++) {
+      const life = (t * (0.18 + rnd(i) * 0.2) + rnd(i + 30)) % 1;
+      g.fillStyle = `rgba(255,${150 + Math.round(rnd(i) * 80)},80,${1 - life})`;
+      g.fillRect(fx + Math.sin(life * 7 + i) * (14 + life * 50), fy - 30 - life * hh * 0.4, 3, 3);
+    }
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}
+
+export function campfireView(f: Fire): { el: HTMLElement; next: () => void } {
+  const canvas = h('canvas', {});
+  paint(canvas);
+  const n = f.people.length;
+  const seats = f.people.map((c, i) => {
+    // A half circle behind the fire, closest to the viewer at both ends.
+    const a = n === 1 ? Math.PI / 2 : Math.PI * (0.04 + (0.92 * i) / (n - 1));
+    const el = h('figure', {}, h('img', { src: portraitOf(c), alt: '' }), h('figcaption', {}, c.id === f.you ? `${c.name} (you)` : c.name));
+    el.style.left = `${50 - Math.cos(a) * 33}%`;
+    el.style.top = `${54 - Math.sin(a) * 17}%`;
+    el.style.zIndex = String(Math.round(10 - Math.sin(a) * 8));
+    return { id: c.id, el };
+  });
+  const slot = h('div', {});
+  const el = h('div', { class: 'talk choices campfire' }, canvas, ...seats.map((s) => s.el), slot);
+  let next = () => {};
+  const said: string[] = [];
+  const results: Result[] = [];
+  const gone = new Set<string>();
+  let leaving: string[] = []; // once their last lines are over
+  const show = (who: string | null, text: string, answers: [string, () => void][]) => {
+    f.sound(who);
+    for (const s of seats) s.el.className = gone.has(s.id) ? 'left' : who === s.id ? 'on' : who ? 'off' : '';
+    slot.replaceChildren(dialogue(f.people.find((c) => c.id === who), h('p', { class: 'says' }, text), h('div', { class: 'answers' }, ...answers.map(([t, go]) => button(t, go)))));
+    slot.querySelector('button')?.focus();
+    next = answers.length === 1 ? answers[0][1] : () => {}; // Escape never chooses for you
+  };
+  const finish = () => f.done(results, said);
+  const open = (node: EventNode) => {
+    results.push(...node.then);
+    leaving.forEach((id) => gone.add(id));
+    leaving = node.then.filter((t) => t.do === 'leave').map((t) => t.who);
+    const pages = node.lines.flatMap((l) => pagesOf(l.says).map((text) => ({ who: l.who, text })));
+    const options = node.options.map((o): [string, () => void] => [o.say, () => {
+      if (node.options.length > 1) said.push(o.say);
+      const to = o.to ? f.camp.scene[o.to] : null;
+      if (to) open(to);
+      else finish();
+    }]);
+    const line = (i: number) => {
+      const last = i === pages.length - 1;
+      show(pages[i].who, pages[i].text, !last ? [['Continue', () => line(i + 1)]] : options.length ? options : [['Go to sleep', finish]]);
+    };
+    if (pages.length) line(0);
+    else if (options.length) show(null, '\u2026', options);
+    else finish();
+  };
+  open(f.camp.scene.start);
+  return { el, next: () => next() };
+}

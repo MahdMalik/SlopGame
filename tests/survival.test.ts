@@ -8,7 +8,7 @@ import type { Save, Snapshot } from '../src/data/types.ts';
 import { fromFile, toFile } from '../src/data/transfer.ts';
 
 const DT = 1 / 30;
-const calm: Surroundings = { climate: 0, wet: false, fire: false, torch: false, foes: 0, dread: 0, haven: false };
+const calm: Surroundings = { climate: 0, wet: false, fire: false, torch: false, foes: 0, dread: 0, haven: false, wear: 0.1 };
 /** Seconds until something runs out, and what. */
 function last(at: Partial<Surroundings>, from = {}) {
   const v = { ...freshVitals(), ...from };
@@ -54,7 +54,8 @@ test('your mind goes near enemies and in the void, and comes back faster somewhe
     for (let t = 0; t < 10; t += DT) stepVitals(v, DT, { ...calm, ...at });
     return v.mind;
   };
-  assert.ok(mend({}) > 20 && mend({ haven: true }) - 20 > (mend({}) - 20) * 4);
+  assert.ok(mend({}) < 20, 'it wears down on its own');
+  assert.ok(mend({ fire: true }) > 20 && mend({ haven: true }) > mend({ fire: true }));
 });
 
 test('eating picks something that fits, and mornings are survivable', () => {

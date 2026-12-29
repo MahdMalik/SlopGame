@@ -43,10 +43,11 @@ export function nearestPlace(over: Overworld, place: EventPlace, p: Vec, ok: (q:
 const node = (lines: [string | null, string][], options: EventNode['options'] = [], then: Result[] = []): EventNode => ({ lines: lines.map(([who, says]) => ({ who, says })), options, then });
 const bond = (who: string, to: string, effect: Result['effect']): Result => ({ do: 'bond', who, to, effect });
 const fight = (who: string, to: string): Result => ({ do: 'fight', who, to, effect: {} });
+const ambush = (who: string): Result => ({ do: 'ambush', who, to: null, effect: {} });
 type Plot = Pick<GameEvent, 'title' | 'memory' | 'scene'>;
 
 /** Everything a made-up scene can be about. `me` is the player. */
-const PLOTS: { cast: number; write: (ids: string[], names: string[], me: string) => Plot }[] = [
+const PLOTS: { cast: number; grim?: true; write: (ids: string[], names: string[], me: string, luck: number) => Plot }[] = [
   { cast: 2, write: ([a, b], [A, B], me) => ({
     title: 'Hands up', memory: `${A} held ${B} up and demanded everything they had.`,
     scene: {
@@ -97,23 +98,71 @@ const PLOTS: { cast: number; write: (ids: string[], names: string[], me: string)
     title: 'It ends here', memory: `${A} came to settle things with ${B}.`,
     scene: { start: node([[a, `I've been looking for you, ${B}.`], [b, 'Then you found me. Now what?'], [a, 'Now I sleep better tonight.']], [], [fight(a, b)]) },
   }) },
+  { cast: 1, grim: true, write: ([a], [A], me) => ({
+    title: 'Surrounded', memory: `Creatures surrounded ${A}, and somebody saw it happen.`,
+    scene: {
+      start: node([[null, `${A} is turning in circles. Something is moving on every side of them.`], [a, 'No, no, no. There\'s more of them. There\'s more of them!']], [
+        { say: 'Run to them.', to: 'run' }, { say: 'Stay where you are.', to: 'stay' },
+      ]),
+      run: node([[a, 'You came back for me? Then watch my back, they\'re coming!']], [], [bond(a, me, { trust: 12, attachment: 10 }), ambush(a)]),
+      stay: node([[a, 'I can see you! Don\'t just stand there! HELP ME!']], [], [bond(a, me, { trust: -10 }), ambush(a)]),
+    },
+  }) },
+  { cast: 2, grim: true, write: ([a, b], [A, B], me, luck) => {
+    const right = ['name', 'gun', 'dead'][Math.floor(luck * 3)];
+    const calm = (id: string) => node([[a, '\u2026Put yours down first.'], [b, 'Together. On three.'], [null, 'Neither of them counts. But both weapons come down.']], [], [bond(a, me, { trust: 14, attachment: 8 }), bond(b, me, { trust: 14, attachment: 8 }), bond(a, b, { aggression: -20 }), bond(b, a, { aggression: -20 })].filter(() => id));
+    const burst = node([[b, 'Did you hear that? They\'re in on it!'], [a, 'That\'s it. That\'s IT!']], [], [bond(a, me, { trust: -8 }), fight(a, b)]);
+    return {
+      title: 'One wrong word', memory: `${A} and ${B} had weapons at each other's throats. Somebody had one chance to talk them down.`,
+      scene: {
+        start: { ...node([[null, `${A} and ${B} are a step apart, and neither of them blinks.`], [a, 'I heard you last night. I heard what you said about me.'], [b, 'You heard nothing. Lower it. Lower it, or I swear\u2026'], [null, 'There is time to say one thing.']], [
+          { say: `${A}. Look at me, not at them.`, to: 'name' }, { say: 'Whoever moves first, I\'m on the other one\'s side.', to: 'gun' }, { say: 'If one of you dies here, he wins.', to: 'dead' },
+        ]), drawn: [a, b] },
+        name: right === 'name' ? calm(a) : burst, gun: right === 'gun' ? calm(a) : burst, dead: right === 'dead' ? calm(a) : burst,
+      },
+    };
+  } },
+  { cast: 2, grim: true, write: ([a, b], [A, B], me) => ({
+    title: 'The one on the ground', memory: `${A} pretended to be hurt while ${B} waited for whoever came to help.`,
+    scene: {
+      start: node([[null, `${A} is lying on the ground, holding their side.`], [a, 'Please. I can\'t get up. I can\'t feel my leg.']], [
+        { say: 'Help them up.', to: 'help' }, { say: 'Where is the blood?', to: 'blood' },
+      ]),
+      help: node([[a, 'Closer. A bit closer.'], [b, 'That\'s far enough. Nothing personal.']], [], [fight(b, me)]),
+      blood: node([[a, '\u2026Told you we should have used some.'], [b, 'Forget it. This one isn\'t worth the trouble.']], [], [bond(a, me, { trust: -6, aggression: 8 }), bond(b, me, { trust: -6, aggression: 8 })]),
+    },
+  }) },
+  { cast: 2, grim: true, write: ([a, b], [A, B], me) => ({
+    title: 'Too loud', memory: `${A} and ${B} were arguing so loudly that it drew creatures to them.`,
+    scene: {
+      start: node([[a, 'You said this way was clear!'], [b, 'It WAS clear! Will you keep your voice down?'], [null, 'Behind them, something answers.']], [
+        { say: 'Get down!', to: 'warn' }, { say: 'Say nothing.', to: 'quiet' },
+      ]),
+      warn: node([[b, 'Behind us! Move, MOVE!']], [], [bond(a, me, { trust: 10, attachment: 6 }), bond(b, me, { trust: 10, attachment: 6 }), ambush(a), ambush(b)]),
+      quiet: node([[a, 'What was that?'], [b, 'You. You saw it coming, and you just stood there!']], [], [bond(b, me, { trust: -14, aggression: 8 }), ambush(a), ambush(b)]),
+    },
+  }) },
 ];
 
 /** A day's worth of scenes without Claude. */
 export function plotsFor(rng: Rng, minds: Mind[], names: (id: string) => string, player: string, places: EventPlace[], day: number): GameEvent[] {
   const out: GameEvent[] = [];
   if (!places.length) return out;
-  for (const p of rng.shuffle([...PLOTS]).slice(0, 4)) {
+  // It gets worse: nothing deadly on the first day, and more of it every day after that, mostly later in the day.
+  const grim = day < 2 ? 0 : day < 3 ? 1 : day < 5 ? 2 : 3;
+  const plots = [...rng.shuffle(PLOTS.filter((p) => p.grim)).slice(0, grim), ...rng.shuffle(PLOTS.filter((p) => !p.grim)).slice(0, 4 - grim)];
+  for (const p of plots) {
     // People who can't stand each other settle scores, and everyone else does the talking.
     let cast = rng.shuffle([...minds]).slice(0, p.cast).map((m) => m.id);
-    const { title } = p.write(cast, cast.map(names), player);
+    const luck = rng.next();
+    const { title } = p.write(cast, cast.map(names), player, luck);
     if (title === 'It ends here') {
       const foe = minds.flatMap((m) => Object.entries(m.bonds).filter(([id, b]) => id !== player && minds.some((o) => o.id === id) && (b.relation === 'hostile' || b.aggression > 50)).map(([id]) => [m.id, id]))[0];
       if (!foe || day < 2) continue;
       cast = foe;
     }
     if (cast.length < p.cast) continue;
-    out.push({ ...p.write(cast, cast.map(names), player), place: rng.pick(places), from: 0, until: 1440, cast });
+    out.push({ ...p.write(cast, cast.map(names), player, luck), place: rng.pick(places), from: p.grim ? (day < 3 ? 1020 : day < 5 ? 840 : 660) : 0, until: 1440, cast, ...(p.grim ? { finds: true } : {}) });
   }
   return out;
 }

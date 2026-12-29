@@ -88,6 +88,7 @@ export interface Fighter {
   unbound: boolean; // may leave the map. Whatever lives out there lets them pass
   noise: number; // recent noise, decays
   depth: Depth;
+  lowered?: boolean; // hangs at their side while they talk. Only for show
   tough: number; // multiplies what monsters and falling things do to it. Below 1 it can't be infected either
 }
 

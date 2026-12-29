@@ -70,8 +70,9 @@ textarea { resize: vertical; }
 .overlay { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; text-align: center; background: #000b; pointer-events: auto; padding: 24px; }
 .overlay h1 { font-size: 44px; }
 .overlay button { width: 240px; }
-.dialogue { position: absolute; left: 50%; bottom: 32px; transform: translateX(-50%); width: min(760px, calc(100% - 32px)); min-height: 132px; background: #120e0cf2; border: 1px solid var(--accent); padding: 16px 20px 32px; font-size: 19px; display: flex; gap: 20px; }
-.dialogue img { width: 112px; height: 112px; object-fit: contain; flex: none; }
+.speaking { position: absolute; left: 50%; bottom: 32px; transform: translateX(-50%); width: min(760px, calc(100% - 32px)); max-height: calc(100% - 48px); display: flex; flex-direction: column; }
+.dialogue { position: relative; flex: 0 1 auto; min-height: 132px; overflow-y: auto; background: #120e0cf2; border: 1px solid var(--accent); padding: 16px 20px 32px; font-size: 19px; display: flex; gap: 20px; }
+.sprite { flex: 0 1000 auto; align-self: flex-start; margin-left: 12px; height: min(220px, 32vh); min-height: 90px; max-width: 280px; object-fit: contain; object-position: left bottom; pointer-events: none; filter: drop-shadow(0 4px 10px #000c); }
 .dialogue h2 { color: var(--accent); font-size: 20px; margin-bottom: 6px; }
 .dialogue .dim { position: absolute; right: 16px; bottom: 8px; }
 @media (max-width: 700px) { .hud .help { display: none; } }
@@ -132,8 +133,7 @@ canvas.dream { filter: saturate(0.45) hue-rotate(35deg) brightness(0.85) contras
 .talk .says { white-space: pre-line; }
 .talk .answers { display: grid; gap: 6px; margin-top: 10px; }
 .talk .dialogue .answers button { justify-self: stretch; text-align: left; font-size: 16px; padding: 6px 12px; }
-.talk.choices .dialogue { max-height: calc(100% - 48px); overflow-y: auto; }
-.hud .company:not(:empty) { width: fit-content; background: #000a; padding: 2px 10px; color: #9fd3a4; }
+.hud .company:not(:empty) { width: fit-content; max-width: 340px; white-space: pre-line; background: #000a; padding: 2px 10px; color: #9fd3a4; }
 .map .name { fill: #fff; stroke: #14110f; stroke-width: 260; paint-order: stroke; }
 .paper { width: min(620px, 100vw - 64px); max-height: 66vh; overflow-y: auto; background: #e9dcbc; color: #2a2118; padding: 28px 34px; text-align: left; box-shadow: 0 10px 40px #000a; }
 .paper h2 { font-size: 21px; margin-bottom: 14px; color: #5a3d20; }
@@ -173,3 +173,12 @@ canvas.dream { filter: saturate(0.45) hue-rotate(35deg) brightness(0.85) contras
 @media (max-width: 560px) { .timeline li { grid-template-columns: 70px minmax(0, 1fr); } .timeline li span { grid-column: 1 / -1; } }
 .volume { width: 240px; text-align: left; }
 .volume input { padding: 0; }
+.campfire { overflow: hidden; background: #070912; z-index: 5; }
+.campfire canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.campfire figure { position: absolute; margin: 0; width: 120px; transform: translate(-50%, -50%); text-align: center; transition: filter .25s, transform .25s, opacity .8s; }
+.campfire figure img { width: 96px; height: 96px; object-fit: contain; filter: drop-shadow(0 6px 6px #000a); }
+.campfire figcaption { font-size: 14px; color: #ece2d0; text-shadow: 0 1px 3px #000, 0 0 2px #000; }
+.campfire .off { filter: brightness(0.55); }
+.campfire .on { transform: translate(-50%, -54%) scale(1.12); }
+.campfire .left { opacity: 0; }
+.campfire .speaking { z-index: 20; }

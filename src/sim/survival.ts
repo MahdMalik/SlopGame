@@ -41,9 +41,10 @@ export interface Surroundings {
   wet: boolean;
   fire: boolean; // next to a campfire
   torch: boolean; // holding a burning one
-  foes: number; // enemies you can see nearby
+  foes: number; // enemies you can see nearby, or that are after you
   dread: number; // 0 on living ground, 1 on dead ground, 2 in the void
   haven: boolean;
+  wear: number; // what this place takes from your mind every second, just by being in it
 }
 
 export type Lack = 'hunger' | 'thirst' | 'cold' | 'mind';
@@ -60,8 +61,11 @@ export function stepVitals(v: Vitals, dt: number, at: Surroundings): Lack | null
   v.temp = clamp(v.temp, -100, 100);
   v.food = clamp(v.food - HUNGER * dt, 0, 100);
   v.thirst = clamp(v.thirst - (THIRST + (v.temp >= 100 ? PARCHED : 0)) * dt, 0, 100);
-  const strain = Math.max(at.dread * 0.8, at.foes ? Math.min(0.8, 0.2 + at.foes * 0.15) : 0);
-  v.mind = clamp(v.mind + (strain ? -strain : at.haven ? 3 : 0.4) * dt, 0, 100);
+  const strain = Math.max(at.dread * 0.8, at.foes ? Math.min(1.1, 0.3 + at.foes * 0.15) : 0);
+  // It only comes back by a fire or somewhere safe. An empty stomach makes everything worse.
+  const calm = at.haven ? 2 : at.fire ? 1 : 0;
+  const want = (v.food < 25 ? 0.1 : 0) + (v.thirst < 25 ? 0.1 : 0);
+  v.mind = clamp(v.mind + (strain ? -strain - want : calm || -at.wear - want) * dt, 0, 100);
   if (v.temp <= -100) return 'cold';
   if (v.food <= 0) return 'hunger';
   if (v.thirst <= 0) return 'thirst';
@@ -93,6 +97,6 @@ export function drink(v: Vitals, bag: Bag): 'canteen' | 'soda' | null {
 export function rest(v: Vitals) {
   v.food = Math.max(v.food, 45);
   v.thirst = Math.max(v.thirst, 45);
-  v.mind = Math.max(v.mind, 60);
+  v.mind = Math.min(100, Math.max(45, v.mind + 25));
   v.temp = 0;
 }

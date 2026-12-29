@@ -19,5 +19,10 @@ export function show(...nodes: Node[]) {
   ui().replaceChildren(...nodes);
 }
 
+/** A dialogue box at the bottom of the screen. Whoever speaks stands at its corner, if they have an uploaded picture. */
+export const dialogue = (who: { name: string; image: string | null } | null | undefined, ...content: Child[]) =>
+  h('div', { class: 'speaking' }, !!who?.image && h('img', { class: 'sprite', src: who.image, alt: '' }),
+    h('div', { class: 'dialogue' }, h('div', { class: 'grow' }, who && h('h2', {}, who.name), ...content)));
+
 export const button = (label: string, onclick: () => void, cls = '') =>
   h('button', { type: 'button', class: cls, onclick }, label);

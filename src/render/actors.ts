@@ -119,6 +119,11 @@ export function drawShip(g: Pen, x: number, y: number, time: number) {
 
 /** The weapon, swing arc, guard and stun stars. */
 export function drawFighter(g: Pen, f: Fighter, time: number) {
+  if (f.lowered && f.state === 'idle') {
+    const w = weaponOf(f);
+    if (w !== 'fists') drawWeapon(g, w, { x1: f.x + 15, y1: f.y + 2, x2: f.x + 21, y2: f.y + 31 }, 0);
+    return;
+  }
   const seg = weaponSeg(f);
   const phase = phaseOf(f);
   const a = attackOf(f);
