@@ -219,7 +219,7 @@ function buildingFloor(seed: number, over: Overworld, b: Building, n: number): Z
     }
     f.enemies(rng.int(4, 6), { knight: 1 });
     f.loot(1, { sword: 2, spear: 2 });
-    f.loot(0.5, { cure: 1, bow: 1 });
+    f.loot(0.5, { cure: 1, medkit: 1, bow: 1 });
     return finish(`Castle, ${floorName(n)}`);
   }
 
@@ -239,7 +239,7 @@ function buildingFloor(seed: number, over: Overworld, b: Building, n: number): Z
     }
     for (const r of rooms) f.furnish(r, 'crate', 50, 50, 3);
     f.enemies(rng.int(0, 2), { zombie: 1 });
-    f.loot(0.6, { cure: 2, shotgun: 1, sword: 1 });
+    f.loot(0.6, { cure: 2, medkit: 2, shotgun: 1, sword: 1 });
     return finish('House, basement');
   }
   switch (b.kind) {
@@ -261,7 +261,7 @@ function buildingFloor(seed: number, over: Overworld, b: Building, n: number): Z
         f.loot(1, { bow: 1 });
       } else {
         f.enemies(rng.int(0, 2), modern ? { zombie: 1 } : { mutant: 1 });
-        f.loot(0.45, modern ? { cure: 3, dagger: 2, pistol: 1 } : { dagger: 2, sword: 2, spear: 1, bow: 1 });
+        f.loot(0.45, modern ? { cure: 3, medkit: 4, dagger: 2, pistol: 1 } : { dagger: 2, sword: 2, spear: 1, bow: 1 });
       }
       return finish(b.floors > 1 ? `${look.name}, ${floorName(n)}` : look.name);
     }
@@ -269,7 +269,7 @@ function buildingFloor(seed: number, over: Overworld, b: Building, n: number): Z
       for (const r of rooms) f.furnish(r, rng.pick(['sarcophagus', 'sarcophagus', 'pillar', 'urn']), 56, 90, rng.int(1, 2));
       f.enemies(rng.int(5, 8), { mummy: 1 });
       f.loot(1, { rifle: 1, sword: 1 });
-      f.loot(0.7, { cure: 1 });
+      f.loot(0.7, { cure: 1, medkit: 1 });
       return finish('Pyramid');
     default:
       // Offices: conference rooms and cubicle rooms.
@@ -283,7 +283,7 @@ function buildingFloor(seed: number, over: Overworld, b: Building, n: number): Z
         }
       }
       f.enemies(rng.int(2, 4), { zombie: 3, modern: 2 });
-      f.loot(0.5, { pistol: 3, shotgun: 1, cure: 3 });
+      f.loot(0.5, { pistol: 3, shotgun: 1, cure: 3, medkit: 3 });
       return finish(`${look.name}, ${floorName(n)}`);
   }
 }
@@ -527,7 +527,7 @@ function depths(seed: number, layer: number): Zone {
     }
     const at = { x: r.x + rng.range(-40, 40), y: r.y - r.r * 0.5 };
     if (i % 2 === 0) b.loot.push({ id: `${id}.l${i}`, ...at, item: rng.weighted<LootId>({ soda: 3, beans: 2, bread: 2, jerky: 2 }) });
-    else if (rng.chance(0.7)) b.loot.push({ id: `${id}.l${i}`, ...at, item: rng.weighted<LootId>({ cure: 3, rifle: 1, shotgun: 1, pistol: 1, sword: 1, spear: 1 }) });
+    else if (rng.chance(0.7)) b.loot.push({ id: `${id}.l${i}`, ...at, item: rng.weighted<LootId>({ cure: 3, medkit: 3, rifle: 1, shotgun: 1, pistol: 1, sword: 1, spear: 1 }) });
     for (let k = 0; k < 2; k++) {
       const a = rng.range(0, 6.3);
       b.paint({ k: 'bones', x: r.x + Math.cos(a) * r.r * 0.8, y: r.y + Math.sin(a) * r.r * 0.8, w: 44, h: 34, z: 5 });

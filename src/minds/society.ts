@@ -22,7 +22,7 @@ import { builtInNotes, noteSpot } from './notes.ts';
 import { Rng } from '../world/rng.ts';
 import type { SceneId } from './scenes.ts';
 import { LINES, missing, nudge, toll, remember, sleepOn, stranger, willing } from './mind.ts';
-import type { Body, Bond, Choice, Entry, GameEvent, LineId, Mind, SocietyState, Step, Talk } from './mind.ts';
+import type { Body, Bond, Choice, Claim, Entry, GameEvent, LineId, Mind, SocietyState, Step, Talk } from './mind.ts';
 
 export const TICK = 0.25; // seconds between decisions
 export const WALK = 215;
@@ -94,12 +94,15 @@ interface Run {
   peace: { by: string; other: string; stage: number; t: number; talk: Talk; pick: Choice | null } | null; // a fight they are trying to stop
   wait: { a: string; b: string; t: number } | null; // a fight they are waiting to see the end of
   help: { id: string; t: number } | null; // somebody they are saving from a creature
+  stalk: { id: string; t: number; on: number } | null; // somebody they want to attack, but not here. t is how long they have waited, on when they last did
+  bold: string | null; // who they have waited for long enough, and will attack anyway
+  covering: number; // seconds until they may say again that they are helping you
   listen: number; // seconds they hold still, because somebody is talking to them
 }
 const freshRun = (m: Vec): Run => ({
   dest: null, path: [], aim: null, search: null, foe: null, foeT: 0, flee: 0, tired: 0, hold: 0, spot: null, loot: null, given: new Set(), count: 0,
   detour: null, was: { x: m.x, y: m.y }, stuck: 0, saidT: 0, strike: 99, deaf: null,
-  sly: false, before: null, hits: 0, peace: null, wait: null, help: null, listen: 0,
+  sly: false, before: null, hits: 0, peace: null, wait: null, help: null, stalk: null, bold: null, covering: 0, listen: 0,
 });
 
 export function freshSociety(config: Config, player: string, at: (id: string) => Vec, fallen: string[], key: string | null, seed: number, day = 1): SocietyState {
@@ -107,7 +110,7 @@ export function freshSociety(config: Config, player: string, at: (id: string) =>
   const minds = alive.filter((c) => c.id !== player).map((c): Mind => {
     const { x, y } = at(c.id);
     const m: Mind = {
-      id: c.id, x, y, inside: null, hp: 100, food: 100, water: 100, mind: 100, foods: 0, slots: [{ id: 'fists', ammo: 0 }], curiosity: 50, asked: false, set: false, scenes: {}, spent: [], after: null, hero: 40, breaks: 'run', mad: null,
+      id: c.id, x, y, inside: null, hp: 100, food: 100, water: 100, mind: 100, foods: 0, slots: [{ id: 'fists', ammo: 0 }], curiosity: 50, asked: false, iq: 100, rated: false, set: false, scenes: {}, spent: [], after: null, hero: 40, breaks: 'run', mad: null,
       bonds: Object.fromEntries(alive.filter((o) => o.id !== c.id).map((o) => [o.id, stranger()])), dead: [...fallen],
       cases: [], seen: {}, noticed: [], stains: [], plan: [], step: 0, talk: {}, lines: { ...LINES }, musings: [], met: [], shaken: null, today: [], past: [], withPlayer: null, party: null, planned: 0, holder: null,
     };
@@ -356,6 +359,7 @@ export class Society {
     r.flee -= TICK;
     r.strike += TICK;
     r.listen -= TICK;
+    r.covering -= TICK;
     if (!m.mad) {
       // This place wears everybody down, and faster every day.
       this.strain(m, TICK * 0.006 * this.host.day());
@@ -654,7 +658,7 @@ export class Society {
 
   /** Nobody else did it, but not everybody sees that. Some look for a killer who doesn't exist. */
   private examineOwn(m: Mind, body: Body, name: string) {
-    if (this.rng() * 100 < 20 + m.curiosity * 0.6) {
+    if (this.rng() * 100 < 20 + m.curiosity * 0.6 + (m.iq - 100) * 0.5) {
       this.say(m, `Oh, ${name}\u2026 you did this yourself.`);
       this.note(m, `Examined ${name}'s body. They took their own life.`, 7);
       this.strain(m, 6);
@@ -823,7 +827,7 @@ export class Society {
 
   private ambush(m: Mind, target: string) {
     const b = m.bonds[target];
-    if (!b) return;
+    if (!b || !this.dares(m, target)) return; // a clever one lets it pass while others are looking
     // An opening, not a feud: they let go when the moment has passed.
     nudge(b, { aggression: 6 });
     if (target === this.host.player().id) this.part(m, null);
@@ -1077,6 +1081,15 @@ export class Society {
     })) ?? null;
   }
 
+  /** The scenes that could still happen right now, wherever the player goes. */
+  openEvents(): GameEvent[] {
+    const now = this.host.minutes();
+    return this.state.events.filter((e) => now >= e.from && now <= e.until && e.cast.every((id) => {
+      const m = this.mind(id);
+      return !!m && !m.mad && !m.withPlayer;
+    }));
+  }
+
   /** Forgets where they were going, after they have been moved. */
   moved(m: Mind) { this.runs.delete(m.id); }
 
@@ -1124,6 +1137,7 @@ export class Society {
     Object.assign(r, { peace: null, wait: null, help: null });
     r.foe = foe;
     r.foeT = 25;
+    r.bold = null;
   }
 
   /** Somebody died. `by` is whoever did it, or null for monsters and accidents. Some deaths leave nothing behind. */
@@ -1250,16 +1264,21 @@ export class Society {
     this.host.tell(`${this.name(m.id)} is no longer travelling with you`);
   }
 
-  /** The alliance ends, without a fight. */
-  breakOff(m: Mind) {
+  /** The player goes their own way, without a fight. On good terms little changes between them. Cruel words are remembered. */
+  breakOff(m: Mind, harsh = false) {
     const player = this.host.player().id;
     const b = m.bonds[player];
     this.part(m, null);
     if (!b) return;
-    nudge(b, { trust: -20, attachment: -10 });
-    if (b.relation !== 'hostile') b.relation = 'neutral';
-    this.note(m, `${this.name(player)} ended their alliance.`, 5);
-    this.record('bond', `${this.name(player)} ended the alliance with ${this.name(m.id)}.`, [player, m.id]);
+    const allied = b.relation === 'ally';
+    nudge(b, harsh ? { trust: -30, attachment: -25, aggression: 25 } : { trust: -5, attachment: -3 });
+    if (b.relation !== 'hostile') {
+      if (harsh) b.relation = 'neutral';
+      else if (allied) b.relation = b.trust >= 50 ? 'friendly' : 'neutral';
+    }
+    if (harsh) this.strain(m, 4);
+    this.note(m, harsh ? `${this.name(player)} told them they were done with them, and walked out${allied ? ' on their alliance' : ''}.` : `${this.name(player)} ended their alliance on good terms.`, harsh ? 7 : 5);
+    if (allied) this.record('bond', `${this.name(player)} ended the alliance with ${this.name(m.id)}${harsh ? ', and was cruel about it' : ' on good terms'}.`, [player, m.id]);
   }
 
   // ---------- in the middle of something ----------
@@ -1417,6 +1436,54 @@ export class Society {
     return !!here;
   }
 
+  /** How many people may see them attack somebody. Fools don't care, and the clever want nobody to know. */
+  private audience(m: Mind) { return m.iq < 72 ? Infinity : m.iq < 90 ? 2 : m.iq < 115 ? 1 : 0; }
+
+  /** Everyone who would see `m` do something to `id` right now, and might hold it against them. */
+  private onlookers(m: Mind, id: string) {
+    const target = this.people().find((o) => o.id === id);
+    if (!target) return [];
+    return this.people().filter((o) => {
+      if (o.id === id || o.id === m.id || o.zone !== this.zoneOf(m) || this.madness(o.id)) return false;
+      const b = this.mind(o.id)?.bonds;
+      if (b && (b[id]?.relation === 'hostile' || (b[m.id]?.relation === 'ally' && b[id]?.relation !== 'ally'))) return false; // they'd be glad, or they'd keep quiet
+      return [m, target].some((p) => dist(p, o) < SIGHT + 60 && (o.zone !== 'over' || this.sees(o, p)));
+    });
+  }
+
+  /** Whether this is the moment to attack somebody. Defending themselves never has to wait. */
+  dares(m: Mind, id: string): boolean {
+    const o = this.mind(id);
+    if (m.mad || this.madness(id) || (o && this.run(o).foe === m.id)) return true;
+    const f = this.began.get(this.pair(m.id, id));
+    if (f && this.clock - f.t < 40) return true;
+    if (this.onlookers(m, id).length > this.audience(m)) return false;
+    if (m.iq < 90) return true;
+    // Anybody with some sense doesn't go at a sword with bare hands, or start a fight half dead.
+    const theirs = this.people().find((x) => x.id === id)?.weapon ?? 'fists';
+    return !(this.weapon(m) === 'fists' && theirs !== 'fists') && m.hp >= (m.iq < 115 ? 45 : 65);
+  }
+
+  /** Follows somebody from a distance until the moment is right. True when it is. The less clever run out of patience. */
+  private stalked(m: Mind, r: Run, id: string, at: Vec): boolean {
+    if (r.bold === id || this.dares(m, id)) {
+      r.stalk = null;
+      return true;
+    }
+    if (r.stalk?.id !== id || this.clock - r.stalk.on > 30) r.stalk = { id, t: 0, on: this.clock };
+    r.stalk.t += this.clock - r.stalk.on;
+    r.stalk.on = this.clock;
+    r.dest = dist(at, m) > 300 ? { x: at.x, y: at.y } : null;
+    if (r.stalk.t < (m.iq < 90 ? 25 : m.iq < 115 ? 60 : 120)) return false;
+    r.stalk = null;
+    if (m.iq < 115) {
+      r.bold = id;
+      return true;
+    }
+    r.tired = 60; // not today, then. They'll try again later
+    return false;
+  }
+
   /** Fighting and running. True while it decides where they go. */
   private combat(m: Mind, r: Run) {
     const all = this.people().filter((o) => o.zone === 'over' && o.id !== m.id);
@@ -1437,6 +1504,7 @@ export class Society {
       const near = all.filter((o) => o.id !== fear && m.bonds[o.id]?.relation === 'hostile' && dist(o, m) < 420 && this.sees(m, o)).sort((a, b) => dist(a, m) - dist(b, m))[0];
       if (near) {
         if (m.hp > 35 || m.bonds[near.id].aggression > 85) {
+          if (!this.stalked(m, r, near.id, near)) return r.stalk !== null;
           this.fight(m, near.id);
           this.say(m, 'threat');
         } else this.escape(m, r, near);
@@ -1532,13 +1600,21 @@ export class Society {
     if (s.do === 'hunt') {
       const prey = this.name(s.who!);
       this.record('plot', `${this.name(m.id)} set out to kill ${prey}${s.why ? { justice: ', for what they had done', game: ' to get closer to winning', grudge: ' over a grudge' }[s.why] : ''}.`, [m.id], undefined, true);
-      if (d < 420 && r.tired <= 0) {
+      if (d < 420) {
+        if (r.tired > 0) r.dest = d > 300 ? at : null;
+        if (r.tired > 0 || !this.stalked(m, r, s.who!, at)) return false;
         const { relation } = m.bonds[s.who!];
         if (relation === 'ally' || relation === 'friendly') this.record('betrayal', `${this.name(m.id)} turned on ${prey}, who used to be on their side.`, [m.id, s.who!], this.spotOf(m));
         m.bonds[s.who!].relation = 'hostile';
         m.bonds[s.who!].aggression = Math.max(80, m.bonds[s.who!].aggression);
         if (m.withPlayer && s.who === this.host.player().id) this.part(m, null);
       }
+      return false;
+    }
+    // Accusing somebody, asking for the key or setting a trap is best done without an audience.
+    const secret = s.about === 'key' || s.about === 'murder' || s.outcome === 'accept_fight';
+    if (secret && d < 420 && m.iq >= 90 && this.onlookers(m, s.who!).length > this.audience(m) && (r.hold += TICK) < 30) {
+      r.dest = d > 300 ? at : null;
       return false;
     }
     if (d > 85) return false;
@@ -1821,6 +1897,10 @@ export class Society {
     const knows = !has && !!o.holder && o.holder !== m.id;
     const tells = knows && how.startsWith('accept') && (theirs.relation === 'ally' || theirs.trust >= 60);
     if (s.about === 'key' && knows && !tells) this.record('lie', `${this.name(o.id)} knew that ${this.name(o.holder!)} had the key, and kept it from ${this.name(m.id)}.`, [o.id, m.id], this.spotOf(o));
+    if (s.about === 'key' && ((has && !how.startsWith('accept')) || (knows && !tells)) && this.seesThrough(m, o.id)) {
+      nudge(mine, { trust: -12 });
+      this.note(m, `Could tell that ${this.name(o.id)} was hiding something about the key to the tower.`, 6);
+    }
     const told = has ? (how.startsWith('accept') ? 'Here. Open it for all of us.' : 'It\'s mine. Back off.') : tells && o.holder ? `${this.name(o.holder)} has it.` : 'I don\'t have it.';
     const ask = { key: 'I need the key to the tower. Do you have it?', murder: 'Someone was killed. What do you know?', item: 'Can you spare some food?', ally: 'Let\'s stick together.', pester: this.host.day() <= 2 ? 'Do you know where we are?' : 'Hey. Got a minute?' }[s.about ?? 'pester'];
     const yes = how.startsWith('accept');
@@ -1859,7 +1939,7 @@ export class Society {
       starter.bonds[target.id].aggression = Math.max(80, starter.bonds[target.id].aggression);
       m.party = m.party === o.id ? null : m.party;
       o.party = o.party === m.id ? null : o.party;
-      this.fight(starter, target.id);
+      if (starter === o || this.dares(m, o.id)) this.fight(starter, target.id); // or they wait for a better moment
     }
   }
 
@@ -1942,6 +2022,7 @@ export class Society {
       brain.alert = true;
       brain.home = null;
       brain.hasToken = true;
+      if (mark !== foe && !m.mad) this.cover(m, r, mark);
       return brain.think(world, mark, [], dt);
     }
     const out = idleIntent(f.facing);
@@ -1973,6 +2054,15 @@ export class Society {
     return out;
   }
 
+  /** Fighting a creature for the player's sake, and saying so. */
+  private cover(m: Mind, r: Run, enemy: Fighter) {
+    const p = this.host.player();
+    if (r.covering > 0 || r.foe === p.id || (r.help?.id !== p.id && this.host.threat(p.id) !== enemy)) return;
+    r.covering = 14;
+    this.speak(m, this.once(m, `cover:${this.host.day()}`) ? 'assist' : 'cover');
+    this.host.tell(`${this.name(m.id)} is helping you`);
+  }
+
   private target(id: string, world: World): Fighter | null {
     const p = this.host.player();
     if (id !== p.id) return this.host.fighter(id);
@@ -1985,9 +2075,13 @@ export class Society {
     const m = this.mind(a);
     if (this.madness(a) === 'rampage') return false;
     if (m) return this.run(m).foe !== b;
-    // You can't hurt your allies, unless they have turned on you.
-    const friend = this.mind(b);
-    return a === player && !!friend && friend.mad !== 'rampage' && (!!friend.withPlayer || friend.bonds[player]?.relation === 'ally') && this.run(friend).foe !== player;
+    const o = this.mind(b);
+    if (a !== player || !o || o.mad === 'rampage' || this.run(o).foe === player) return false;
+    const mine = (x: Mind) => !!x.withPlayer || x.bonds[player]?.relation === 'ally';
+    if (mine(o)) return true;
+    if (o.mad || o.bonds[player]?.relation === 'hostile') return false;
+    // Anybody else is safe from a stray swing, unless they are in a fight with somebody on your side.
+    return !this.state.minds.some((x) => x !== o && !x.mad && mine(x) && (this.run(x).foe === b || this.run(o).foe === x.id));
   }
 
   /** What they are up to, for the pause screen and for tests. */
@@ -2004,6 +2098,7 @@ export class Society {
     if (m.mad) return m.mad === 'rampage' ? (r.foe ? `insane, attacking ${this.name(r.foe)}` : 'insane, looking for a victim') : m.mad === 'run' ? 'insane, running for the edge' : 'not responding to anybody';
     if (r.flee > 0) return 'running away';
     if (r.foe) return `fighting ${this.name(r.foe)}`;
+    if (r.stalk && this.clock - r.stalk.on < 2) return `following ${this.name(r.stalk.id)}, waiting for the right moment`;
     if (r.peace) return 'breaking up a fight';
     if (r.help) return `helping ${this.name(r.help.id)}`;
     if (r.wait) return 'watching a fight from afar';
@@ -2039,15 +2134,62 @@ export class Society {
     this.say(m, 'threat');
   }
 
+  /** The player openly starts a fight. This is the only way to hurt somebody who isn't in a fight with you or yours. */
+  attack(m: Mind) {
+    const p = this.host.player();
+    const b = (m.bonds[p.id] ??= stranger());
+    const trusted = b.relation === 'ally' || b.relation === 'friendly';
+    this.began.set(this.pair(p.id, m.id), { by: p.id, t: this.clock });
+    this.record(trusted ? 'betrayal' : 'fight', `${this.name(p.id)} ${trusted ? `turned on ${this.name(m.id)}, who trusted them` : `attacked ${this.name(m.id)}`}.`, [p.id, m.id], this.spotOf(m));
+    this.cry(m, p.id, true); // what they shout depends on what you were to them until now
+    this.run(m).hits = 0;
+    nudge(b, { trust: -40, aggression: 35, attachment: -15 });
+    b.relation = 'hostile';
+    this.part(m, null);
+    m.after = { how: 'fight', tried: false };
+    this.note(m, `${this.name(p.id)} attacked them.`, 7);
+    this.strain(m, 7);
+    this.run(m).foe = null;
+    this.fight(m, p.id);
+  }
+
   /** New plans arrived, so whatever they were walking to doesn't matter anymore. */
   replanned() { this.runs.clear(); }
 
-  /** What talking costs and earns. Each answer only counts once a day. */
-  answer(m: Mind, node: string, i: number, talk: Talk) {
+  /** Whether they notice that somebody is lying to them. It takes a sharp mind, or good reasons to doubt. */
+  private seesThrough(m: Mind, liar: string) {
+    const b = m.bonds[liar];
+    const doubt = b ? b.guilt * 0.35 + b.aggression * 0.1 - b.trust * 0.3 - (b.relation === 'ally' ? 12 : 0) : 0;
+    return this.rng() * 100 < clamp(32 + (m.iq - 100) * 0.9 + doubt, 3, 95);
+  }
+
+  /** Whether what the player claims is untrue. */
+  private untrue(claim: Claim) {
+    const player = this.host.player().id;
+    return claim === 'false' || (claim === 'no_key' ? this.host.story().hasKey : this.state.log.some((e) => e.kind === 'kill' && e.who[0] === player));
+  }
+
+  /** What talking costs and earns. Each answer only counts once a day. True when they caught the player lying. */
+  answer(m: Mind, node: string, i: number, talk: Talk): boolean {
     const o = talk[node].options[i];
-    const b = m.bonds[this.host.player().id];
-    if (!b || !this.once(m, `say:${this.host.day()}:${node}:${o.say}`)) return;
+    const player = this.host.player().id;
+    const b = m.bonds[player];
+    const lying = !!o.claim && this.untrue(o.claim);
+    // Seeing the key on them, or the killing itself, settles it.
+    const known = (o.claim === 'no_key' && m.holder === player) || (o.claim === 'innocent' && !!b && b.guilt >= 90);
+    const caught = lying && (known || this.seesThrough(m, player));
+    if (!b || !this.once(m, `say:${this.host.day()}:${node}:${o.say}`)) return caught;
+    if (lying) {
+      this.record('lie', `${this.name(player)} told ${this.name(m.id)} ${o.claim === 'no_key' ? 'they didn\'t have the key. They did' : o.claim === 'innocent' ? 'they hadn\'t killed anybody. They had' : `"${o.say}" It was a lie`}. ${caught ? 'It didn\'t work' : 'They were believed'}.`, [player, m.id]);
+    }
+    if (caught) {
+      nudge(b, { trust: -22, attachment: -5, guilt: o.claim === 'innocent' ? 25 : 6 });
+      if (o.claim === 'no_key') m.holder = player;
+      this.note(m, `Caught ${this.name(player)} lying to them${o.claim === 'no_key' ? ' about the key to the tower' : o.claim === 'innocent' ? ' about not having killed anybody' : ''}.`, 7);
+      return true;
+    }
     nudge(b, o.effect);
-    if (o.lie) this.record('lie', `${this.name(this.host.player().id)} told ${this.name(m.id)} they didn't have the key. They did.`, [this.host.player().id, m.id]);
+    if (o.lie) this.record('lie', `${this.name(player)} told ${this.name(m.id)} they didn't have the key. They did.`, [player, m.id]);
+    return false;
   }
 }

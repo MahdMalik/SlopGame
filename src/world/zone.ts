@@ -36,7 +36,7 @@ export interface Portal {
 
 export type EnemyKind = 'mutant' | 'modern' | 'zombie' | 'mummy' | 'wolf' | 'direwolf' | 'knight' | 'antlion' | 'contestant' | 'mastermind';
 export interface Spawn { id: string; x: number; y: number; kind: EnemyKind }
-export type LootId = WeaponId | 'cure' | FoodId | 'soda' | 'canteen' | 'torch' | 'key';
+export type LootId = WeaponId | 'cure' | 'medkit' | FoodId | 'soda' | 'canteen' | 'torch' | 'key';
 export interface Loot { id: string; x: number; y: number; item: LootId }
 /** A corridor or cave room: anywhere within r of the line can be walked on. */
 export interface Walk { x1: number; y1: number; x2: number; y2: number; r: number }

@@ -4,9 +4,9 @@ export const ACTIONS = {
   up: 'Move up', left: 'Move left', down: 'Move down', right: 'Move right',
   thrust: 'Thrust, shoot, draw bow', slash: 'Slash', block: 'Block and parry', roll: 'Roll',
   pickup: 'Pick up, trade or enter', talk: 'Talk to somebody', weapon: 'Use weapon', gun: 'Use gun', swap: 'Swap weapon and gun',
-  cure: 'Take a cure', eat: 'Eat', drink: 'Drink', torch: 'Hold or put away the torch', map: 'Map',
+  cure: 'Take a cure', medkit: 'Use a medkit', eat: 'Eat', drink: 'Drink', torch: 'Hold or put away the torch', map: 'Map',
   aimUp: 'Aim up', aimLeft: 'Aim left', aimDown: 'Aim down', aimRight: 'Aim right',
-  spawner: 'Enemy spawner on or off (debug)', heal: 'Heal (debug)', fast: 'Super speed on or off (debug)', skip: 'Skip to the next morning (debug)',
+  spawner: 'Enemy spawner on or off (cheat)', heal: 'Full heal (cheat)', fast: 'Super speed on or off (cheat)', skip: 'Skip to the next morning (cheat)',
 } as const;
 export type Action = keyof typeof ACTIONS;
 export const ACTION_NAMES = Object.keys(ACTIONS) as Action[];
@@ -24,7 +24,7 @@ export const defaults = (): Settings => ({
     up: ['KeyW', ''], left: ['KeyA', ''], down: ['KeyS', ''], right: ['KeyD', ''],
     thrust: ['Mouse0', 'KeyF'], slash: ['Mouse2', 'KeyR'], block: ['ShiftLeft', 'ShiftRight'], roll: ['Space', ''],
     pickup: ['KeyE', ''], talk: ['KeyB', ''], weapon: ['Digit1', ''], gun: ['Digit2', ''], swap: ['KeyQ', ''],
-    cure: ['KeyC', ''], eat: ['KeyX', ''], drink: ['KeyZ', ''], torch: ['KeyV', ''], map: ['KeyM', ''],
+    cure: ['KeyC', ''], medkit: ['Digit3', ''], eat: ['KeyX', ''], drink: ['KeyZ', ''], torch: ['KeyV', ''], map: ['KeyM', ''],
     aimUp: ['ArrowUp', ''], aimLeft: ['ArrowLeft', ''], aimDown: ['ArrowDown', ''], aimRight: ['ArrowRight', ''],
     spawner: ['KeyT', ''], heal: ['KeyH', ''], fast: ['KeyG', ''], skip: ['KeyN', ''],
   },

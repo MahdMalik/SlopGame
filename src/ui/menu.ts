@@ -95,21 +95,23 @@ async function createGame() {
 
 function pickPlayer(config: Config) {
   const name = h('input', { value: config.name, maxLength: 60, id: 'save-name' });
-  const items = h('input', { type: 'checkbox', checked: true });
-  const spawner = h('input', { type: 'checkbox' });
+  const items = h('input', { type: 'checkbox', checked: true, disabled: true });
+  const spawner = h('input', { type: 'checkbox', disabled: true });
+  const cheats = h('input', { type: 'checkbox', onchange: () => { items.disabled = spawner.disabled = !cheats.checked; } });
   const begin = async (playerId: string) => {
     const save: Save = {
       id: newId(), name: name.value.trim() || config.name, config: structuredClone(config), playerId,
       seed: Math.floor(Math.random() * 2 ** 31), seenIntro: false, now: null, dayStart: null,
-      startItems: items.checked, spawner: spawner.checked, updatedAt: 0,
+      cheats: cheats.checked, startItems: cheats.checked && items.checked, spawner: cheats.checked && spawner.checked, updatedAt: 0,
     };
     await put('saves', save);
     startGame(save);
   };
   page('Who are you?',
     h('label', { for: 'save-name' }, 'Save name', name),
-    h('label', { class: 'check' }, items, 'Debug items: every weapon and some supplies in a ring around the start'),
-    h('label', { class: 'check' }, spawner, 'Debug enemy spawner: enemies keep appearing near you'),
+    h('label', { class: 'check' }, cheats, 'Cheats: full heal, super speed, skipping days and jumping on the map. You can change this later in the pause menu'),
+    h('label', { class: 'check sub' }, items, 'Starting items: every weapon and some supplies in a ring around the start'),
+    h('label', { class: 'check sub' }, spawner, 'Enemy spawner: enemies keep appearing near you'),
     h('div', { class: 'cast' }, ...config.contestants.map((c) =>
       h('button', {
         type: 'button', class: 'pick', title: c.description,

@@ -59,6 +59,7 @@ export interface PlayerState {
   slot: number;
   infected: number | null; // seconds left before turning
   cures: number;
+  medkits?: number; // older saves don't have this
 }
 
 export interface Pickup {
@@ -114,7 +115,7 @@ export const OLD_ARENA = 'arena';
 export function intoWorld(s: Snapshot, start: Vec): Snapshot {
   if (s.zone && s.zone !== OLD_ARENA) return s;
   return {
-    ...s, zone: 'over', player: { ...s.player, x: start.x, y: start.y, infected: null, cures: 0 },
+    ...s, zone: 'over', player: { ...s.player, x: start.x, y: start.y, infected: null, cures: 0, medkits: 0 },
     pickups: [], taken: [], killed: [], visited: [],
   };
 }
@@ -129,7 +130,8 @@ export interface Save {
   now: Snapshot | null; // null until the arena first loads
   dayStart: Snapshot | null; // where dying sends you
   startItems?: boolean; // the ring of test items around the start. Older saves don't have this, and do have the items
-  spawner?: boolean; // the enemy spawner for testing
+  spawner?: boolean; // the enemy spawner for testing. Only runs with cheats on
+  cheats?: boolean; // healing, super speed, skipping days, jumping on the map and the spawner
   ending?: Ending; // the last ending you reached
   updatedAt: number;
 }

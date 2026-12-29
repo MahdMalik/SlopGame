@@ -16,7 +16,7 @@ function sample(): Config {
 }
 const moment = (): Snapshot => ({
   day: 3, minutes: 700, zone: 'in:4.12:-1', taken: ['start.cure'], killed: ['2.5'], visited: [0, 4],
-  player: { x: 10, y: 20, hp: 55, slots: [{ id: 'spear', ammo: 0 }, { id: 'rifle', ammo: 2 }], slot: 1, infected: 200, cures: 2 },
+  player: { x: 10, y: 20, hp: 55, slots: [{ id: 'spear', ammo: 0 }, { id: 'rifle', ammo: 2 }], slot: 1, infected: 200, cures: 2, medkits: 1 },
   pickups: [{ weapon: { id: 'bow', ammo: 0 }, x: 1, y: 2, zone: 'over' }],
 });
 function sampleSave(): Save {
@@ -64,7 +64,7 @@ test('files from before there was a world still load', () => {
   delete f.item.config.world;
   for (const s of [f.item.now, f.item.dayStart]) {
     for (const k of ['zone', 'taken', 'killed', 'visited']) delete s[k];
-    for (const k of ['infected', 'cures']) delete s.player[k];
+    for (const k of ['infected', 'cures', 'medkits']) delete s.player[k];
     delete s.pickups[0].zone;
   }
   const s = fromFile('save', JSON.stringify(f));

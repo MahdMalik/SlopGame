@@ -208,7 +208,7 @@ class Region {
       downtown: { beans: 2, soda: 5, bread: 1 }, ocean: { soda: 2, jerky: 1, beans: 1 }, desert: { jerky: 2, soda: 3 }, tundra: { jerky: 3, beans: 2 },
     }[hex.biome]!;
     this.loot(hex.biome === 'ocean' ? 6_000_000 : 2_600_000, food);
-    this.loot(9_000_000, { soda: 4, canteen: 1 });
+    this.loot(9_000_000, { soda: 4, canteen: 1, medkit: 1 });
     this.loot(hex.biome === 'ocean' ? 20_000_000 : 11_000_000, { torch: 1 });
   }
 
@@ -232,7 +232,7 @@ class Region {
       id: 'depths', x: pit.x, y: pit.y + 56, label: 'Go down into the depths', zone: 'depths:1', at: 'up',
     });
     // Every weapon and one of most other things lie around the start, for testing.
-    ([...ALL_WEAPONS, 'cure', 'torch', 'canteen', 'soda', 'bread', 'beans'] as const).forEach((item, i, all) => {
+    ([...ALL_WEAPONS, 'cure', 'medkit', 'torch', 'canteen', 'soda', 'bread', 'beans'] as const).forEach((item, i, all) => {
       const t = (i / all.length) * Math.PI * 2 - Math.PI / 2;
       b.loot.push({ id: `start.${item}`, x: start.x + Math.cos(t) * 170, y: start.y + Math.sin(t) * 170, item });
     });
@@ -436,7 +436,7 @@ class Region {
     this.scatter(420_000, 10, (p) => this.prop('ooze', p, rng.range(70, 220), rng.range(50, 150), 3));
     this.scatter(1_600_000, 60, (p) => this.tree(p, 0, 'deadtree'));
     this.packs(1_500_000, { zombie: 1 }, 1, 4);
-    this.loot(9_000_000, { cure: 3, dagger: 2, sword: 1, pistol: 1 });
+    this.loot(9_000_000, { cure: 3, medkit: 2, dagger: 2, sword: 1, pistol: 1 });
   }
 
   downtown() {
@@ -487,7 +487,7 @@ class Region {
     }
     this.scatter(300_000, 5, (p) => this.prop('crack', p, rng.range(80, 200), rng.range(60, 140), 3, rng.range(0, 3)));
     this.packs(1_900_000, { zombie: 3, modern: 2 }, 1, 3);
-    this.loot(6_000_000, { pistol: 3, shotgun: 2, rifle: 1, cure: 3 });
+    this.loot(6_000_000, { pistol: 3, shotgun: 2, rifle: 1, cure: 3, medkit: 3 });
   }
 
   /** Skips any wreck that would stand near a door, so every building can always be entered. */
@@ -511,7 +511,7 @@ class Region {
     b.paint({ k: 'blob', x: 0, y: 0, w: 0, h: 0, z: 2.3, pts: blobPoints({ ...deep, r: inner * 0.38 }, 160), c: '#174b6e' });
     this.scatter(500_000, 5, (p) => { if (inBlob(shore, p.x, p.y)) this.prop('wave', p, rng.range(50, 120), 20, 3); });
     this.packs(4_500_000, EVERYTHING, 1, 2);
-    this.loot(14_000_000, { spear: 2, bow: 1, sword: 1, cure: 1 });
+    this.loot(14_000_000, { spear: 2, bow: 1, sword: 1, cure: 1, medkit: 1 });
   }
 
   desert() {

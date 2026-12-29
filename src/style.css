@@ -124,6 +124,8 @@ textarea { resize: vertical; }
 .letter textarea { font: 13px/1.4 ui-monospace, monospace; }
 .check { display: flex; gap: 8px; align-items: center; }
 .check input { width: auto; }
+.check.sub { margin-left: 28px; }
+.check:has(input:disabled) { opacity: 0.5; }
 .talk.choices { cursor: default; }
 canvas.dream { filter: saturate(0.45) hue-rotate(35deg) brightness(0.85) contrast(1.15) blur(0.6px); }
 .hud.dream { visibility: hidden; }

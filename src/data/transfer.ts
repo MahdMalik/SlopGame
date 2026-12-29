@@ -147,7 +147,8 @@ function snapshot(v: unknown, people: string[], player: string): Snapshot | null
     visited: (s.visited === undefined ? [] : arr(s.visited, MAX_BIOMES, 'the map is wrong')).map((x) => Math.floor(num(x, 0, MAX_BIOMES, 'the map is wrong'))),
     player: { x: at(p.x), y: at(p.y), hp: num(p.hp, 1, 100, 'the health is wrong'), slots, slot: Math.floor(num(p.slot, 0, 20, 'the weapon slot is wrong')),
       infected: p.infected == null ? null : num(p.infected, 0, INFECTION_TIME, 'the infection is wrong'),
-      cures: p.cures === undefined ? 0 : Math.floor(num(p.cures, 0, 999, 'the cures are wrong')) },
+      cures: p.cures === undefined ? 0 : Math.floor(num(p.cures, 0, 999, 'the cures are wrong')),
+      ...(p.medkits === undefined ? {} : { medkits: Math.floor(num(p.medkits, 0, 999, 'the medkits are wrong')) }) },
     pickups: arr(s.pickups, 200, 'the ground weapons are wrong').map((x) => {
       const o = obj(x, 'a ground weapon is missing');
       return { weapon: slot(o.weapon), x: at(o.x), y: at(o.y), zone: o.zone === undefined ? OLD_ARENA : name(o.zone, 60, 'the place is wrong') };
@@ -171,7 +172,7 @@ function save(v: unknown): Save {
   const ending = readEnding(s.ending, people);
   return {
     id: newId(), name: name(s.name, 60, 'the save has no name'), config: cfg, playerId,
-    seed: num(s.seed, 0, 2 ** 32, 'the world seed is wrong'), seenIntro: s.seenIntro === true, now, dayStart, startItems: s.startItems !== false, spawner: s.spawner === true, ...(ending ? { ending } : {}), updatedAt: 0,
+    seed: num(s.seed, 0, 2 ** 32, 'the world seed is wrong'), seenIntro: s.seenIntro === true, now, dayStart, startItems: s.startItems !== false, spawner: s.spawner === true, cheats: s.cheats === true, ...(ending ? { ending } : {}), updatedAt: 0,
   };
 }
 

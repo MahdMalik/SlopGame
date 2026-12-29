@@ -25,13 +25,18 @@ export const OUTCOMES = ['accept', 'refuse', 'accept_fight', 'refuse_fight'] as 
 export const ACTS = ['ally', 'give_food', 'search', 'fight', 'leave', 'stand_down', 'side', 'give_key', 'calm', 'scare', 'back_down', 'make_up'] as const;
 export type Act = (typeof ACTS)[number];
 
+/** Things the player can say that may be a lie: that they killed nobody, that they don't have the key, or something that is a lie whatever happened. */
+export const CLAIMS = ['innocent', 'no_key', 'false'] as const;
+export type Claim = (typeof CLAIMS)[number];
+
 export interface Choice {
   say: string;
   to: string | null; // the next node, or null to end the talk
   effect: Partial<Record<Bar, number>>;
   act: Act | null;
   needs?: Partial<Record<Bar, number>>; // what it takes to calm them down: at least this much attachment and trust, at most this much guilt and aggression
-  found: string | null; // where a search leads if you carry a murder weapon, or where asking for something leads if they refuse
+  found: string | null; // where a search leads if you carry a murder weapon, where asking for something leads if they refuse, or where a lie leads if they see through it
+  claim?: Claim; // what the player says is true. The game knows whether it is
   lie?: true; // the player knows better. Only the built-in talks can tell
 }
 export interface TalkNode { says: string; options: Choice[] }
@@ -53,12 +58,13 @@ export interface Step {
   count: number | null;
 }
 
+export const IQ = [55, 180] as const; // the lowest and the highest
 export const LINES = {
   threat: 'Prepare to die!', join_yes: 'Alright. Lead the way.', join_no: 'No. I work alone.', lead_yes: 'Fine. Keep up.', lead_no: 'I don\'t want you behind me.',
-  goodbye: 'So that\'s it, then. Watch your back.', out: 'You killed them. I\'m out.', body: 'Is that\u2026 a body?', ignore: 'Not my problem.',
+  goodbye: 'So that\'s it, then. Watch your back.', dumped: 'Wow. Fine. Forget I ever helped you.', out: 'You killed them. I\'m out.', body: 'Is that\u2026 a body?', ignore: 'Not my problem.',
   creature: 'What IS that thing?!', busy: 'A bit busy right now!',
   betrayed: 'You?! I trusted you!', provoked: 'What did I ever do to you?!', expected: 'I knew you\'d try this.', hurt: 'Stop\u2026 please\u2026',
-  hero: 'Stop it! Both of you!', assist: 'Hang on, I\'ve got you!',
+  hero: 'Stop it! Both of you!', assist: 'Hang on, I\'ve got you!', cover: 'I\'ll keep it off you!',
   away: 'Stay away from me!', done: 'I\'ve got nothing else to say today.', key_dodge: 'Why do you want to know that?', key_unknown: 'No idea. I wish I knew.',
 } as const;
 export type LineId = keyof typeof LINES;
@@ -89,6 +95,9 @@ export interface Mind {
   /** How likely they are to look into a body they come across. */
   curiosity: number;
   asked: boolean; // Claude has decided the curiosity
+  /** 100 is average. Decides how carefully they pick the moment for an attack, and whether they see through a lie. */
+  iq: number;
+  rated: boolean; // Claude has decided the IQ
   set: boolean; // Claude has written everything that stays the same all game
   scenes: Talk; // what they say when something is going on. Opens at the names in SCENES
   spent: string[]; // what the player has already brought up today
@@ -254,7 +263,8 @@ export function readTalk(v: unknown, complain: Complain = () => {}, limit = 60):
       options: list(n.options, 6).filter(isObj).filter((o) => text(o.say, 200)).map((o) => {
         const c: Choice = { say: text(o.say, 200), to: goto(o.to), effect: effects(o.effect, limit), act: oneOf(o.act, ACTS), found: goto(o.found ?? o.refused) };
         const needs = effects(o.needs, 100);
-        return Object.keys(needs).length ? { ...c, needs } : c;
+        const claim = oneOf(o.claim, CLAIMS);
+        return { ...c, ...(Object.keys(needs).length ? { needs } : {}), ...(claim ? { claim } : {}), ...(o.lie === true ? { lie: true as const } : {}) };
       }),
     };
   }
@@ -388,7 +398,7 @@ export function readSociety(v: unknown, ids: string[], player: string | null = n
     return [{
       id, x: position(m.x), y: position(m.y), inside: text(m.inside, 60) || null, hp: num(m.hp, 1, 100, 100),
       food: num(m.food, 0, 100, 100), water: num(m.water, 0, 100, 100), mind: num(m.mind, 0, 100, 100), foods: Math.round(num(m.foods, 0, 99, 0)), slots: readSlots(m.slots),
-      curiosity: num(m.curiosity, 0, 100, 50), asked: m.asked === true, set: m.set === true, scenes: readScenes(m.scenes),
+      curiosity: num(m.curiosity, 0, 100, 50), asked: m.asked === true, iq: num(m.iq, IQ[0], IQ[1], 100), rated: m.rated === true, set: m.set === true, scenes: readScenes(m.scenes),
       spent: list(m.spent, 60).map((x) => text(x, 200)).filter(Boolean), after: isObj(m.after) && oneOf(m.after.how, AFTERS) ? { how: oneOf(m.after.how, AFTERS)!, tried: m.after.tried === true } : null, hero: num(m.hero, 0, 100, 40),
       breaks: oneOf(m.breaks, BREAKS) ?? 'run', mad: oneOf(m.mad, BREAKS),
       bonds: Object.fromEntries(entries(m.bonds, 30).flatMap(([k, b]) => { const bond = readBond(b); return who(k) && k !== id && bond ? [[k, bond]] : []; })),

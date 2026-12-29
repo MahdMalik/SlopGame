@@ -6,6 +6,7 @@ import type { WeaponId } from './weapons.ts';
 export const FOODS = { apple: 12, bread: 22, jerky: 28, beans: 40 } as const;
 export type FoodId = keyof typeof FOODS;
 export const FOOD_IDS = Object.keys(FOODS) as FoodId[];
+export const MEDKIT = 60; // health it gives back
 export const SODA = 30;
 export const SIP = 25;
 export const CANTEEN = 4; // sips in a full canteen

@@ -1,18 +1,20 @@
 // The daily letter: one prompt to paste into Claude, and the reply turned back into plans.
 import { DAY_END, DAY_START, clockText, hostsOf } from '../data/types.ts';
 import type { Character, Config } from '../data/types.ts';
-import { BARS, BREAKS, LINES, OUTCOMES, isObj, missing, readBond, readEvent, readLines, readMusings, readNotes, readScenes, readStep, readTalk, stranger, toll } from './mind.ts';
+import { BARS, BREAKS, IQ, LINES, OUTCOMES, isObj, missing, readBond, readEvent, readLines, readMusings, readNotes, readScenes, readStep, readTalk, stranger, toll } from './mind.ts';
 import type { Act, Bond, Break, EventPlace, GameEvent, LineId, LoreNote, Mind, SocietyState, Step, Talk } from './mind.ts';
 import { placeName } from './events.ts';
 
 const DAILY_ACTS: Act[] = ['ally', 'give_food', 'give_key', 'search', 'fight', 'leave'];
 const SWAY = 30; // the most one answer can move a bar
 
-export interface Day { curiosity: number | null; hero: number | null; breaks: Break | null; bonds: Record<string, Bond>; plan: Step[]; talk: Talk; lines: Record<LineId, string>; musings: string[]; alone: boolean }
+export interface Day { curiosity: number | null; iq: number | null; hero: number | null; breaks: Break | null; bonds: Record<string, Bond>; plan: Step[]; talk: Talk; lines: Record<LineId, string>; musings: string[]; alone: boolean }
 export interface Reply { days: Record<string, Day>; events: GameEvent[]; notes: LoreNote[]; problems: string[] }
 
 /** What Claude writes once: everything that stays the same all game. */
-export interface Setup { curiosity: number | null; breaks: Break | null; lines: Record<LineId, string>; scenes: Talk }
+const readIq = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(Math.max(IQ[0], Math.min(IQ[1], v))) : null);
+
+export interface Setup { curiosity: number | null; iq: number | null; breaks: Break | null; lines: Record<LineId, string>; scenes: Talk }
 export interface SetupReply { people: Record<string, Setup>; notes: LoreNote[]; problems: string[] }
 
 /** Short names for everyone, because two contestants can share a name. */
@@ -23,7 +25,7 @@ const idOf = (config: Config) => (v: unknown) => {
 };
 
 const PLACE = `WHERE THEY ARE
-Until yesterday they were ordinary people living ordinary lives. Then they suddenly woke up here, among strangers, and were told to kill each other. The place hardly seems like Earth: snow lies right next to desert, towns stand empty, a white fog swallows whole regions, and creatures that shouldn't exist walk around. Nobody knows where they are, how they got here or why it was them. Let that show in everything they say. They are confused, homesick, in denial, furious or fascinated, whichever fits the person, and they mention the lives they were pulled out of. It changes over the days: shock at first, then coping, going numb or falling apart. It never becomes normal.
+Until yesterday they were ordinary people living ordinary lives. Then they suddenly woke up here, among strangers, and were told to kill each other. The place hardly seems like Earth: snow lies right next to desert, towns stand empty, a white fog swallows whole regions, and creatures that shouldn't exist walk around. Nobody knows where they are, how they got here or why it was them. It colours how they talk, but people under strain mostly talk about what is in front of them, so don't explain it in every line. They are confused, homesick, in denial, furious or fascinated, whichever fits the person, and now and then a small, concrete thing from the life they were pulled out of slips out. It changes over the days: shock at first, then coping, going numb or falling apart. It never becomes normal.
 Every night they all have the same dream: they stand on top of a tower with whoever is running this, who tells them how many contestants are still alive, but never who. They remember it in the morning.`;
 
 const SEEING = `HOW THEY SEE EACH OTHER
@@ -41,12 +43,27 @@ Bars move by a believable amount from day to day. Killing somebody they love nee
 
 const SPEECH = `What a contestant says in "says" is normally short, but there is no need to cut it down when they have a lot to say, for example when they are explaining something or telling the player what they know. It can then run to several paragraphs (up to 4000 characters), separated with \\n\\n inside the text. Don't make it long for its own sake.`;
 
+const VOICE = `HOW TO WRITE WHAT PEOPLE SAY
+This matters most, and it is the easiest to get wrong. It should read like something a real person says out loud to somebody standing in front of them, not like a quote.
+- Answer first. What somebody says has to follow from the line just before it. If the player asks something, they answer, dodge, or get annoyed at the question. They don't jump to a clever remark next to the subject.
+- Most lines should be plain. Don't end every speech on a punchline, a twist, a moral or a mysterious half sentence. At most one line per conversation may be that kind of line, and many conversations need none.
+- One thought at a time, in connected sentences. Avoid strings of clipped fragments ("Ten. Not nine. Ten."), "not X, but Y", lists of three, and comparisons nobody would come up with while talking.
+- Give everybody something they want from the talk: food, company, news, to be left alone, to find out if they can trust you. Let that steer it, and let it be possible to tell.
+- A character is more than their most famous trait. Use a catchphrase, a verbal tic or a reference to their own story rarely, about once a day. Voice comes from how long their sentences are, which words they choose, what they notice and what they avoid saying.
+- Say things that make sense to somebody who only knows what the player knows. If they bring up a person, a place or something that happened, make clear what they mean.
+- Feelings show in what they do with the talk: they change the subject, repeat themselves, get short, or say too much. They rarely name the feeling.
+- The player's options are things a normal person would say, each with a different intention, and not just a cue for the next good line. They should work for any kind of player.
+Example of what to avoid: "Did you sleep?" - "Sleep is for people with doors. I had a rock. The rock had opinions."
+Better: "Did you sleep?" - "An hour, maybe. I kept hearing something walk around out there. You didn't hear that?"
+Before you finish, read each conversation once as if you were saying it out loud, and rewrite whatever sounds written.`;
+
 const INTRO = `You are playing the contestants of a battle royale video game. Each morning you decide how every contestant below feels and what they plan to do that day. The game acts it out. Stay true to each character's description and to what they have been through. People can be kind, petty, scared, funny or cruel. Not everyone should behave the same way, and they only know what is written under their own name. Their sanity runs from 0 to 100, and the lower it is, the more it should show in how they talk and what they plan.`;
 
 const PLANS = `WHAT THEY CAN PLAN (3 to 6 steps, in order. Walking to another region takes 1 to 2 hours on the clock, and most steps take 2 to 4)
 - {"do":"investigate","who":"c2"} examine the body of somebody they know is dead
 - {"do":"search"} look for the body of somebody who must have died without them knowing. Only for characters whose sheet says somebody is missing. Whether they would do that depends on their curiosity, on how much they care and on how scared they are, so many won't
 - {"do":"hunt","who":"c2","why":"justice" | "game" | "grudge"}
+  They don't strike the moment they find them. The game lets them follow their target until the moment suits somebody of their IQ: clever people wait until nobody else can see it, average ones accept a single witness, and only fools attack in front of a crowd. Don't let anybody of ordinary intelligence start hunting right after the game begins without a very good reason
 - {"do":"gather","what":"weapon" | "food" | "water" | "lowest","count":2}
 - {"do":"explore","count":2} walk to that many new places
 - {"do":"approach","who":"c2","about":"murder" | "item" | "ally" | "pester" | "key", ...} "key" asks for the key to the tower
@@ -62,6 +79,7 @@ An object of named nodes, opening at "start". Each node has "says" and "options"
 - Add a third option at "start" only if something happened that this character would certainly raise with the player.
 - "search" checks the player for a murder weapon this contestant knows about. "to" is where it goes if they are clean, "found" is where it goes if they are not.
 - "give_food" hands over the player's food. "give_key" hands over the key to the tower. The game hides both when the player doesn't have them. "ally" makes them allies. "fight" starts a fight.
+- An option that may be a lie gets a "claim": "innocent" (the player says they haven't killed anybody), "no_key" (the player says they don't have the key to the tower) or "false" (something that is untrue whatever happened, such as a made-up story). The game knows the truth, and a clever or distrustful character may see through it: "to" is where it goes if they believe it, "refused" is where it goes if they notice the lie. In "refused", let them react to being lied to. The "effect" only counts when it is believed.
 - Who has the key to the tower is a secret worth killing for. Nobody mentions it unasked. The game handles the player asking about it, tagging along, fights and what comes after a fight, so leave all of that out.
 ${SPEECH}
 Suspicious answers raise guilt, kind ones raise trust.`;
@@ -124,11 +142,13 @@ There is no player in this game anymore, only somebody who watches. Everybody le
 
 export const FILE = (name: string) => `ANSWER WITH A DOWNLOADABLE FILE named ${name}. Write it in several steps if it is long, and make sure it is complete, valid JSON. Don't repeat or describe its contents in the chat, because the player shouldn't see them. If you can't create files, answer with only the JSON object and no other text. Either way it is one JSON object, shaped like this:`;
 
-const SHAPE = (day: number, codes: string[], events: boolean, talks: boolean) => `${FILE(`day-${day}.json`)}
+const RATE = '"iq" (100 is average, most people are between 85 and 115) is how clever this character is in practice: whether they think before they act, choose their moment and notice when somebody lies. Judge it from what they do in their story, not from how they talk, and use the whole range when it fits.';
+
+const SHAPE = (day: number, codes: string[], events: boolean, talks: boolean, unrated: string[]) => `${FILE(`day-${day}.json`)}
 {"day":${day},${events ? `
 "events":[{"title":"...","memory":"...","place":"...","from":"10:00","until":"18:00","cast":["${codes[0]}","${codes[1] ?? codes[0]}"],"scene":{"start":{"lines":[[null,"..."],["${codes[0]}","..."]],"options":[{"say":"...","to":"more"}]},"more":{"lines":[["${codes[0]}","..."]],"then":[]}}}],
 ` : ''}"characters":{"${codes[0]}":{
-  "hero":40,
+${unrated.length ? '  "iq":100,\n' : ''}  "hero":40,
   "bonds":{"c1":["friendly",20,60,0,5]},
   "plan":[{"do":"gather","what":"weapon","until":"11:00"},{"do":"bunker"}],
 ${talks ? `  "talk":{"start":{"says":"...","options":[{"say":"...","to":"more","effect":{"trust":5}}]},"more":{"says":"...","options":[{"say":"...","to":null}]}},
@@ -136,7 +156,7 @@ ${talks ? `  "talk":{"start":{"says":"...","options":[{"say":"...","to":"more","
 }}}
 - Include exactly these characters: ${codes.join(', ')}.
 - "bonds" are [relationship, ${BARS.join(', ')}]. List only the people whose entry should change. Anyone you leave out stays as shown, or a neutral stranger.
-- "hero" (0 to 100) is how likely they are to step in today when they see people fighting, or somebody in trouble with a creature. It depends on who they are and on the state they are in, so it can change from day to day. People with a low one may walk on, or use the chance to attack.
+${unrated.length ? `- ${RATE} It stays the same all game. Only needed for ${unrated.join(', ')}.\n` : ''}- "hero" (0 to 100) is how likely they are to step in today when they see people fighting, or somebody in trouble with a creature. It depends on who they are and on the state they are in, so it can change from day to day. People with a low one may walk on, or use the chance to attack.
 ${talks ? '' : '- There is no "talk", because nobody plays.\n'}- "talk" is the conversation they have when the player walks up to them today, in 2 to 6 nodes. Every node name is used once per character.
 - "musings" are 3 to 5 short things they mutter to themselves today, about this place, home, or whatever is on their mind.
 - Somebody who is following another contestant keeps doing so instead of their plan. Add "alone":true to that character to make them stop.
@@ -148,6 +168,7 @@ const SETUP_SHAPE = (codes: string[], notes: boolean, player: boolean) => `${FIL
 "notes":[{"title":"...","text":"...","place":"..."}],
 ` : ''}"characters":{"${codes[0]}":{
   "curiosity":60,
+  "iq":100,
   "breaks":"${BREAKS.join('" | "')}",
   "lines":{${(Object.keys(LINES) as LineId[]).map((k) => `"${k}":"..."`).join(',')}},
   "scenes":{${(player ? ['first_creature', 'you_attacked', 'attacking_you', 'stepping_in', 'after_fight', 'scared_off', 'attacking', 'attacked'] : ['attacking', 'attacked']).map((k) => `"${k}":{...}`).join(',')}}
@@ -155,8 +176,9 @@ const SETUP_SHAPE = (codes: string[], notes: boolean, player: boolean) => `${FIL
 where a scene looks like "attacking":{"says":"...","options":[{"say":"...","act":"stand_down","to":"calmed","refused":"no"}]},"calmed":{"says":"...","options":[]},"no":{"says":"...","options":[]}
 - Include exactly these characters: ${codes.join(', ')}.
 - "curiosity" (0 to 100) is how likely this character is to investigate a body they come across. Some ignore bodies completely, and some are too scared to go near one.
+- ${RATE}
 - "breaks" is how this character would break if their sanity reached 0.
-- "lines" are short things they shout or say: threat (attacking), join_yes and join_no (asked to follow the player), lead_yes and lead_no (the player asks to follow them), goodbye (the player leaves them), out (they saw the player kill somebody and leave), body (they notice a body and go to look), ignore (they notice a body and walk on), creature (they see a kind of creature for the first time), busy (the player talks to them while they fight a creature), provoked (the player attacks them, and they were no more than strangers), betrayed (the player attacks them, and they were close), expected (the player attacks them, and they never trusted the player), hurt (badly wounded by the player), hero (coming between two people who fight), assist (running to help somebody), away (the player comes near after they had a fight, and they want nothing to do with them), done (they have nothing left to talk about today), key_dodge (the player asks who has the key to the tower, and they won't say, and wonder why the player asks), key_unknown (they claim not to know who has the key. It is used both when that is true and when it is a lie, so it must not give anything away).
+- "lines" are short things they shout or say: threat (attacking), join_yes and join_no (asked to follow the player), lead_yes and lead_no (the player asks to follow them), goodbye (the player goes their own way, on good terms), dumped (the player tells them "I'm done with you" and leaves them), out (they saw the player kill somebody and leave), body (they notice a body and go to look), ignore (they notice a body and walk on), creature (they see a kind of creature for the first time), busy (the player talks to them while they fight a creature), provoked (the player attacks them, and they were no more than strangers), betrayed (the player attacks them, and they were close), expected (the player attacks them, and they never trusted the player), hurt (badly wounded by the player), hero (coming between two people who fight), assist (running to help somebody), cover (fighting a creature that is after the player, to protect them), away (the player comes near after they had a fight, and they want nothing to do with them), done (they have nothing left to talk about today), key_dodge (the player asks who has the key to the tower, and they won't say, and wonder why the player asks), key_unknown (they claim not to know who has the key. It is used both when that is true and when it is a lie, so it must not give anything away).
 - Keep the "lines" and the player's options under 160 characters each.
 - Write compact JSON without indentation or line breaks, so that everybody fits in one reply.`;
 
@@ -175,7 +197,7 @@ function sheet(m: Mind, who: Character, config: Config, state: SocietyState): st
   const own = (b: SocietyState['bodies'][number]) => (b.misled.includes(m.id) ? `examined it. They believe somebody murdered them${b.weapon && b.weapon !== 'fists' ? ` with a ${b.weapon}` : ''}` : 'examined it. They took their own life');
   const bodies = state.bodies.filter((b) => b.found.includes(m.id));
   const out = [`## ${label(m.id)}`, who.description.trim() || 'No description. Make up a personality and keep to it.'];
-  out.push(`Health ${Math.round(m.hp)}, food ${Math.round(m.food)}, water ${Math.round(m.water)}, sanity ${Math.round(m.mind)}, carries ${m.slots.map((s) => s.id).join(' and ')}${m.foods ? `, ${m.foods} spare food` : ''}${state.key === m.id ? ', and the key to the tower' : ''}.${m.asked ? ` Curiosity ${m.curiosity}.` : ''}`);
+  out.push(`Health ${Math.round(m.hp)}, food ${Math.round(m.food)}, water ${Math.round(m.water)}, sanity ${Math.round(m.mind)}, carries ${m.slots.map((s) => s.id).join(' and ')}${m.foods ? `, ${m.foods} spare food` : ''}${state.key === m.id ? ', and the key to the tower' : ''}.${m.asked ? ` Curiosity ${m.curiosity}.` : ''}${m.rated ? ` IQ ${m.iq}.` : ''}`);
   if (m.withPlayer) out.push(m.withPlayer === 'follows' ? 'Is travelling with the player, following them.' : 'Is leading the player around.');
   if (m.party) out.push(`Is following ${label(m.party)}.`);
   out.push(`Thinks these are alive: ${Object.keys(m.bonds).map((id) => codeOf(config, id)).join(', ') || 'nobody'}.${bonds.length < Object.keys(m.bonds).length ? ' Anyone not listed below is a neutral stranger.' : ''}`);
@@ -210,7 +232,7 @@ export function writeSetup(state: SocietyState, config: Config, player: string |
       const c = config.contestants.find((x) => x.id === m.id)!;
       return `## ${codeOf(config, m.id)} ${c.name}\n${c.description.trim() || 'No description. Make up a personality.'}`;
     }).join('\n\n')}`,
-    SEEING, BREAKING, SCENE_RULES(!!player), ...(notes ? [NOTES(places)] : []), SETUP_SHAPE(people.map((m) => codeOf(config, m.id)), notes, !!player),
+    SEEING, VOICE, BREAKING, SCENE_RULES(!!player), ...(notes ? [NOTES(places)] : []), SETUP_SHAPE(people.map((m) => codeOf(config, m.id)), notes, !!player),
   ].join('\n\n');
 }
 
@@ -223,12 +245,12 @@ export function writeLetter(state: SocietyState, config: Config, player: string 
   const mad = state.minds.filter((m) => m.mad);
   const events = !!player && places.length > 0 && state.eventsDay !== day; // a second prompt for whoever was missing doesn't need them again
   return [
-    [INTRO, PLACE, SEEING, PLANS, ...(player ? [TALKS] : [])].join('\n\n'), `# THE GAME\nIt is the morning of day ${day}, and ${alive} contestants are alive. ${pace(alive, day)} ${world(config)}${mad.length ? `\nThese have lost their minds, so don't plan for them or put them in events: ${mad.map((m) => `${codeOf(config, m.id)} (${{ rampage: 'attacks everyone', run: 'is running off the map', end: 'has withdrawn from everybody' }[m.mad!]})`).join(', ')}. The others only know about it if their own part says so.` : ''}`,
+    [INTRO, PLACE, SEEING, VOICE, PLANS, ...(player ? [TALKS] : [])].join('\n\n'), `# THE GAME\nIt is the morning of day ${day}, and ${alive} contestants are alive. ${pace(alive, day)} ${world(config)}${mad.length ? `\nThese have lost their minds, so don't plan for them or put them in events: ${mad.map((m) => `${codeOf(config, m.id)} (${{ rampage: 'attacks everyone', run: 'is running off the map', end: 'has withdrawn from everybody' }[m.mad!]})`).join(', ')}. The others only know about it if their own part says so.` : ''}`,
     `# EVERYONE WHO ENTERED\n${entrants(config, player)}`,
     `# WHO YOU DECIDE FOR\n${people.map((m) => sheet(m, config.contestants.find((c) => c.id === m.id)!, config, state)).join('\n\n')}`,
     ...(player ? [] : [WATCHING]),
     ...(events ? [EVENTS(places, state.told)] : []),
-    SHAPE(day, people.map((m) => codeOf(config, m.id)), events, !!player),
+    SHAPE(day, people.map((m) => codeOf(config, m.id)), events, !!player, people.filter((m) => !m.rated).map((m) => codeOf(config, m.id))),
   ].join('\n\n');
 }
 
@@ -310,6 +332,7 @@ export function readReply(text: string, state: SocietyState, config: Config, day
     const talk = readTalk(v.talk, complain, SWAY);
     if (!talk && player) complain('there is no conversation, so they keep the built-in one');
     days[m.id] = {
+      iq: readIq(v.iq),
       curiosity: typeof v.curiosity === 'number' ? Math.round(Math.max(0, Math.min(100, v.curiosity))) : null,
       hero: typeof v.hero === 'number' ? Math.round(Math.max(0, Math.min(100, v.hero))) : null,
       breaks: BREAKS.find((b) => b === v.breaks) ?? null,
@@ -346,6 +369,7 @@ export function readSetup(text: string, state: SocietyState, config: Config): Se
     const scenes = readScenes(v.scenes, complain, SWAY);
     if (!Object.keys(scenes).length) complain('there are no scenes, so they keep the built-in ones');
     people[m.id] = {
+      iq: readIq(v.iq),
       curiosity: typeof v.curiosity === 'number' ? Math.round(Math.max(0, Math.min(100, v.curiosity))) : null,
       breaks: BREAKS.find((b) => b === v.breaks) ?? null, lines: readLines(v.lines, m.lines), scenes,
     };
@@ -367,6 +391,10 @@ export function applySetup(state: SocietyState, reply: SetupReply) {
   for (const m of state.minds) {
     const d = reply.people[m.id];
     if (!d) continue;
+    if (!m.rated && d.iq !== null) {
+      m.iq = d.iq;
+      m.rated = true;
+    }
     if (!m.asked && d.curiosity !== null) {
       m.curiosity = d.curiosity;
       m.asked = true;
@@ -389,6 +417,10 @@ export function applyReply(state: SocietyState, reply: Reply, day: number) {
   for (const m of state.minds) {
     const d = reply.days[m.id];
     if (!d) continue;
+    if (!m.rated && d.iq !== null) {
+      m.iq = d.iq;
+      m.rated = true;
+    }
     if (!m.asked && d.curiosity !== null) {
       m.curiosity = d.curiosity;
       m.asked = true;

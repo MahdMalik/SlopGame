@@ -58,6 +58,11 @@ export class Nav {
     return this.open[i] === 1;
   }
 
+  /** A short walk with no wall in the way that doesn't cut a corner outside the map either. */
+  private walkable(a: Vec, b: Vec) {
+    return this.env.clear(a, b) && [0.2, 0.4, 0.6, 0.8].every((k) => this.over.hexes.at(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k));
+  }
+
   /** Whether somebody can walk from a cell to its neighbour. */
   linked(i: number, d: number) {
     const [dx, dy] = DIRS[d];
@@ -69,7 +74,7 @@ export class Nav {
     const [a, bit] = d < 4 ? [i, d] : [j, d - 4];
     let s = (this.links[a] >> (bit * 2)) & 3;
     if (!s) {
-      s = this.env.clear(this.at(i), this.at(j)) ? 1 : 2;
+      s = this.walkable(this.at(i), this.at(j)) ? 1 : 2;
       this.links[a] |= s << (bit * 2);
     }
     return s === 1 ? j : -1;
@@ -91,7 +96,7 @@ export class Nav {
           const i = y * this.w + x;
           if (!this.free(i)) continue;
           if (spare < 0 || dist(this.at(i), p) < dist(this.at(spare), p)) spare = i;
-          if (r < 4 && this.env.clear(p, this.at(i))) out.push(i);
+          if (r < 4 && this.walkable(p, this.at(i))) out.push(i);
         }
       }
       if (out.length) return out;

@@ -32,6 +32,14 @@ export function isAt(over: Overworld, place: EventPlace, p: Vec): boolean {
   return [...over.buildings.values()].some((b) => b.kind === place && Math.hypot(Math.max(0, Math.abs(p.x - b.x) - b.w / 2), Math.max(0, Math.abs(p.y - b.y) - b.h / 2)) < NEAR);
 }
 
+/** The nearest spot where a scene at this place could happen, out of those that `ok` allows. */
+export function nearestPlace(over: Overworld, place: EventPlace, p: Vec, ok: (q: Vec, hex: number) => boolean): Vec | null {
+  const spots = place in BIOMES ? over.hexes.hexes.filter((q) => q.biome === place).map((q) => ({ x: q.x, y: q.y, hex: q.index }))
+    : [...over.buildings.values()].filter((b) => b.kind === place).map((b) => ({ x: b.x, y: b.y, hex: over.hexes.at(b.x, b.y)?.index ?? -1 }));
+  const s = spots.filter((q) => ok(q, q.hex)).sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0];
+  return s ? { x: s.x, y: s.y } : null;
+}
+
 const node = (lines: [string | null, string][], options: EventNode['options'] = [], then: Result[] = []): EventNode => ({ lines: lines.map(([who, says]) => ({ who, says })), options, then });
 const bond = (who: string, to: string, effect: Result['effect']): Result => ({ do: 'bond', who, to, effect });
 const fight = (who: string, to: string): Result => ({ do: 'fight', who, to, effect: {} });

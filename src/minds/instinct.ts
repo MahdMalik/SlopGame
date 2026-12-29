@@ -1,7 +1,7 @@
 // The built-in rules. They give everyone a sensible day when there is no plan from Claude.
 import type { Character } from '../data/types.ts';
 import { Rng } from '../world/rng.ts';
-import { LINES, missing, nudge } from './mind.ts';
+import { IQ, LINES, missing, nudge } from './mind.ts';
 import type { Body, Break, Mind, Step, Talk } from './mind.ts';
 
 const TIMID = /scared|afraid|shy|coward|nervous|timid|anxious|hide|quiet|gentle|calm|peace/i;
@@ -12,13 +12,18 @@ const COLD = /selfish|lazy|cold|indifferent|bored|loner|alone|apath/i;
 const KIND = /kind|protect|help|hero|brave|justice|caring|honou?r|loyal|teacher|nurse|doctor|gentle|good/i;
 const CRUEL = /cruel|evil|ruthless|psycho|selfish|greedy|hate/i;
 
-export interface Nature { curiosity: number; nerve: number; snap: number; hero: number; breaks: Break }
+const CLEVER = /clever|smart|genius|brilliant|intelligen|detective|doctor|scien|professor|engineer|strateg|calculat|mastermind|cunning/i;
+const DIM = /stupid|dumb|dim-?wit|idiot|simple-minded|slow-witted|airhead|naive|gullible|not (?:very |too )?(?:bright|smart)|childish/i;
+
+export interface Nature { iq: number; curiosity: number; nerve: number; snap: number; hero: number; breaks: Break }
 /** A rough reading of somebody's description, the same every time. */
 export function natureOf(c: Character, seed: number): Nature {
   const rng = new Rng(seed, `nature:${c.id}`);
   const has = (r: RegExp) => (r.test(c.description) ? 1 : 0);
   const fit = (v: number) => Math.round(Math.max(3, Math.min(97, v)));
   const nature = {
+    // Rolled apart from the rest, so everyone else about them stays as it was.
+    iq: Math.round(Math.max(IQ[0], Math.min(IQ[1], new Rng(seed, `iq:${c.id}`).range(88, 114) + 28 * has(CLEVER) - 24 * has(DIM)))),
     curiosity: fit(rng.range(35, 65) + 28 * has(NOSY) - 26 * has(TIMID) - 24 * has(COLD)),
     nerve: fit(rng.range(35, 65) + 25 * has(FIERCE) - 25 * has(TIMID)),
     snap: fit(rng.range(5, 45) + 30 * has(FIERCE)),
@@ -30,11 +35,11 @@ export function natureOf(c: Character, seed: number): Nature {
 }
 
 const TIMID_LINES: Partial<Mind['lines']> = {
-  ignore: 'N-no. I\'m not going near that.', away: 'N-no! Leave me alone!', provoked: 'Ow! W-what did I do?!', betrayed: 'You said you were my friend!', expected: 'I knew it. I knew it, I knew it!',
-  hero: 'P-please stop! Both of you!', assist: 'I\'m coming! Oh no, I\'m coming!', hurt: 'Please, I don\'t want to die!',
+  ignore: 'N-no. I\'m not going near that.', away: 'N-no! Leave me alone!', dumped: 'Oh. I... I thought we were okay.', provoked: 'Ow! W-what did I do?!', betrayed: 'You said you were my friend!', expected: 'I knew it. I knew it, I knew it!',
+  hero: 'P-please stop! Both of you!', assist: 'I\'m coming! Oh no, I\'m coming!', cover: 'I\'m helping! I\'m really doing this!', hurt: 'Please, I don\'t want to die!',
 };
 const BOLD_LINES: Partial<Mind['lines']> = {
-  away: 'Back off. I mean it.', provoked: 'Oh, you picked the wrong one.', betrayed: 'You. Of all people, YOU.', expected: 'Finally showing your true face.', hero: 'Break it up! NOW!', assist: 'Need a hand? You\'ve got one!', hurt: 'Is that\u2026 all you\'ve got?',
+  away: 'Back off. I mean it.', dumped: 'You\'re done with me? Say that again when you need help.', provoked: 'Oh, you picked the wrong one.', betrayed: 'You. Of all people, YOU.', expected: 'Finally showing your true face.', hero: 'Break it up! NOW!', assist: 'Need a hand? You\'ve got one!', cover: 'This one\'s mine! Watch your side!', hurt: 'Is that\u2026 all you\'ve got?',
 };
 
 export const step = (goal: Step['do'], more: Partial<Step> = {}): Step =>
@@ -71,7 +76,7 @@ export function smallTalk(m: Mind, player: string, day = 1, pick: (list: string[
       { say: 'We\'ll get through this.', to: null, effect: { attachment: 6, trust: 5 }, act: null, found: null },
     ] },
     news: { says: m.cases.length ? 'Somebody here is a killer. I\'ve seen what they left behind.' : m.met.length ? `A ${m.met[0]}, for one. Things like that aren\'t supposed to exist.` : 'You mean besides all of it? Stay out of the white. Things go in and don\'t come out.', options: [
-      { say: 'It wasn\'t me.', to: 'doubt', effect: m.cases.length ? { guilt: 5 } : { guilt: 12, trust: -4 }, act: null, found: null },
+      { say: 'It wasn\'t me.', to: 'doubt', effect: m.cases.length ? { guilt: 5 } : { guilt: 12, trust: -4 }, act: null, found: null, claim: 'innocent' },
       { say: 'Thanks. I\'ll be careful.', to: null, effect: { trust: 4 }, act: null, found: null },
     ] },
     doubt: { says: 'I didn\'t say it was. Funny that you brought it up. Let me see your weapon.', options: [
@@ -92,7 +97,7 @@ export function opener(m: Mind, about: Step['about'], day = 1, key: { has: boole
   if (about === 'murder') {
     return {
       start: { says: 'I found a body. Where were you when it happened?', options: [
-        { say: 'Nowhere near it.', to: 'show', effect: { guilt: 4 }, act: null, found: null },
+        { say: 'Nowhere near it.', to: 'show', effect: { guilt: 4 }, act: null, found: null, claim: 'innocent' },
         { say: 'Who died?', to: 'show', effect: { trust: 5 }, act: null, found: null },
         { say: 'Why? Are you scared?', to: null, effect: { guilt: 25, trust: -15 }, act: null, found: null },
       ] },
@@ -117,12 +122,12 @@ export function opener(m: Mind, about: Step['about'], day = 1, key: { has: boole
         { say: 'Let\'s get into the tower together.', to: 'together', effect: { attachment: 10, trust: 12 }, act: 'ally', found: null },
         key.known
           ? { say: 'What key? I don\'t have any key.', to: 'liar', effect: { trust: -18, aggression: 12 }, act: null, found: null, lie: true }
-          : { say: 'No, I haven\'t seen it.', to: null, effect: { trust: 2 }, act: null, found: null, ...(key.has ? { lie: true as const } : {}) },
+          : { say: 'No, I haven\'t seen it.', to: null, effect: { trust: 2 }, act: null, found: 'liar', claim: 'no_key' },
         ...(key.has ? [{ say: 'I have it, and I\'m keeping it.', to: 'mine', effect: { trust: -8, aggression: 14 }, act: null, found: null }] : []),
       ] },
       thanks: { says: 'You\'re just giving it to me? I\'ll open it. For everyone. I promise.', options: [{ say: 'Hurry.', to: null, effect: {}, act: 'leave', found: null }] },
       together: { says: 'Together, then. Whatever is up there, I\'d rather not find out alone.', options: [{ say: 'Agreed.', to: null, effect: {}, act: null, found: null }] },
-      liar: { says: 'I can see it from here. Don\'t treat me like an idiot.', options: [{ say: 'Drop it.', to: null, effect: { aggression: 5 }, act: null, found: null }, { say: 'Alright. Sorry. I need it myself.', to: null, effect: { trust: 6 }, act: null, found: null }] },
+      liar: { says: key.known ? 'I can see it from here. Don\'t treat me like an idiot.' : 'You looked at your pocket when you said that. You have it, don\'t you?', options: [{ say: 'Drop it.', to: null, effect: { aggression: 5 }, act: null, found: null }, { say: 'Alright. Sorry. I need it myself.', to: null, effect: { trust: 6 }, act: null, found: null }] },
       mine: { says: 'So you\'d let the rest of us rot out here. Good to know.', options: [{ say: 'I\'ll open it when I\'m ready.', to: null, effect: { trust: 3 }, act: null, found: null }] },
     };
   }
@@ -149,6 +154,7 @@ export function instinct(m: Mind, who: Character, seed: number, day: number, pla
   const nature = natureOf(who, seed);
   const rng = new Rng(seed, `day:${day}:${m.id}`);
   if (!m.asked) m.curiosity = nature.curiosity;
+  if (!m.rated) m.iq = nature.iq;
   if (m.planned === 0 && !m.set) m.breaks = nature.breaks;
   for (const b of Object.values(m.bonds)) {
     // The longer this goes on, the closer some of them get to snapping.
