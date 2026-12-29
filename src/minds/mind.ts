@@ -57,6 +57,7 @@ export interface Step {
   says: { who: string; text: string }[] | null; // what the two of them say when they approach another contestant
   until: number | null; // minutes on the clock
   count: number | null;
+  end?: string; // what came of it
 }
 
 export const IQ = [55, 180] as const; // the lowest and the highest
@@ -102,6 +103,9 @@ export interface Mind {
   taste: WeaponId[]; // the weapons they like, best first. Nothing after "fists" interests them
   foods: number;
   slots: Slot[];
+  /** 0 can't bear to be alone, 100 only puts up with company. Null until somebody has decided it. */
+  independence: number | null;
+  review: Review[]; // what became of yesterday's plan
   /** How likely they are to look into a body they come across. */
   curiosity: number;
   asked: boolean; // Claude has decided the curiosity
@@ -138,6 +142,9 @@ export interface Mind {
   holder: string | null; // who they think has the key to the tower
 }
 
+/** One thing somebody set out to do, and how that went. */
+export interface Review { what: string; how: string; dark: boolean } // dark: nothing they would tell the others
+
 export interface Body extends Vec {
   id: string;
   by: string | null;
@@ -158,7 +165,7 @@ export const EVENT_PLACES = [...BIOME_IDS.filter((b) => b !== 'white'), 'tower',
 export type EventPlace = (typeof EVENT_PLACES)[number];
 export const RESULTS = ['bond', 'ally', 'hurt', 'kill', 'fight', 'ambush'] as const;
 /** Around the campfire people can also walk out, or settle on a plan. */
-export const CAMP_RESULTS = ['bond', 'leave', 'plan', 'idea', 'back'] as const;
+export const CAMP_RESULTS = ['bond', 'leave', 'plan', 'idea', 'back', 'tell'] as const;
 /** What somebody can suggest to a player who leads, so that the game can tell whether it was done. */
 export const WISHES = ['supplies', 'weapon', 'explore', 'tower', 'investigate', 'recruit', 'peace', 'hunt'] as const;
 export type Wish = (typeof WISHES)[number];
@@ -167,7 +174,11 @@ export const ENOUGH: Record<Wish, number> = { supplies: 3, weapon: 1, explore: 2
 /** A suggestion for today. `backed` when the player said they liked it, so ignoring it hurts more. */
 export interface Idea { who: string; goal: Wish; to: string | null; text: string; backed: boolean; count: number; state: 'open' | 'done' | 'broken' }
 /** What a scene changes. `to` is who it is aimed at, or whoever did it for `hurt` and `kill`. An ambush is creatures coming for `who`, for real. */
-export interface Result { do: (typeof RESULTS)[number] | (typeof CAMP_RESULTS)[number]; who: string; to: string | null; effect: Partial<Record<Bar, number>>; text?: string; goal?: Wish }
+export interface Result { do: (typeof RESULTS)[number] | (typeof CAMP_RESULTS)[number]; who: string; to: string | null; effect: Partial<Record<Bar, number>>; text?: string; goal?: Wish; friendly?: true }
+/** Something the player got to hear from somebody. `about` marks what it gives away, so they don't tell it twice as if it were new. */
+export interface Heard { day: number; by: string; text: string; about: string | null }
+/** Something the player's group tried today, whether it worked or not. */
+export interface Effort { day: number; goal: Wish; text: string; times: number }
 export interface EventNode {
   lines: { who: string | null; says: string }[]; // null is the narrator
   options: { say: string; to: string | null }[]; // none when you only watch
@@ -182,6 +193,7 @@ export interface GameEvent {
   from: number; until: number;
   cast: string[];
   scene: Record<string, EventNode>;
+  group?: string[]; // everybody who travelled with the player when it was written. It only happens while all of them still do
   finds?: boolean; // comes to the player wherever they are, if they haven't walked into it an hour after it could start
 }
 
@@ -193,7 +205,8 @@ export const OMENS = ['dead_zone', 'ship', 'grate'] as const;
 export type Omen = (typeof OMENS)[number];
 
 /** Something to read, somewhere on the map. */
-export interface LoreNote { title: string; text: string; place: EventPlace | null; x: number | null; y: number | null; read: boolean }
+/** `by` is a contestant's id, or simply what the writer is called. `from` is where a contestant was when they left it. */
+export interface LoreNote { title: string; text: string; place: EventPlace | null; x: number | null; y: number | null; read: boolean; by: string | null; from: { x: number; y: number } | null }
 
 export interface SocietyState {
   minds: Mind[];
@@ -213,7 +226,18 @@ export interface SocietyState {
   known: string[]; // the deaths the player can ask about
   omens: { what: Omen; day: number; at: number }[];
   ideas: Idea[]; // what the group suggested to the player for today
+  agreed: string | null; // what the leader settled on for today
+  last: { agreed: string | null; ideas: Idea[] }; // the same for yesterday, to talk about at the fire
+  efforts: Effort[];
+  heard: Heard[];
   camp: number | null; // the morning before which the party still has to sit around the fire
+}
+
+/** Everybody travelling with the player, directly or behind somebody who does. The leader comes first if it isn't the player. */
+export function bandOf(minds: Mind[]): Mind[] {
+  const all = minds.filter((m) => m.withPlayer && !m.mad);
+  for (const m of all) all.push(...minds.filter((o) => o.party === m.id && !o.mad && !all.includes(o)));
+  return all.sort((a, b) => Number(b.withPlayer === 'leads') - Number(a.withPlayer === 'leads'));
 }
 
 /** How many people they think are alive who can't be, going by the number in the dream. */
@@ -241,11 +265,11 @@ export function nudge(b: Bond, change: Partial<Record<Bar, number>>) {
   } else if (b.trust < 25) b.relation = 'neutral';
 }
 
-/** Whether they would go somewhere with this person right now. */
-export function willing(b: Bond | undefined) {
+/** Whether they would go somewhere with this person right now. Loners take more convincing. */
+export function willing(b: Bond | undefined, independence: number | null = null) {
   if (!b || b.relation === 'hostile') return false;
   const bonus = { ally: 30, friendly: 10, neutral: 0 }[b.relation];
-  return b.trust * 0.6 + b.attachment * 0.5 - b.guilt * 0.5 - b.aggression * 0.3 + bonus >= 35;
+  return b.trust * 0.6 + b.attachment * 0.5 - b.guilt * 0.5 - b.aggression * 0.3 + bonus - Math.max(0, (independence ?? 0) - 60) * 0.3 >= 35;
 }
 
 export function remember(m: Mind, day: number, at: number, text: string, weight: number) {
@@ -348,6 +372,7 @@ export function readStep(v: unknown, who: Who, clock: (v: unknown) => number | n
     line: text(v.line, 200), reply: text(v.reply, 200), talk: goal === 'approach' ? readTalk(v.talk, complain, limit) : null,
     says: goal === 'approach' ? readSays(v.says, who) : null,
     until: clock(v.until), count: typeof v.count === 'number' ? Math.round(num(v.count, 1, 20, 1)) : null,
+    ...(text(v.end, 200) ? { end: text(v.end, 200) } : {}),
   };
   if (!s.who && (goal === 'investigate' || goal === 'hunt' || goal === 'approach')) {
     complain(`"${goal}" doesn't say who`);
@@ -378,8 +403,8 @@ const effects = (v: unknown, limit: number) => {
 };
 
 /** The nodes of an event or a campfire talk. */
-function readNodes(v: unknown, cast: string[], who: Who, player: string | null, allowed: readonly Result['do'][], lines = 24): Record<string, EventNode> {
-  const nodes = entries(v, 16).filter((e): e is [string, Raw] => isObj(e[1]));
+function readNodes(v: unknown, cast: string[], who: Who, player: string | null, allowed: readonly Result['do'][], lines = 24, most = 16): Record<string, EventNode> {
+  const nodes = entries(v, most).filter((e): e is [string, Raw] => isObj(e[1]));
   const names = new Set(nodes.map(([k]) => k));
   const scene = Object.create(null) as Record<string, EventNode>;
   for (const [k, n] of nodes) {
@@ -405,7 +430,8 @@ function readNodes(v: unknown, cast: string[], who: Who, player: string | null, 
           return goal && text(t.text, 200) && (goal !== 'hunt' || to) ? [{ do: what, who: id, to: goal === 'hunt' ? to : null, effect: {}, text: text(t.text, 200), goal }] : [];
         }
         if (what === 'back') return [{ do: what, who: id, to: null, effect: {} }];
-        if (what === 'leave' || what === 'ambush') return [{ do: what, who: id, to: null, effect: {} }];
+        if (what === 'tell') return text(t.text, 300) ? [{ do: what, who: id, to: null, effect: {}, text: text(t.text, 300) }] : [];
+        if (what === 'leave' || what === 'ambush') return [{ do: what, who: id, to: null, effect: {}, ...(what === 'leave' && t.friendly === true && id !== player ? { friendly: true as const } : {}) }];
         if (to ? to === player && (what === 'kill' || what === 'hurt') : what !== 'kill' && what !== 'hurt') return [];
         return [{ do: what, who: id, to, effect: effects(t.effect, 40) }];
       }),
@@ -418,7 +444,7 @@ function readNodes(v: unknown, cast: string[], who: Who, player: string | null, 
 /** Null when there is nothing to play. */
 export function readCamp(v: unknown, cast: string[], who: Who, player: string | null): Camp | null {
   if (!isObj(v)) return null;
-  const scene = readNodes(v.scene, cast, who, player, CAMP_RESULTS, 60);
+  const scene = readNodes(v.scene, cast, who, player, CAMP_RESULTS, 80, 40);
   return scene.start?.lines.length ? { memory: text(v.memory, 400), scene } : null;
 }
 
@@ -429,20 +455,21 @@ export function readEvent(v: unknown, who: Who, clock: (v: unknown) => number | 
   const bad = (why: string) => { complain(`the event "${title}" ${why}`); return null; };
   const place = oneOf(v.place, EVENT_PLACES);
   if (!place) return bad('has no known place');
-  const named = list(v.cast, 6);
+  const group = v.group === true ? [] : Array.isArray(v.group) ? list(v.group, 12).map(who).filter((id): id is string => !!id) : null;
+  const named = list(v.cast, group ? 14 : 6);
   const cast = [...new Set(named.map(who).filter((id): id is string => !!id && id !== player))];
-  if (!cast.length || cast.length > 5 || named.some((x) => !who(x))) return bad('has a cast that doesn\'t work');
-  const scene = readNodes(v.scene, cast, who, player, RESULTS);
+  if ((!cast.length && !group) || cast.length > (group ? 12 : 5) || named.some((x) => !who(x))) return bad('has a cast that doesn\'t work');
+  const scene = readNodes(v.scene, cast, who, player, RESULTS, group ? 40 : 24);
   if (!scene.start?.lines.length) return bad('has nothing at "start"');
   const from = clock(v.from) ?? 0;
   const until = clock(v.until) ?? 1440;
-  return { title, memory: text(v.memory, 300), place, from: Math.min(from, until), until: until > from ? until : 1440, cast, scene, ...(v.finds === true ? { finds: true } : {}) };
+  return { title, memory: text(v.memory, 300), place, from: Math.min(from, until), until: until > from ? until : 1440, cast, scene, ...(group ? { group } : {}), ...(v.finds === true ? { finds: true } : {}) };
 }
 
 export const readNotes = (v: unknown): LoreNote[] => list(v, 15).filter(isObj).flatMap((n) => {
   const said = text(n.text, SPEECH);
   const at = (x: unknown) => (typeof x === 'number' ? num(x, -1e6, 1e6, 0) : null);
-  return said ? [{ title: text(n.title, 100) || 'A note', text: said, place: oneOf(n.place, EVENT_PLACES), x: at(n.x), y: at(n.y), read: n.read === true }] : [];
+  return said ? [{ title: text(n.title, 100) || 'A note', text: said, place: oneOf(n.place, EVENT_PLACES), x: at(n.x), y: at(n.y), read: n.read === true, by: text(n.by, 80) || null, from: isObj(n.from) && at(n.from.x) !== null && at(n.from.y) !== null ? { x: at(n.from.x)!, y: at(n.from.y)! } : null }] : [];
 });
 
 export const readTaste = (v: unknown): WeaponId[] => [...new Set(list(v, 12).map((x) => oneOf(typeof x === 'string' ? x.toLowerCase() : x, [...ALL_WEAPONS, 'fists'] as const)).filter((x): x is WeaponId => !!x))];
@@ -474,6 +501,10 @@ export function readSociety(v: unknown, ids: string[], player: string | null = n
   if (!isObj(v) || !Array.isArray(v.minds)) return null;
   const who: Who = (x) => (typeof x === 'string' && ids.includes(x) ? x : null);
   const people = (x: unknown) => [...new Set(list(x, 60).map(who).filter((i): i is string => !!i))];
+  const ideas = (x: unknown) => list(x, 8).filter(isObj).flatMap((i): Idea[] => {
+    const [goal, by] = [oneOf(i.goal, WISHES), people([i.who])[0]];
+    return goal && by ? [{ who: by, goal, to: people([i.to])[0] ?? null, text: text(i.text, 200), backed: i.backed === true, count: num(i.count, 0, 99, 0), state: oneOf(i.state, ['open', 'done', 'broken'] as const) ?? 'open' }] : [];
+  });
   const minutes = (x: unknown) => (typeof x === 'number' ? num(x, 0, 1440, 1440) : null);
   const minds = list(v.minds, 20).filter(isObj).flatMap((m): Mind[] => {
     const id = who(m.id);
@@ -483,6 +514,8 @@ export function readSociety(v: unknown, ids: string[], player: string | null = n
       id, x: position(m.x), y: position(m.y), inside: text(m.inside, 60) || null, hp: num(m.hp, 1, 100, 100),
       food: num(m.food, 0, 100, 100), water: num(m.water, 0, 100, 100), mind: num(m.mind, 0, 100, 100), temp: num(m.temp, -100, 100, 0),
       moral: num(m.moral, 0, 100, 60), dusk: num(m.dusk, 0, 100, 60), gained: num(m.gained, 0, 100, 0), taste: readTaste(m.taste), foods: Math.round(num(m.foods, 0, 99, 0)), slots: readSlots(m.slots),
+      independence: typeof m.independence === 'number' ? num(m.independence, 0, 100, 50) : null,
+      review: list(m.review, 8).filter(isObj).map((x) => ({ what: text(x.what, 200), how: text(x.how, 200), dark: x.dark === true })).filter((x) => x.what),
       curiosity: num(m.curiosity, 0, 100, 50), asked: m.asked === true, iq: num(m.iq, IQ[0], IQ[1], 100), rated: m.rated === true, set: m.set === true, scenes: readScenes(m.scenes),
       spent: list(m.spent, 60).map((x) => text(x, 200)).filter(Boolean), after: isObj(m.after) && oneOf(m.after.how, AFTERS) ? { how: oneOf(m.after.how, AFTERS)!, tried: m.after.tried === true } : null, hero: num(m.hero, 0, 100, 40),
       breaks: oneOf(m.breaks, BREAKS) ?? 'run', mad: oneOf(m.mad, BREAKS),
@@ -505,11 +538,12 @@ export function readSociety(v: unknown, ids: string[], player: string | null = n
     stains: people(v.stains), cases: casesOf(v.cases, who), key: who(v.key), tower: v.tower === true, ask: v.ask !== false,
     events: list(v.events, 12).map((e) => readEvent(e, who, minutes, player)).filter((e): e is GameEvent => !!e),
     eventsDay: num(v.eventsDay, 0, 999, 0), told: list(v.told, 80).map((x) => text(x, 400)).filter(Boolean), alive: typeof v.alive === 'number' ? Math.round(num(v.alive, 0, 20, 0)) : null,
-    notes: list(v.notes, 40).flatMap((n) => readNotes([n])), lore: v.lore === true, log: readLog(v.log),
-    known: people(v.known), ideas: list(v.ideas, 8).filter(isObj).flatMap((i): Idea[] => {
-      const [goal, by] = [oneOf(i.goal, WISHES), people([i.who])[0]];
-      return goal && by ? [{ who: by, goal, to: people([i.to])[0] ?? null, text: text(i.text, 200), backed: i.backed === true, count: num(i.count, 0, 99, 0), state: oneOf(i.state, ['open', 'done', 'broken'] as const) ?? 'open' }] : [];
-    }), camp: typeof v.camp === 'number' ? num(v.camp, 1, 999, 1) : null,
+    notes: list(v.notes, 80).flatMap((n) => readNotes([n])), lore: v.lore === true, log: readLog(v.log),
+    known: people(v.known), ideas: ideas(v.ideas), agreed: text(v.agreed, 300) || null,
+    last: isObj(v.last) ? { agreed: text(v.last.agreed, 300) || null, ideas: ideas(v.last.ideas) } : { agreed: null, ideas: [] },
+    efforts: list(v.efforts, 60).filter(isObj).flatMap((e): Effort[] => { const goal = oneOf(e.goal, WISHES); return goal && text(e.text, 200) ? [{ day: num(e.day, 1, 999, 1), goal, text: text(e.text, 200), times: num(e.times, 1, 99, 1) }] : []; }),
+    heard: list(v.heard, 150).filter(isObj).flatMap((x): Heard[] => { const by = who(x.by); return by && text(x.text, 500) ? [{ day: num(x.day, 1, 999, 1), by, text: text(x.text, 500), about: text(x.about, 60) || null }] : []; }),
+    camp: typeof v.camp === 'number' ? num(v.camp, 1, 999, 1) : null,
     omens: list(v.omens, 6).filter(isObj).flatMap((o) => { const what = oneOf(o.what, OMENS); return what ? [{ what, day: num(o.day, 1, 999, 1), at: num(o.at, 0, 1440, 480) }] : []; }),
   };
 }

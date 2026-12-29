@@ -67,7 +67,7 @@ function askForEpilogues(end: Ending, state: SocietyState, config: Config, playe
     `# EVERYONE WHO ENTERED\n${entrants(config, player)}`,
     `# HOW THEY ENDED UP\n${people.join('\n\n')}`,
     `# WHAT REALLY HAPPENED\n${end.log.filter((e) => !minor.includes(e.kind)).map((e) => `- ${when(e)}, ${KIND_NAMES[e.kind].toLowerCase()}: ${e.text}${player && !e.seen ? ' (The player never saw this.)' : ''}`).join('\n') || 'Hardly anything was written down.'}`,
-    ...(notes.length ? [`# NOTES THAT LAY AROUND\nYou wrote these at the start, with a truth behind this place in mind.\n${notes.map((n) => `## ${n.title}\n${n.text}`).join('\n\n')}`] : []),
+    ...(notes.length ? [`# NOTES THAT LAY AROUND\nYou wrote these at the start, with a truth behind this place in mind.\n${notes.map((n) => `## ${n.title}${n.by ? `, by ${config.contestants.find((c) => c.id === n.by)?.name ?? n.by}` : ''}\n${n.text}`).join('\n\n')}`] : []),
     `# WHAT TO WRITE
 - "ending": the closing words of the story, in 2 or 3 short paragraphs separated with \\n\\n.${notes.length ? ' Let it bring together what the notes hinted at, without explaining everything.' : ''}
 - "epilogues": one for every contestant, the dead and the player included, in 2 to 4 sentences each. For the living, tell what happened to them afterwards. For the dead, tell what they left behind, who misses them, or what nobody ever learned about them.

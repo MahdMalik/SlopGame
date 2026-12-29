@@ -5,7 +5,8 @@ import { FILE, PLACE, VOICE, changes, codeOf, entrants, idOf, parse, sheet, worl
 import { isObj, readCamp } from './mind.ts';
 import type { Camp, EventNode, Mind, Result, SocietyState, Wish } from './mind.ts';
 
-export interface Party { members: Mind[]; leader: string; player: string }
+/** `restless` is who may want to go their own way tonight, without a quarrel. */
+export interface Party { members: Mind[]; leader: string; player: string; restless?: string[] }
 
 /** A real reason to be at odds with somebody: what they did, open anger, or no trust left. Being strangers isn't one. */
 interface Grievance { m: Mind; id: string; why: 'deed' | 'anger' | 'doubt'; weight: number }
@@ -20,22 +21,32 @@ export function grievances({ members, player }: Party): Grievance[] {
   })).sort((x, y) => y.weight - x.weight);
 }
 
-const RULES = (leads: boolean, trouble: string[]) => `THE SCENE
-It is the end of the day, and the group below has made camp. They sit around a small fire before they sleep. Write that talk as a scene for a visual novel: about 30 to 45 lines in total along any path, so that it takes 3 to 4 minutes to read.
+/** How many lines a talk should have. More people have more to say. */
+export const lengthOf = (members: number): [number, number] => {
+  const n = Math.min(6, Math.max(1, members));
+  return [14 + n * 8, 22 + n * 10];
+};
+
+const RULES = (leads: boolean, trouble: string[], members: number, restless: string[]) => `THE SCENE
+It is the end of the day, and the group below has made camp. They sit around a small fire before they sleep. Write that talk as a scene for a visual novel: around ${lengthOf(members).join(' to ')} lines in total along any path, because ${members > 1 ? `${members} people besides the player sit here` : 'only one person sits here with the player'}.
+- Let the talk end when it is over, not when the lines are used up. Whatever somebody brings up gets an answer, a reaction or a silence that means something, and nothing important is left hanging in the middle. Then it winds down the way such an evening does. If everything has been said earlier, end it earlier: don't repeat what was said, don't go around in circles, and don't add small talk only to fill it.
 - Everybody in the group speaks, more than once. They interrupt, disagree, joke, go quiet and come back to things. Somebody who has little to say says little.
 - At least half of the scene is just people talking to each other: what happened to them today, who died, what this place does to them, who they were before, small things that have nothing to do with surviving, what they think of each other. What to do tomorrow gets half of it at most. It comes up on its own, usually later on, and it is a conversation too, not a meeting where one after another presents a proposal.
 - They only know what is on their own sheet and what the others say out loud here. They may keep things to themselves, or lie.
+- They sit here at the end of the day they planned last night, so what became of those plans comes up. "WHAT BECAME OF TODAY'S PLANS" says what was tried, what worked and what didn't. Let them talk about it the way people do after a long day: what they are glad about, whose fault they think it was, what they make of whoever turned them down, whether it is worth trying again. It has to match what is written there. If nothing was planned or tried, they don't pretend otherwise.
+- What a sheet lists under "Has already told the player", and everything under "WHAT THE PLAYER ALREADY KNOWS", is known to the player. Whoever told the player remembers doing so. Nobody reveals it again as if it were new, and nobody acts surprised that the player knows it. They can build on it. The others in the group may not have heard it yet, and for them it can still be news.
 - The player sits with them, and never speaks or acts by themself. Give the player 1 or 2 moments to choose something that matters, and perhaps 1 or 2 small ones where the options only change the next few lines and then come back together. Everything else is lines without options, so that the scene stays short enough to write.
 - ${leads ? 'THE PLAYER LEADS this group. The others can suggest what could be done tomorrow. They don\'t have to agree with each other. These are only suggestions: the player can do whatever they like tomorrow, and nobody may write as if something had been promised or decided. The player can say which idea they like, or that they will see tomorrow.' : 'The leader is one of your characters. The others may try to influence what the leader decides for tomorrow, and the player can too. By the end the leader has settled on something concrete.'}
-${trouble.length ? `- THERE IS TENSION, and these are the only reasons for it:
+${restless.length ? `- ${restless.join(' and ')} ${restless.length > 1 ? 'have' : 'has'} been thinking about going off alone from tomorrow on, without anything being wrong between them and the others. They are somebody who likes to do things their own way. Find a reason that follows from who they are, from what they want or from something on their sheet, and let them bring it up in their own way, honestly and without drama. The others react to it as people who will miss them, or who are worried. Give the player a real choice to let them go or to talk them out of it. Whether that works depends on who they are, on how close they are to the player and on what the player says, so not every attempt should. If they leave, it is on good terms: they say goodbye, and meeting again later would be welcome. Use "friendly":true for that.
+` : ''}${trouble.length ? `- THERE IS TENSION, and these are the only reasons for it:
 ${trouble.join('\n')}
-  Let it show as strongly as the numbers and memories on the sheets justify. It may stay at a remark, become an argument, or end with somebody walking out during or after the scene. Whoever speaks up says what it is really about. If two people can't go on together, the leader has to decide who stays and who goes. ${leads ? 'That is the player, so make it one of their choices.' : 'The leader may even decide that the player has to go.'} Nobody else has a reason to quarrel or leave.`
-    : '- Nobody here holds anything serious against anybody else. So there is no big argument, no accusation, no ultimatum, and nobody leaves the group or threatens to. Don\'t invent a conflict to make the scene more exciting. Small disagreements, teasing, fear, grief and worries about what is coming are fine. A quiet, warm or sad evening is a good scene.'}`;
+  Let it show as strongly as the numbers and memories on the sheets justify. It may stay at a remark, become an argument, or end with somebody walking out during or after the scene. Whoever speaks up says what it is really about. If two people can't go on together, the leader has to decide who stays and who goes. ${leads ? 'That is the player, so make it one of their choices.' : 'The leader may even decide that the player has to go.'} Nobody else has a reason to quarrel${restless.length ? '' : ' or leave'}.`
+    : `- Nobody here holds anything serious against anybody else. So there is no big argument, no accusation, no ultimatum, and nobody ${restless.length ? 'else ' : ''}leaves the group or threatens to. Don't invent a conflict to make the scene more exciting. Small disagreements, teasing, fear, grief and worries about what is coming are fine. A quiet, warm or sad evening is a good scene.`}`;
 
 const SHAPE = (day: number, cast: string[], leader: string, player: string, leads: boolean) => `${FILE(`campfire-${day}.json`)}
 {"campfire":${day},"memory":"...","scene":{"start":{"lines":[[null,"..."],["${cast[0]}","..."],["${cast[1] ?? cast[0]}","..."]],"options":[{"say":"...","to":"one"},{"say":"...","to":"two"}]},"one":{"lines":[["${cast[0]}","..."]],"options":[{"say":"...","to":"end"}]},"two":{"lines":[["${cast[0]}","..."]],"options":[{"say":"...","to":"end"}]},"end":{"lines":[["${cast[0]}","..."]]${leads ? '' : `,"then":[{"do":"plan","who":"${leader}","text":"..."}]`}}}}
 - "scene" is an object of named nodes, opening at "start". A node has "lines", a list of [who, what they say], in order. Use null as who for narration, which describes what the player sees. Use at most 4 "options" per node, each with "say" (under 160 characters) and "to". A node without options ends the scene.
-- "then" on a node lists what comes of it: {"do":"bond","who":"${cast[0]}","to":"${player}","effect":{"trust":10}} changes how somebody sees somebody else (attachment, trust, guilt or aggression, from -30 to 30). {"do":"leave","who":"${cast[0]}"} means they leave the group for good, and it can be ${player} when the others throw the player out. ${leads ? `{"do":"idea","who":"${cast[0]}","goal":"...","text":"..."} is what somebody suggests for tomorrow, in one sentence. Put it on the node where they bring it up. The game checks whether the player does it: that wins trust, and ignoring it costs some. "goal" is what the game looks for: "supplies" (find food), "weapon" (find a weapon), "explore" (go to new places), "tower" (get hold of its key, or get inside), "investigate" (examine a body), "recruit" (get somebody new to join), "peace" (attack nobody who didn\'t start it) or "hunt" (kill the person in "to"). At most one per person, only from people who are staying, and ideas that pull in different directions are good. {"do":"back","who":"${cast[0]}"} means the player has just said they like that person\'s idea. Breaking that hurts more than ignoring it. The player never has to back one.` : `{"do":"plan","who":"${leader}","text":"..."} is what the leader will do tomorrow, in one sentence. Every path should end with a plan.`}
+- "then" on a node lists what comes of it: {"do":"bond","who":"${cast[0]}","to":"${player}","effect":{"trust":10}} changes how somebody sees somebody else (attachment, trust, guilt or aggression, from -30 to 30). {"do":"leave","who":"${cast[0]}"} means they leave the group for good, and it can be ${player} when the others throw the player out. Add "friendly":true when they part as friends. {"do":"tell","who":"${cast[0]}","text":"..."} notes down something important that this person has just let the player know for the first time, such as a secret, a suspicion or something they saw, in one short sentence starting with "that". Put it on the node where they say it. ${leads ? `{"do":"idea","who":"${cast[0]}","goal":"...","text":"..."} is what somebody suggests for tomorrow, in one sentence. Put it on the node where they bring it up. The game checks whether the player does it: that wins trust, and ignoring it costs some. "goal" is what the game looks for: "supplies" (find food), "weapon" (find a weapon), "explore" (go to new places), "tower" (get hold of its key, or get inside), "investigate" (examine a body), "recruit" (get somebody new to join), "peace" (attack nobody who didn\'t start it) or "hunt" (kill the person in "to"). At most one per person, only from people who are staying, and ideas that pull in different directions are good. {"do":"back","who":"${cast[0]}"} means the player has just said they like that person\'s idea. Breaking that hurts more than ignoring it. The player never has to back one.` : `{"do":"plan","who":"${leader}","text":"..."} is what the leader will do tomorrow, in one sentence. Every path should end with a plan.`}
 - "memory" is one or two sentences that everybody here will remember about this night. Leave out anything that depends on the player's choices.
 - Only these speak: ${cast.join(', ')}.
 - Write compact JSON without indentation or line breaks.`;
@@ -43,13 +54,34 @@ const SHAPE = (day: number, cast: string[], leader: string, player: string, lead
 export function writeCamp(state: SocietyState, config: Config, p: Party, day: number): string {
   const code = (id: string) => codeOf(config, id);
   const who = (id: string) => config.contestants.find((c) => c.id === id)!;
+  const names = (id: string) => `${code(id)} ${who(id).name}`;
+  const { ideas, agreed } = state.last;
+  const today = state.efforts.filter((e) => e.day === day - 1);
+  const rest = today.filter((e) => !ideas.some((i) => i.goal === e.goal));
+  const plans = [
+    ...(agreed ? [`- Last night it was settled: ${agreed}`] : []),
+    ...ideas.map((i) => {
+      const about = today.filter((e) => e.goal === i.goal).map((e) => e.text);
+      return `- ${names(i.who)} suggested: ${i.text} ${i.backed ? 'The player said they liked the idea.' : 'The player made no promise.'} ${i.state === 'done' ? 'It was done.' : i.goal === 'peace' ? 'The player attacked somebody anyway.' : about.length ? 'It was tried, but it didn\'t fully come off.' : 'Nobody even tried.'}${about.length ? ` What happened: ${about.join('; ')}.` : ''}`;
+    }),
+    ...(rest.length ? [`- What${rest.length < today.length ? ' else' : ''} the group did together today: ${rest.map((e) => `${e.text}${e.times > 1 ? ` (${e.times} times)` : ''}`).join('; ')}.`] : []),
+    ...p.members.filter((m) => m.review.length).map((m) => `- What ${names(m.id)} had set out to do, and how it went:\n${m.review.map((x) => `  - ${x.what}: ${x.how}.${x.dark ? ' They wouldn\'t admit this to anybody.' : ''}`).join('\n')}`),
+  ];
+  const dead = state.known.filter((v) => state.bodies.some((b) => b.id === v));
+  const outside = state.heard.filter((x) => !p.members.some((m) => m.id === x.by) && x.about !== 'key:lie').slice(-8);
+  const known = [
+    ...(dead.length ? [`- These are dead: ${dead.map((v) => { const b = state.bodies.find((x) => x.id === v)!; return `${names(v)}${b.by && b.saw.includes(p.player) ? ` (the player watched ${names(b.by)} do it)` : b.by === p.player ? ' (killed by the player)' : ''}`; }).join(', ')}.`] : []),
+    ...outside.map((x) => `- From ${names(x.by)}, day ${x.day}: ${x.text}`),
+  ];
   const crimes = state.log.filter((e) => e.day === day - 1 && ['kill', 'betrayal', 'fight', 'peace'].includes(e.kind) && e.who[0] === p.player).map((e) => `- ${e.text}`);
   return [
     `You are writing one scene of a battle royale video game: the talk of a small group around their campfire. At most four people can leave this place alive after seven days, and all of them know it. Stay true to each character's description and to what they have been through.\n\n${PLACE}\n\n${VOICE}`,
     `# THE GAME\nIt is the night after day ${day - 1} of 7. ${state.alive ?? state.minds.length + 1} contestants are alive, and all of them know that number from a dream.${changes(state)} ${world(config)}`,
     `# EVERYONE WHO ENTERED\n${entrants(config, p.player)}`,
-    `# THE GROUP\nLed by ${code(p.leader)} ${who(p.leader).name}${p.leader === p.player ? ', the player' : ''}. In it: ${p.members.map((m) => code(m.id)).join(', ')} and the player.\nThe player, ${who(p.player).name}: ${who(p.player).description.trim() || 'no description'}${crimes.length ? `\nWhat the player did today. The others only know about it if it is on their own sheet:\n${crimes.join('\n')}` : ''}\n\n${p.members.map((m) => sheet(m, who(m.id), config, state)).join('\n\n')}`,
-    RULES(p.leader === p.player, grievances(p).slice(0, 5).map((g) => `  - ${code(g.m.id)} ${{ deed: 'can\'t get past what they know or believe about', anger: 'is openly angry with', doubt: 'has no trust left in' }[g.why]} ${code(g.id)}.`)), SHAPE(day, p.members.map((m) => code(m.id)), code(p.leader), code(p.player), p.leader === p.player),
+    `# THE GROUP\nLed by ${code(p.leader)} ${who(p.leader).name}${p.leader === p.player ? ', the player' : ''}. In it: ${p.members.map((m) => code(m.id)).join(', ')} and the player.\nThe player, ${who(p.player).name}: ${who(p.player).description.trim() || 'no description'}${crimes.length ? `\nWhat the player did today. The others only know about it if it is on their own sheet:\n${crimes.join('\n')}` : ''}\n\n${p.members.map((m) => sheet(m, who(m.id), config, state, 1, p.player)).join('\n\n')}`,
+    `# WHAT BECAME OF TODAY'S PLANS\n${plans.join('\n') || 'Nothing had been planned for today, and nothing worth mentioning was tried.'}`,
+    `# WHAT THE PLAYER ALREADY KNOWS\nBesides what the people here have told them, which is on their sheets. The others only know that the player knows if they were part of it.\n${known.join('\n') || '- Nothing worth mentioning.'}`,
+    RULES(p.leader === p.player, grievances(p).slice(0, 5).map((g) => `  - ${code(g.m.id)} ${{ deed: 'can\'t get past what they know or believe about', anger: 'is openly angry with', doubt: 'has no trust left in' }[g.why]} ${code(g.id)}.`), p.members.length, (p.restless ?? []).map(code)), SHAPE(day, p.members.map((m) => code(m.id)), code(p.leader), code(p.player), p.leader === p.player),
   ].join('\n\n');
 }
 
@@ -103,11 +135,25 @@ export function plainCamp(state: SocietyState, p: Party, day: number, name: (id:
     ['My feet hurt so much that I\'ve stopped being scared of anything else.', 'Take your shoes off, then. Not that close to the fire!', 'It is the most normal thing anybody has said all day.'],
     ['I used to hate camping, you know.', 'And now?', 'The look on their face is answer enough.'],
   ];
-  const chat = rng.shuffle([...talks]).slice(0, 2).flatMap(([first, reply, end], i) => {
+  const chat = rng.shuffle([...talks]).slice(0, Math.max(2, Math.min(5, members.length))).flatMap(([first, reply, end], i) => {
     const [x, y] = [speaker(i + 2), speaker(i + 3)];
     return x === y ? [say(x.id, first), say(null, end)] : [say(x.id, first), say(y.id, reply), say(null, end)];
   });
-  scene.chat = node(chat, [{ say: '(Go on)', to: 'after' }]);
+  // How the day went, compared to what they had in mind.
+  const back: EventNode['lines'] = [];
+  for (const i of state.last.ideas.filter((x) => members.some((m) => m.id === x.who)).slice(0, 2)) {
+    const tries = state.efforts.filter((e) => e.day === day - 1 && e.goal === i.goal).slice(-2).map((e) => `${e.text[0].toUpperCase()}${e.text.slice(1)}.`).join(' ');
+    back.push(say(i.who, `Last night I said: "${i.text}" ${i.state === 'done' ? pick(['And we really did it. Thank you for listening.', 'We did it. I didn\'t think you would remember.']) : i.goal === 'peace' ? 'So much for that. You went and started a fight.' : tries ? 'At least we tried. It just didn\'t work out.' : pick(['We never got around to it. Maybe tomorrow.', 'We didn\'t even try. I\'m not angry. I only noticed.'])}`));
+    if (tries && i.goal === 'recruit') back.push(say(null, tries));
+  }
+  const boss = lead?.review.filter((x) => !x.dark && x.how !== 'Never got around to it') ?? [];
+  if (lead && boss.length) {
+    back.push(say(leader, `Let me go through today. ${boss.slice(0, 3).map((x) => `I wanted to ${x.what}. ${x.how}.`).join(' ')}`));
+    const other = members.find((m) => m !== lead);
+    if (other) back.push(say(other.id, boss.slice(0, 3).some((x) => x.how === 'That worked out' || x.how.endsWith('agreed')) ? 'That is more than I expected from today, honestly.' : 'So not much to show for it. Well, we are all still here.'));
+  }
+  scene.chat = node(chat, [{ say: '(Go on)', to: back.length ? 'back' : 'after' }]);
+  if (back.length) scene.back = node(back, [{ say: '(Go on)', to: 'after' }]);
 
   // Whoever has had enough of somebody says so here. Without a real reason, nobody does.
   const sour = grievances(p)[0];
@@ -147,8 +193,20 @@ export function plainCamp(state: SocietyState, p: Party, day: number, name: (id:
     }
   }
   scene.after ??= node([say(a.id, pick(['So. What do we do when the sun comes up?', 'Alright. We need a plan. I\'m not walking around blind again.']))], [{ say: '(Go on)', to: 'plan' }]);
+  // Somebody who would rather be on their own says so, and nobody has to be angry about it.
+  const loner = sour ? undefined : members.find((m) => m.id !== leader && p.restless?.includes(m.id));
+  if (loner) {
+    const b = loner.bonds[player];
+    const swayed = !!b && (b.trust + b.attachment) * 0.6 > (loner.independence ?? 50) - 10;
+    scene.after.options = [{ say: '(Go on)', to: 'alone' }];
+    scene.alone = node([say(loner.id, pick(['Before we get to tomorrow, there is something I have to say. I think I\'ll go on alone from here. It isn\'t about any of you. I just work better that way.', 'I\'ve been thinking about it all day. I want to look around on my own for a while. You\'ve been good company. That\'s why I\'m telling you, and not just walking off.', 'Don\'t take this the wrong way, but I\'m not made for groups. I\'d like to head out on my own in the morning.']))],
+      [{ say: 'Stay. We\'re better off with you.', to: 'asked' }, { say: 'I get it. Look after yourself out there.', to: 'bye' }]);
+    scene.asked = swayed ? node([say(loner.id, 'You really mean that, don\'t you? ...Alright. I\'ll stay. For now.')], [{ say: '(Go on)', to: 'plan' }], [{ do: 'bond', who: loner.id, to: player, effect: { attachment: 6, trust: 4 } }])
+      : node([say(loner.id, 'That\'s kind of you. It really is. But I\'ve made up my mind. If we run into each other out there, I\'ll be glad to see you.'), say(null, `${name(loner.id)} shakes your hand, picks up their things and walks off along the trees.`)], [{ say: '(Go on)', to: 'plan' }], [{ do: 'bond', who: loner.id, to: player, effect: { attachment: 4 } }, { do: 'leave', who: loner.id, to: null, effect: {}, friendly: true }]);
+    scene.bye = node([say(loner.id, 'Thank you for making this easy. You too. Stay alive, alright?'), say(null, `${name(loner.id)} raises a hand once more before the dark swallows them.`)], [{ say: '(Go on)', to: 'plan' }], [{ do: 'bond', who: loner.id, to: player, effect: { attachment: 5, trust: 5 } }, { do: 'leave', who: loner.id, to: null, effect: {}, friendly: true }]);
+  }
   // Only those who are certain to still be there talk about tomorrow.
-  const stay = members.filter((m) => m.id === leader || (m !== sour?.m && m.id !== sour?.id));
+  const stay = members.filter((m) => m.id === leader || (m !== sour?.m && m.id !== sour?.id && m !== loner));
   if (leader === player) ideas.length = Math.min(ideas.length, Math.max(1, stay.length)); // one idea each
   const voice = (i: number) => (stay.length ? stay[i % stay.length].id : null);
   const voices = ideas.flatMap(([text], i) => (voice(i + 1) ? [say(voice(i + 1), text)] : []));

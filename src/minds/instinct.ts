@@ -11,6 +11,9 @@ const FIERCE = /fight|box|brave|loud|angry|violent|cruel|kill|ruthless|win|dange
 const NOSY = /curious|detective|nosy|clever|smart|list|journal|doctor|scien|investigat|careful|observ|justice/i;
 const COLD = /selfish|lazy|cold|indifferent|bored|loner|alone|apath/i;
 
+const SOLO = /loner|alone|lone wolf|solitary|independent|reclusive|recluse|hermit|introvert|aloof|on (?:his|her|their) own|self-(?:reliant|sufficient)|distant|rebel|wander|drifter|free spirit|trusts? (?:nobody|no one|no-one)/i;
+const CLINGY = /loyal|friendly|team|outgoing|sociable|social|caring|clingy|needy|family|leader|devoted|protective|cheerful|extrovert|lonely/i;
+
 const KIND = /kind|protect|help|hero|brave|justice|caring|honou?r|loyal|teacher|nurse|doctor|gentle|good/i;
 const CRUEL = /cruel|evil|ruthless|psycho|selfish|greedy|hate/i;
 
@@ -34,7 +37,7 @@ export function tasteOf(c: Character, seed: number): WeaponId[] {
   return [...new Set([...liked, ...rng.shuffle([...ALL_WEAPONS]), 'fists' as const])];
 }
 
-export interface Nature { moral: number; iq: number; curiosity: number; nerve: number; snap: number; hero: number; breaks: Break }
+export interface Nature { moral: number; iq: number; curiosity: number; nerve: number; snap: number; hero: number; breaks: Break; independence: number }
 /** A rough reading of somebody's description, the same every time. */
 export function natureOf(c: Character, seed: number): Nature {
   const rng = new Rng(seed, `nature:${c.id}`);
@@ -51,7 +54,8 @@ export function natureOf(c: Character, seed: number): Nature {
   };
   const [rampage, run, end] = [1 + 1.6 * has(FIERCE) + has(CRUEL), 1 + 1.4 * has(TIMID), 0.7 + 0.5 * has(COLD)];
   const roll = rng.next() * (rampage + run + end);
-  return { ...nature, breaks: roll < rampage ? 'rampage' : roll < rampage + run ? 'run' : 'end' };
+  const independence = fit(new Rng(seed, `alone:${c.id}`).range(25, 60) + 32 * has(SOLO) - 18 * has(CLINGY) - 10 * has(TIMID) + 8 * has(COLD));
+  return { ...nature, independence, breaks: roll < rampage ? 'rampage' : roll < rampage + run ? 'run' : 'end' };
 }
 
 const TIMID_LINES: Partial<Mind['lines']> = {
@@ -176,6 +180,7 @@ export function instinct(m: Mind, who: Character, seed: number, day: number, pla
   if (!m.asked) m.curiosity = nature.curiosity;
   if (!m.rated) m.iq = nature.iq;
   if (!m.taste.length) m.taste = tasteOf(who, seed);
+  m.independence ??= nature.independence;
   // The nights take a bite out of everybody's morals, and it gets bigger.
   if (m.planned === 0 && !m.set && day === 1) m.moral = nature.moral;
   m.dusk = m.moral;

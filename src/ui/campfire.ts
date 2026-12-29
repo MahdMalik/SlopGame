@@ -13,6 +13,19 @@ interface Fire {
   done: (results: Result[], said: string[]) => void;
 }
 
+const GROUND = 0.5; // where the trees end and the ground begins, as a share of the height
+const FIRE = 0.62;
+
+/** Where somebody sits: along both sides of the fire, further back towards the middle, and always with their feet on the ground. */
+export function seatOf(i: number, n: number): { x: number; y: number; size: number; depth: number } {
+  const left = Math.ceil(n / 2);
+  const [side, k, count] = i < left ? [-1, i, left] : [1, n - 1 - i, n - left];
+  // k counts from the outside in. The gap in the middle keeps everybody clear of the flames.
+  const back = count === 1 ? 0.35 : k / (count - 1);
+  const depth = 1 - back;
+  return { x: 50 + side * (15 + depth * (n > 6 ? 27 : 21)), y: (GROUND + 0.05 + depth * 0.14) * 100, size: (0.78 + depth * 0.27) * (n > 6 ? 0.88 : 1), depth };
+}
+
 /** Trees, stars and embers. Stops by itself once it is off the page. */
 function paint(canvas: HTMLCanvasElement) {
   const g = canvas.getContext('2d')!;
@@ -24,9 +37,9 @@ function paint(canvas: HTMLCanvasElement) {
     const t = ms / 1000;
     const w = canvas.width = canvas.clientWidth || 1;
     const hh = canvas.height = canvas.clientHeight || 1;
-    const [fx, fy] = [w / 2, hh * 0.6];
+    const [fx, fy] = [w / 2, hh * FIRE];
     const sky = g.createLinearGradient(0, 0, 0, hh);
-    sky.addColorStop(0, '#070912'); sky.addColorStop(0.5, '#10131f'); sky.addColorStop(0.52, '#14150f'); sky.addColorStop(1, '#0a0a07');
+    sky.addColorStop(0, '#070912'); sky.addColorStop(GROUND - 0.01, '#10131f'); sky.addColorStop(GROUND + 0.01, '#17170f'); sky.addColorStop(1, '#0a0a07');
     g.fillStyle = sky;
     g.fillRect(0, 0, w, hh);
     for (let i = 0; i < 90; i++) {
@@ -38,7 +51,8 @@ function paint(canvas: HTMLCanvasElement) {
       const tall = hh * (0.18 + rnd(i + 90) * 0.24);
       g.fillStyle = i % 2 ? '#0b0e0b' : '#0e120e';
       g.beginPath();
-      g.moveTo(x - tall * 0.2, hh * 0.53); g.lineTo(x, hh * 0.53 - tall); g.lineTo(x + tall * 0.2, hh * 0.53);
+      const foot = hh * (GROUND + 0.01);
+      g.moveTo(x - tall * 0.2, foot); g.lineTo(x, foot - tall); g.lineTo(x + tall * 0.2, foot);
       g.fill();
     }
     const flick = 1 + Math.sin(t * 9) * 0.03 + Math.sin(t * 23) * 0.02;
@@ -79,12 +93,12 @@ export function campfireView(f: Fire): { el: HTMLElement; next: () => void } {
   paint(canvas);
   const n = f.people.length;
   const seats = f.people.map((c, i) => {
-    // A half circle behind the fire, closest to the viewer at both ends.
-    const a = n === 1 ? Math.PI / 2 : Math.PI * (0.04 + (0.92 * i) / (n - 1));
+    const seat = seatOf(i, n);
     const el = h('figure', {}, h('img', { src: portraitOf(c), alt: '' }), h('figcaption', {}, c.id === f.you ? `${c.name} (you)` : c.name));
-    el.style.left = `${50 - Math.cos(a) * 33}%`;
-    el.style.top = `${54 - Math.sin(a) * 17}%`;
-    el.style.zIndex = String(Math.round(10 - Math.sin(a) * 8));
+    el.style.left = `${seat.x}%`;
+    el.style.top = `${seat.y}%`;
+    el.style.zIndex = String(1 + Math.round(seat.depth * 8));
+    el.style.setProperty('--size', seat.size.toFixed(2));
     return { id: c.id, el };
   });
   const slot = h('div', {});

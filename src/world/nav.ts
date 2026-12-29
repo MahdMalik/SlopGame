@@ -58,9 +58,15 @@ export class Nav {
     return this.open[i] === 1;
   }
 
-  /** A short walk with no wall in the way that doesn't cut a corner outside the map either. */
+  /** A short walk with no wall in the way. Borders are bent, so it mustn't cut a corner of the white, the wall of light or the edge of the map either. */
   private walkable(a: Vec, b: Vec) {
-    return this.env.clear(a, b) && [0.2, 0.4, 0.6, 0.8].every((k) => this.over.hexes.at(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k));
+    if (!this.env.clear(a, b)) return false;
+    const { hexes, sealed } = this.over;
+    const inside = this.env.walled && sealed.has(hexes.at(b.x, b.y)?.index ?? -1);
+    return [0.2, 0.4, 0.6, 0.8].every((k) => {
+      const hex = hexes.at(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k);
+      return !!hex && hex.biome !== 'white' && (!this.env.walled || sealed.has(hex.index) === inside);
+    });
   }
 
   /** Whether somebody can walk from a cell to its neighbour. */

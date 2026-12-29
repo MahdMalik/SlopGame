@@ -144,13 +144,150 @@ const PLOTS: { cast: number; grim?: true; write: (ids: string[], names: string[]
   }) },
 ];
 
-/** A day's worth of scenes without Claude. */
-export function plotsFor(rng: Rng, minds: Mind[], names: (id: string) => string, player: string, places: EventPlace[], day: number): GameEvent[] {
+type GroupPlot = { least: number; other?: true; grim?: true; write: (group: string[], names: (id: string) => string, me: string, other: string) => Plot };
+const all = (group: string[], to: string, effect: Result['effect']) => group.filter((id) => id !== to).map((id) => bond(id, to, effect));
+/** Everybody who hasn't had a line yet adds one, so that nobody only stands around. */
+const chorus = (group: string[], used: number, lines: string[]): [string, string][] => group.slice(used).map((id, i) => [id, lines[i % lines.length]]);
+
+const WITHIN = 0.1; // the share of group scenes without anybody from outside
+
+/** Made-up scenes for the player and everybody travelling with them. */
+const GROUP_PLOTS: GroupPlot[] = [
+  { least: 2, write: ([a, b, ...rest], names, me) => ({
+    title: 'Which way', memory: `${names(a)} and ${names(b)} argued about which way the group should go.`,
+    scene: {
+      start: node([[null, 'The group has come to a stop.'], [a, 'We go around. I don\'t like how quiet it is ahead.'], [b, 'Around takes an hour. We\'ll be out of water by then.'], ...chorus(rest, 0, ['Can we please decide before something finds us?', 'I don\'t care which way. I just don\'t want to stand here.', 'You two sound like my parents.'])], [
+        { say: 'We go around.', to: 'a' }, { say: 'Straight ahead.', to: 'b' }, { say: 'You two sort it out. We\'re waiting.', to: 'wait' },
+      ]),
+      a: node([[a, 'Thank you.'], [b, 'Fine. But when we\'re thirsty, I\'ll remember whose idea it was.']], [], [bond(a, me, { trust: 7, attachment: 3 }), bond(b, me, { trust: -4 }), bond(b, a, { trust: -3, aggression: 4 })]),
+      b: node([[b, 'Finally. Somebody with sense.'], [a, 'If something jumps out at us, I\'m standing behind you.']], [], [bond(b, me, { trust: 7, attachment: 3 }), bond(a, me, { trust: -4 }), bond(a, b, { trust: -3, aggression: 4 })]),
+      wait: node([[a, 'Alright. Half and half. We go straight until the first strange noise.'], [b, '...I can live with that.']], [], [bond(a, b, { trust: 6, attachment: 4 }), bond(b, a, { trust: 6, attachment: 4 }), bond(a, me, { trust: -1 })]),
+    },
+  }) },
+  { least: 1, write: ([a, ...rest], names, me) => ({
+    title: 'A short break', memory: `The group stopped for a moment, and ${names(a)} talked about home.`,
+    scene: {
+      start: node([[null, `${names(a)} sits down without asking anybody, and takes off a shoe.`], [a, 'Two minutes. I\'ve had a stone in there since this morning.'], ...chorus(rest, 0, ['Two minutes sounds good.', 'I wasn\'t going to say it, but I\'m glad somebody did.', 'I\'ll keep an eye out. Sit.']), [a, 'At home I\'d be complaining about work right now. I\'d pay money to complain about work.']], [
+        { say: 'What would you be complaining about?', to: 'ask' }, { say: 'Two minutes. Then we move.', to: 'move' },
+      ]),
+      ask: node([[a, 'My boss. The coffee. The chair that only goes down. It was all so stupid, and I\'d take it back in a second.'], [null, 'For a moment nobody is in a hurry.']], [], all([a, ...rest], me, { attachment: 7, trust: 4 })),
+      move: node([[a, 'Yes, yes. I\'m coming.']], [], [bond(a, me, { trust: 2 })]),
+    },
+  }) },
+  { least: 1, other: true, write: ([a, ...rest], names, me, x) => ({
+    title: 'Somebody behind us', memory: `${names(x)} had been following the group, and got caught.`,
+    scene: {
+      start: node([[a, 'Don\'t turn around. Somebody has been behind us for a while.'], [null, `When you do, ${names(x)} is standing there with both hands where everybody can see them.`], [x, 'I wasn\'t going to do anything! I only thought that behind a group is safer than alone.'], ...chorus(rest, 0, ['That\'s what I would say, too.', 'They look half starved. Look at them.', 'How long have you been there?'])], [
+        { say: 'You could have just said hello.', to: 'kind' }, { say: 'Turn around and walk. Now.', to: 'hard' }, { say: `${names(a)}, what do you think?`, to: 'ask' },
+      ]),
+      kind: node([[x, '...Hello.'], [a, 'I still don\'t like it. But fine.'], [x, 'I\'ll keep my distance. Thank you. I mean it.']], [], [bond(x, me, { trust: 14, attachment: 10 }), bond(a, me, { trust: -3 })]),
+      hard: node([[x, 'Alright! Alright. I\'m going.'], [a, 'Better this way. We don\'t know what they wanted.']], [], [bond(x, me, { trust: -12, aggression: 8 }), bond(a, me, { trust: 5 })]),
+      ask: node([[a, 'Me? I think if they wanted to hurt us, they\'ve had an hour to do it.'], [x, 'That\'s... yes. Exactly.']], [], [bond(a, me, { trust: 6, attachment: 5 }), bond(x, a, { trust: 12, attachment: 8 }), bond(x, me, { trust: 4 })]),
+    },
+  }) },
+  { least: 2, write: ([a, b, ...rest], names, me) => ({
+    title: 'One can left', memory: `${names(a)} had kept food from the group, and ${names(b)} found out.`,
+    scene: {
+      start: node([[b, `Is that a can in your jacket, ${names(a)}?`], [a, 'It\'s the last one. I was going to tell you all tonight.'], [b, 'Tonight. Sure.'], ...chorus(rest, 0, ['We said we would share. All of us said that.', 'Can we not do this over one can?', 'I would have hidden it, too. I\'m only being honest.'])], [
+        { say: 'It\'s one can. Let it go.', to: 'calm' }, { say: 'We share, or this doesn\'t work.', to: 'share' }, { say: 'Keep it. You found it.', to: 'keep' },
+      ]),
+      calm: node([[b, 'It isn\'t about the can. But alright.'], [a, 'I should have said something. Sorry.']], [], [bond(a, me, { trust: 6, attachment: 4 }), bond(b, a, { trust: -4 })]),
+      share: node([[a, 'You\'re right. Here. Everybody gets a spoonful.'], [null, 'It is cold, and it tastes of tin. Nobody leaves anything.']], [], [...all([b, ...rest], me, { trust: 6, attachment: 3 }), bond(a, me, { trust: -3 }), bond(b, a, { trust: 3 })]),
+      keep: node([[a, 'I... thanks.'], [b, 'Good to know how this works.']], [], [bond(a, me, { trust: 10, attachment: 8 }), ...all([b, ...rest], me, { trust: -5 }), bond(b, a, { trust: -8, aggression: 6 })]),
+    },
+  }) },
+  { least: 1, other: true, write: ([a, ...rest], names, me, x) => ({
+    title: 'A fair trade', memory: `${names(x)} offered the group news about the others in return for company.`,
+    scene: {
+      start: node([[null, `${names(x)} is sitting by the way, as if they had been waiting for somebody.`], [x, 'I know where two of the others slept last night. I\'ll tell you, if I can walk with you for a bit. Only until I\'ve calmed down.'], [a, 'Calmed down from what?'], [x, 'I\'d rather not say.'], ...chorus(rest, 0, ['That is a strange way to ask for help.', 'I\'d like to hear the part they\'d rather not say.', 'They\'re shaking. Look at their hands.'])], [
+        { say: 'Walk with us. You don\'t have to pay for it.', to: 'free' }, { say: 'First you tell us what happened.', to: 'press' }, { say: 'We don\'t need your news.', to: 'no' },
+      ]),
+      free: node([[x, '...I didn\'t think anybody here still said things like that.'], [a, 'Neither did I. Come on, then.'], [null, `${names(x)} walks beside you for a while, and then nods and goes their own way.`]], [], [bond(x, me, { trust: 14, attachment: 14 }), bond(a, me, { attachment: 4 })]),
+      press: node([[x, 'I saw something in the fog that had my mother\'s voice. Are you happy now?'], [a, 'We shouldn\'t have asked.']], [], [bond(x, me, { trust: -4, attachment: 4 }), bond(a, x, { trust: 5, attachment: 8 })]),
+      no: node([[x, 'Fine. Then you\'ll find out about them the hard way.'], [a, 'What did they mean by that?']], [], [bond(x, me, { trust: -9, attachment: -4 }), bond(a, me, { trust: -3 })]),
+    },
+  }) },
+  { least: 1, other: true, write: ([a, ...rest], names, me, x) => ({
+    title: 'Is this yours?', memory: `${names(x)} accused ${names(a)} of having taken something from their camp.`,
+    scene: {
+      start: node([[x, `You. ${names(a)}. You were at my camp this morning.`], [a, 'I was with them this morning. Ask anybody.'], [x, 'My blanket is gone, and there were footprints your size. Don\'t tell me I\'m imagining things.'], ...chorus(rest, 0, ['They were with us. The whole time. I think.', 'All this for a blanket?', 'Nights are cold. I would be angry, too.'])], [
+        { say: `${names(a)} was with us. You have the wrong person.`, to: 'cover' }, { say: `${names(a)}, is there something you want to tell us?`, to: 'doubt' }, { say: 'We can help you look for it.', to: 'help' },
+      ]),
+      cover: node([[x, 'Of course you would say that.'], [a, 'Thanks. I mean it.']], [], [bond(a, me, { trust: 9, attachment: 7 }), bond(x, me, { trust: -9 }), bond(x, a, { trust: -12, aggression: 10 })]),
+      doubt: node([[a, 'Seriously? You believe them over me?'], [x, 'At least one of you can think.']], [], [bond(a, me, { trust: -11, attachment: -4 }), bond(x, me, { trust: 8 })]),
+      help: node([[null, 'It takes a while. The blanket is hanging in a bush, not thirty steps from where they slept. The wind had it.'], [x, '...I\'d like to go now, please.'], [a, 'Hey. It\'s alright. It could have been any of us.']], [], [bond(x, me, { trust: 12, attachment: 8 }), bond(x, a, { trust: 8, attachment: 5 }), bond(a, x, { trust: 4 })]),
+    },
+  }) },
+  { least: 1, other: true, write: ([a, ...rest], names, me, x) => ({
+    title: 'Too many of you', memory: `${names(x)} ran into the group and thought that they had come to kill them.`,
+    scene: {
+      start: { ...node([[null, `${names(x)} comes around a corner, sees all of you, and stops dead.`], [x, 'No. No, stay there. All of you. I know what a group that size is for.'], [a, 'We\'re only passing through.'], [x, 'That\'s what I would say if I had friends with me!'], ...chorus(rest, 0, ['Nobody make a sudden move.', 'Do we look that dangerous?', 'Easy. Easy.'])], [
+        { say: 'Everybody, put your hands down and step back.', to: 'back' }, { say: 'If we wanted that, you\'d be dead already.', to: 'cold' }, { say: 'Go. Nobody will follow you.', to: 'go' },
+      ]), drawn: [x] },
+      back: node([[null, 'One after another, you all take a few steps back. It feels silly, and it works.'], [x, 'Okay. ...Okay. I\'m sorry. I haven\'t slept.']], [], [bond(x, me, { trust: 14, attachment: 7, aggression: -10 }), bond(a, me, { trust: 3 })]),
+      cold: node([[x, 'I\'ll remember that you said that.'], [a, 'That could have gone better.']], [], [bond(x, me, { trust: -14, aggression: 14 }), bond(a, me, { trust: -4 })]),
+      go: node([[null, `${names(x)} walks backwards until you can't make out their face anymore.`]], [], [bond(x, me, { trust: 5 })]),
+    },
+  }) },
+  { least: 1, other: true, write: ([a, ...rest], names, me, x) => ({
+    title: 'One of you', memory: `${names(x)} tried to talk ${names(a)} into leaving the group.`,
+    scene: {
+      start: node([[x, `${names(a)}! There you are. Can I talk to you? Alone?`], [a, 'You can say it in front of them.'], [x, 'Alright. Only four get out. Count the people standing around you, and then tell me who they are going to drop first.'], ...chorus(rest, 0, ['That\'s a nasty thing to say.', 'Is that what you think of us?', 'And who are you planning to drop?'])], [
+        { say: 'Nobody here gets dropped.', to: 'promise' }, { say: `Let ${names(a)} answer that.`, to: 'let' }, { say: 'You should leave.', to: 'out' },
+      ]),
+      promise: node([[x, 'You can\'t promise that, and you know it.'], [a, 'Maybe not. I still liked hearing it.']], [], [bond(a, me, { trust: 8, attachment: 8 }), bond(x, me, { trust: -4 })]),
+      let: node([[a, 'I\'ve counted, too. I do it every night. I\'m staying anyway.'], [x, 'Then I hope you\'re right about them.']], [], [bond(a, me, { trust: 6, attachment: 4 }), bond(x, a, { attachment: 5 }), bond(x, me, { trust: 3 })]),
+      out: node([[x, 'I\'m going. But notice that nobody answered my question.'], [null, 'Nobody says anything for a while after that.']], [], [bond(x, me, { trust: -9, aggression: 6 }), bond(a, me, { trust: -5 })]),
+    },
+  }) },
+  { least: 1, other: true, grim: true, write: ([a, ...rest], names, me, x) => ({
+    title: 'Not alone', memory: `${names(x)} ran towards the group with creatures right behind them.`,
+    scene: {
+      start: node([[null, `Somebody is running towards you. It is ${names(x)}, and they aren't alone.`], [x, 'HELP! Please, they won\'t stop!'], [a, 'They\'re leading them straight to us!'], ...chorus(rest, 0, ['We can\'t just stand here!', 'Then we run, too. Now!', 'How many are there?'])], [
+        { say: 'Get behind us!', to: 'save' }, { say: 'Turn around! Lead them away!', to: 'away' },
+      ]),
+      save: node([[x, 'Thank you, thank you, thank you...'], [a, 'Thank us when it\'s over!']], [], [bond(x, me, { trust: 16, attachment: 14 }), bond(a, me, { trust: -2 }), ambush(x)]),
+      away: node([[x, 'Are you serious?! I can\'t! I can\'t run anymore!']], [], [bond(x, me, { trust: -22, aggression: 14 }), bond(a, me, { trust: -3 }), ambush(x)]),
+    },
+  }) },
+  { least: 1, grim: true, write: ([a, ...rest], names, me) => ({
+    title: 'They were waiting for us', memory: `Something ambushed the group, and it went for ${names(a)} first.`,
+    scene: {
+      start: node([[a, 'Stop. Did you hear that?'], ...chorus(rest, 0, ['Hear what?', 'I heard it, too.', 'Please tell me that was one of you.']), [null, 'It has gone completely silent. Then something moves, much closer than it should be.']], [
+        { say: 'Stand together! Backs to each other!', to: 'close' }, { say: `${names(a)}, get behind me!`, to: 'shield' }, { say: 'Everybody run!', to: 'run' },
+      ]),
+      close: node([[a, 'I\'ve got your left side. Don\'t you dare step away!']], [], [...all([a, ...rest], me, { trust: 6, attachment: 3 }), ambush(a)]),
+      shield: node([[a, 'You\'re out of your mind. ...Thank you.']], [], [bond(a, me, { trust: 12, attachment: 12 }), ambush(a)]),
+      run: node([[a, 'Wait! WAIT FOR ME!']], [], [bond(a, me, { trust: -12, attachment: -4 }), ambush(a)]),
+    },
+  }) },
+];
+
+/** A day's worth of scenes without Claude. `group` is everybody who travels with the player. */
+export function plotsFor(rng: Rng, everybody: Mind[], names: (id: string) => string, player: string, places: EventPlace[], day: number, group: string[] = []): GameEvent[] {
+  const minds = group.length ? everybody.filter((m) => !group.includes(m.id)) : everybody;
   const out: GameEvent[] = [];
   if (!places.length) return out;
   // It gets worse: nothing deadly on the first day, and more of it every day after that, mostly later in the day.
   const grim = day < 2 ? 0 : day < 3 ? 1 : day < 5 ? 2 : 3;
   const plots = [...rng.shuffle(PLOTS.filter((p) => p.grim)).slice(0, grim), ...rng.shuffle(PLOTS.filter((p) => !p.grim)).slice(0, 4 - grim)];
+  if (group.length) {
+    // Two or three of them happen to the whole group.
+    const many = rng.int(2, 3);
+    plots.length = 5 - many;
+    const fits = rng.shuffle(GROUP_PLOTS.filter((p) => group.length >= p.least && (!p.other || minds.length) && (!p.grim || day > 1)));
+    // Different people each time, and nobody who would rather attack than talk, as far as there is a choice.
+    const calm = rng.shuffle([...minds]).sort((x, y) => Number(x.bonds[player]?.relation === 'hostile') - Number(y.bonds[player]?.relation === 'hostile'));
+    for (let i = 0; i < many; i++) {
+      const within = !minds.length || rng.chance(WITHIN);
+      const at = Math.max(0, fits.findIndex((p) => !p.other === within));
+      const [p] = fits.splice(at, 1);
+      if (!p) break;
+      const order = rng.shuffle([...group]);
+      const other = p.other ? calm[i % calm.length].id : '';
+      out.push({ ...p.write(order, names, player, other), place: rng.pick(places), from: p.grim ? (day < 5 ? 840 : 660) : 0, until: 1440, cast: [...order, ...(other ? [other] : [])], group: [...group], ...(p.grim ? { finds: true } : {}) });
+    }
+  }
   for (const p of plots) {
     // People who can't stand each other settle scores, and everyone else does the talking.
     let cast = rng.shuffle([...minds]).slice(0, p.cast).map((m) => m.id);
@@ -169,13 +306,14 @@ export function plotsFor(rng: Rng, minds: Mind[], names: (id: string) => string,
 
 /** Where everyone stands: in a small ring, somewhere open that the player can see. Null when there is no room. */
 export function stageAt(from: Vec, n: number, open: (p: Vec) => boolean, clear: (a: Vec, b: Vec) => boolean, turn: number): { middle: Vec; spots: Vec[] } | null {
-  for (const far of [190, 230, 160, 280]) {
+  const ring = Math.max(62, n * 15); // room for everybody
+  for (const far of [190, 230, 160, 280].map((d) => d + ring - 62)) {
     for (let k = 0; k < 16; k++) {
       const a = turn + (k * Math.PI) / 8;
       const middle = { x: from.x + Math.cos(a) * far, y: from.y + Math.sin(a) * far };
       const spots = n === 1 ? [middle] : Array.from({ length: n }, (_, i) => {
         const b = a + Math.PI / 2 + (i * Math.PI * 2) / n;
-        return { x: middle.x + Math.cos(b) * 62, y: middle.y + Math.sin(b) * 62 };
+        return { x: middle.x + Math.cos(b) * ring, y: middle.y + Math.sin(b) * ring };
       });
       if (open(middle) && clear(from, middle) && spots.every((s) => open(s) && clear(middle, s))) return { middle, spots };
     }

@@ -4,7 +4,7 @@ import { BIOMES } from '../world/biomes.ts';
 import type { ZoneEnv } from '../world/env.ts';
 import type { Overworld } from '../world/overworld.ts';
 import type { Rng } from '../world/rng.ts';
-import type { EventPlace, LoreNote } from './mind.ts';
+import type { EventPlace, LoreNote, Mind } from './mind.ts';
 
 const BUILT_IN: [string, string][] = [
   ['Surveyor\'s logbook', 'Third week. The instruments agree with each other, which is the worst part.\n\nI paced out the snowfield again. Forty steps from the last drift to the first dune. I stood with one boot in each and my left foot went numb while my right foot burned.\n\nHalvard says the land was never like this, that somebody put it together from pieces. He laughed when he said it. He hasn\'t laughed since we found the seam.'],
@@ -20,7 +20,35 @@ const BUILT_IN: [string, string][] = [
 ];
 
 export const builtInNotes = (rng: Rng): LoreNote[] =>
-  rng.shuffle([...BUILT_IN]).map(([title, text]) => ({ title, text, place: null, x: null, y: null, read: false }));
+  rng.shuffle([...BUILT_IN]).map(([title, text]) => ({ title, text, place: null, x: null, y: null, read: false, by: null, from: null }));
+
+/** What a contestant might leave behind, from what they really went through. For the days without Claude. */
+export function diary(m: Mind, day: number, name: (id: string) => string, rng: Rng): LoreNote | null {
+  const lost = m.dead.find((id) => m.past.some((n) => n.day === day - 1 && n.text.includes(name(id))));
+  const [worst, bond] = Object.entries(m.bonds).sort((a, b) => b[1].guilt + b[1].aggression - a[1].guilt - a[1].aggression)[0] ?? [];
+  const [best, close] = Object.entries(m.bonds).sort((a, b) => b[1].trust + b[1].attachment - a[1].trust - a[1].attachment)[0] ?? [];
+  const said = [
+    ...(lost ? [`${name(lost)} is dead.${m.cases.some((c) => c.victim === lost) ? ` Somebody killed them with a ${m.cases.find((c) => c.victim === lost)!.weapon}. That was a person, not one of those creatures.` : ' I keep thinking that it could have been me.'}`] : []),
+    ...(worst && bond && bond.guilt + bond.aggression >= 50 ? [`If you meet ${name(worst)}, be careful. I have my reasons.`] : []),
+    ...(best && close && close.trust >= 60 ? [`${name(best)} has been good to me. If you find this and I'm gone, tell them I meant to come back.`] : []),
+    ...(m.met.length ? [rng.pick([`I have seen a ${m.met[m.met.length - 1]} here. A real one. Nobody at home would believe me.`, `There was a ${m.met[m.met.length - 1]}. I ran until I couldn't breathe anymore. If you hear one, don't stop to look.`, `Everybody talks about each other, and nobody talks about the ${m.met[m.met.length - 1]} I saw. I can't be the only one.`])] : []),
+  ].slice(0, 3);
+  if (!said.length) return null;
+  const open = rng.pick([`My name is ${name(m.id)}. I'm writing this down in case nobody sees me again.`, `This is ${name(m.id)}, on the night after day ${day - 1}. I can't sleep.`, `If you found this, you're still alive. That's good. I'm ${name(m.id)}.`, `Day ${day - 1} is over, and I'm still here. ${name(m.id)}, in case the name matters to anybody.`]);
+  return { title: `${name(m.id)}'s note, day ${day - 1}`, text: [open, ...said].join('\n\n'), place: null, x: null, y: null, read: false, by: m.id, from: { x: Math.round(m.x), y: Math.round(m.y) } };
+}
+
+/** Somewhere a short walk from where they were. */
+export function spotNear(rng: Rng, over: Overworld, env: ZoneEnv, from: Vec, others: Vec[]): Vec | null {
+  for (let i = 0; i < 120; i++) {
+    const a = rng.next() * Math.PI * 2;
+    const r = rng.range(90, 200 + i * 5);
+    const p = { x: Math.round(from.x + Math.cos(a) * r), y: Math.round(from.y + Math.sin(a) * r) };
+    const biome = over.hexes.at(p.x, p.y)?.biome;
+    if (biome && biome !== 'white' && env.standable(p.x, p.y) && env.depth(p.x, p.y) === 0 && env.clear(from, p) && [...over.portals, ...others].every((q) => Math.hypot(q.x - p.x, q.y - p.y) > 70)) return p;
+  }
+  return null;
+}
 
 /** A spot at a kind of place that can be walked to. Supplies always can, so in the open a note lies near some. */
 export function noteSpot(rng: Rng, over: Overworld, env: ZoneEnv, place: EventPlace, others: Vec[]): Vec | null {

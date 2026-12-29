@@ -114,10 +114,19 @@ export class ZoneEnv implements Env {
     if (this.zone.walk && this.room(f.x, f.y) < RADIUS) this.intoWalk(f);
     if (this.over && f.team !== 0 && !f.fixed && !f.unbound) {
       // Nothing living follows you out of the map, and nothing wants to go into the white.
-      const hex = this.over.hexes.at(f.x, f.y);
-      if (!hex || (hex.biome === 'white' && this.over.hexes.at(px, py)?.biome !== 'white')) {
-        f.x = px;
-        f.y = py;
+      const { hexes } = this.over;
+      const barred = (x: number, y: number) => {
+        const hex = hexes.at(x, y);
+        return !hex || (hex.biome === 'white' && hexes.at(px, py)?.biome !== 'white');
+      };
+      if (barred(f.x, f.y)) {
+        // Slide along the border if one direction still works.
+        if (!barred(f.x, py)) f.y = py;
+        else if (!barred(px, f.y)) f.x = px;
+        else {
+          f.x = px;
+          f.y = py;
+        }
       }
     }
     if (this.over && f.team !== 0 && !f.fixed && f.species !== 'contestant') {
