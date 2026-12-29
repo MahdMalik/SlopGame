@@ -30,11 +30,11 @@ export function natureOf(c: Character, seed: number): Nature {
 }
 
 const TIMID_LINES: Partial<Mind['lines']> = {
-  ignore: 'N-no. I\'m not going near that.', provoked: 'Ow! W-what did I do?!', betrayed: 'You said you were my friend!', expected: 'I knew it. I knew it, I knew it!',
+  ignore: 'N-no. I\'m not going near that.', away: 'N-no! Leave me alone!', provoked: 'Ow! W-what did I do?!', betrayed: 'You said you were my friend!', expected: 'I knew it. I knew it, I knew it!',
   hero: 'P-please stop! Both of you!', assist: 'I\'m coming! Oh no, I\'m coming!', hurt: 'Please, I don\'t want to die!',
 };
 const BOLD_LINES: Partial<Mind['lines']> = {
-  provoked: 'Oh, you picked the wrong one.', betrayed: 'You. Of all people, YOU.', expected: 'Finally showing your true face.', hero: 'Break it up! NOW!', assist: 'Need a hand? You\'ve got one!', hurt: 'Is that\u2026 all you\'ve got?',
+  away: 'Back off. I mean it.', provoked: 'Oh, you picked the wrong one.', betrayed: 'You. Of all people, YOU.', expected: 'Finally showing your true face.', hero: 'Break it up! NOW!', assist: 'Need a hand? You\'ve got one!', hurt: 'Is that\u2026 all you\'ve got?',
 };
 
 export const step = (goal: Step['do'], more: Partial<Step> = {}): Step =>
@@ -48,13 +48,14 @@ export function smallTalk(m: Mind, player: string, day = 1, pick: (list: string[
     ally: 'Good, you\'re still standing. What do you need?', friendly: 'Oh, it\'s you. Everything alright?',
     neutral: lost ? pick(['Wait. Are you real? Do you know where we are?', 'Hey. Stop there. Did you wake up here too?', 'That\'s close enough. I don\'t know you, and I don\'t know this place.']) : 'That\'s close enough. What do you want?', hostile: 'You\'ve got some nerve talking to me.',
   }[relation];
+  // Two things to talk about a day. A murder is always one of them.
+  const topics = pick(m.cases.length ? ['news feelings', 'news home'] : ['feelings home', 'feelings news', 'home news']);
   return {
     start: { says: opening, options: [
       { say: 'How are you holding up?', to: 'feelings', effect: { attachment: 8, trust: 6 }, act: null, found: null },
       { say: lost ? 'What\'s the last thing you remember?' : 'What do you miss most?', to: 'home', effect: { attachment: 6, trust: 4 }, act: null, found: null },
       { say: 'Seen anything strange?', to: 'news', effect: { trust: 3 }, act: null, found: null },
-      { say: 'You look like an easy target.', to: 'threat', effect: { trust: -25, aggression: 20 }, act: null, found: null },
-    ] },
+    ].filter((o) => topics.includes(o.to)) },
     home: { says: lost
       ? pick(['Brushing my teeth. Then grass, a lot of strangers, and somebody going on about a battle royale. That\'s it.', 'Falling asleep on the couch with the TV on. I had plans today. Normal, boring plans.', 'Waiting for the bus. I blinked, and there was no bus. No street, either.', 'Dinner with my family. They must be out of their minds by now.'])
       : pick(['Being bored. I\'d give anything to be bored again.', 'My own bed. And a sky that looks right.', 'My sister\'s awful singing. I keep thinking I hear it.', 'People who don\'t look at me like I\'m about to stab them.']), options: [
@@ -83,10 +84,6 @@ export function smallTalk(m: Mind, player: string, day = 1, pick: (list: string[
       { say: 'And you\'re next.', to: null, effect: { guilt: 60, aggression: 60 }, act: 'fight', found: null },
     ] },
     thanks: { says: 'You\'d share that? I won\'t forget it.', options: [{ say: 'Take care.', to: null, effect: {}, act: 'leave', found: null }] },
-    threat: { says: 'Say that again and one of us doesn\'t walk away.', options: [
-      { say: 'I was joking.', to: null, effect: { trust: 4, aggression: -5 }, act: null, found: null },
-      { say: 'Then let\'s find out.', to: null, effect: { aggression: 60 }, act: 'fight', found: null },
-    ] },
   };
 }
 
@@ -119,8 +116,8 @@ export function opener(m: Mind, about: Step['about'], day = 1, key: { has: boole
         { say: 'Here, take it. Go and open the tower.', to: 'thanks', effect: { attachment: 22, trust: 25 }, act: 'give_key', found: null },
         { say: 'Let\'s get into the tower together.', to: 'together', effect: { attachment: 10, trust: 12 }, act: 'ally', found: null },
         key.known
-          ? { say: 'What key? I don\'t have any key.', to: 'liar', effect: { trust: -18, aggression: 12 }, act: null, found: null }
-          : { say: 'No, I haven\'t seen it.', to: null, effect: { trust: 2 }, act: null, found: null },
+          ? { say: 'What key? I don\'t have any key.', to: 'liar', effect: { trust: -18, aggression: 12 }, act: null, found: null, lie: true }
+          : { say: 'No, I haven\'t seen it.', to: null, effect: { trust: 2 }, act: null, found: null, ...(key.has ? { lie: true as const } : {}) },
         ...(key.has ? [{ say: 'I have it, and I\'m keeping it.', to: 'mine', effect: { trust: -8, aggression: 14 }, act: null, found: null }] : []),
       ] },
       thanks: { says: 'You\'re just giving it to me? I\'ll open it. For everyone. I promise.', options: [{ say: 'Hurry.', to: null, effect: {}, act: 'leave', found: null }] },
@@ -152,7 +149,7 @@ export function instinct(m: Mind, who: Character, seed: number, day: number, pla
   const nature = natureOf(who, seed);
   const rng = new Rng(seed, `day:${day}:${m.id}`);
   if (!m.asked) m.curiosity = nature.curiosity;
-  if (m.planned === 0) m.breaks = nature.breaks;
+  if (m.planned === 0 && !m.set) m.breaks = nature.breaks;
   for (const b of Object.values(m.bonds)) {
     // The longer this goes on, the closer some of them get to snapping.
     if (day > 2) nudge(b, { aggression: (nature.snap / 100) * (b.relation === 'ally' ? 3 : 9) + (m.mind < 40 ? 5 : 0), attachment: b.relation === 'ally' ? 4 : 0 });
@@ -182,5 +179,5 @@ export function instinct(m: Mind, who: Character, seed: number, day: number, pla
   m.step = 0;
   m.talk = smallTalk(m, player, day, (l) => rng.pick(l));
   m.musings = [];
-  if (m.planned === 0) m.lines = { ...LINES, ...(nature.nerve < 40 ? TIMID_LINES : nature.nerve > 65 ? BOLD_LINES : {}) };
+  if (m.planned === 0 && !m.set) m.lines = { ...LINES, ...(nature.nerve < 40 ? TIMID_LINES : nature.nerve > 65 ? BOLD_LINES : {}) };
 }

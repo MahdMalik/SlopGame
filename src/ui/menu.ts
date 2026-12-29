@@ -4,6 +4,7 @@ import { clockText, newCharacter, newConfig, newId, newOutsider, SPECTATOR } fro
 import type { Config, Save } from '../data/types.ts';
 import { button, h, show } from './dom.ts';
 import { controlsView } from './controls.ts';
+import { endingView } from './ending.ts';
 import { editConfig } from './editor.ts';
 import { exportButton, importButton } from './files.ts';
 
@@ -129,6 +130,9 @@ async function loadGame() {
           h('p', { class: 'dim' }, `Saved ${new Date(s.updatedAt).toLocaleString()}`)),
         h('div', { class: 'actions' },
           button('Load', () => startGame(s), 'primary'),
+          s.ending && button('Read the ending', () => {
+            show(endingView({ ending: s.ending!, config: s.config, player: s.playerId, changed: () => void put('saves', s), buttons: () => [button('Back', () => void loadGame())] }));
+          }),
           exportButton('save', s),
           button('Delete', () => confirmDelete(s.name, 'saves', s.id, loadGame), 'danger')));
     }),

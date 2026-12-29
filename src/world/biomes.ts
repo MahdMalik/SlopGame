@@ -8,7 +8,7 @@ export const BIOME_IDS = Object.keys(BIOMES) as BiomeId[];
 /** Places with music of their own. Without a track they keep the music of the biome they are in. */
 export const PLACES = {
   tower: 'Tower', castle: 'Castle', dungeon: 'Castle dungeon', caverns: 'Ice caverns', tunnels: 'Underground tunnels', pyramid: 'Pyramid',
-  home: 'Ordinary house (safe)', bar: 'Bar (safe)', oasis: 'Oasis (safe)', depths: 'The depths',
+  home: 'Ordinary house (safe)', bar: 'Bar (safe)', oasis: 'Oasis (safe)', depths: 'The depths', dream: 'Night dream on the tower',
 } as const;
 export type PlaceId = keyof typeof PLACES;
 export type MusicId = BiomeId | PlaceId;

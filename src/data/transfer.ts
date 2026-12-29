@@ -5,6 +5,7 @@ import { FOOD_IDS, emptyBag } from '../sim/survival.ts';
 import type { Bag, Vitals } from '../sim/survival.ts';
 import { MAX_CRATERS } from '../world/doom.ts';
 import { INFECTION_TIME } from '../sim/world.ts';
+import { readEnding } from '../minds/ending.ts';
 import { CROSSINGS, MAX_BIOMES, MIN_BIOMES, MUSIC_IDS, defaultWorld, halve } from '../world/biomes.ts';
 import type { WorldOptions } from '../world/biomes.ts';
 import type { Slot } from '../sim/world.ts';
@@ -167,9 +168,10 @@ function save(v: unknown): Save {
   const now = snapshot(s.now, people, playerId);
   const dayStart = snapshot(s.dayStart, people, playerId);
   if (!now !== !dayStart) fail('part of the progress is missing');
+  const ending = readEnding(s.ending, people);
   return {
     id: newId(), name: name(s.name, 60, 'the save has no name'), config: cfg, playerId,
-    seed: num(s.seed, 0, 2 ** 32, 'the world seed is wrong'), seenIntro: s.seenIntro === true, now, dayStart, startItems: s.startItems !== false, spawner: s.spawner === true, updatedAt: 0,
+    seed: num(s.seed, 0, 2 ** 32, 'the world seed is wrong'), seenIntro: s.seenIntro === true, now, dayStart, startItems: s.startItems !== false, spawner: s.spawner === true, ...(ending ? { ending } : {}), updatedAt: 0,
   };
 }
 

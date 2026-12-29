@@ -17,7 +17,9 @@ export class Music {
   }
 
   play(biome: BiomeId | null, place: PlaceId | null) {
-    this.current = ((place && this.tracks[place]) ?? (biome && this.tracks[biome]))?.id ?? null;
+    // The dream borrows the tower's track, but never the music of the land below.
+    const track = place === 'dream' ? this.tracks.dream ?? this.tracks.tower : (place && this.tracks[place]) ?? (biome && this.tracks[biome]);
+    this.current = track?.id ?? null;
     if (this.current && !this.players.has(this.current)) void this.load(this.current);
   }
 

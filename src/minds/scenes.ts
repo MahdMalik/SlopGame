@@ -4,7 +4,7 @@ import type { BiomeId } from '../world/biomes.ts';
 import type { Bond, Choice, Mind, Talk } from './mind.ts';
 
 /** Where a conversation opens when it isn't an ordinary one. Claude writes these as extra nodes with the same names. */
-export const SCENES = ['first_creature', 'attacking', 'attacked', 'you_attacked', 'attacking_you', 'stepping_in'] as const;
+export const SCENES = ['first_creature', 'attacking', 'attacked', 'you_attacked', 'attacking_you', 'stepping_in', 'after_fight', 'scared_off'] as const;
 export type SceneId = (typeof SCENES)[number];
 
 const say = (text: string, to: string | null = null, effect: Choice['effect'] = {}, more: Partial<Choice> = {}): Choice => ({ say: text, to, effect, act: null, found: null, ...more });
@@ -57,6 +57,30 @@ export function sceneOf(id: SceneId, nerve: number, why?: Bond): Talk {
       good: { says: 'Thank you. There\'s enough death in this place without us helping.', options: [say('Yeah.')] },
       why: { says: 'Maybe. You still don\'t get to decide that.', options: [say('Alright. I\'ll stop.', 'good', {}, { act: 'back_down', found: null }), say('Watch me.')] },
       next: { says: 'Then I guess I\'m next.', options: [say('So be it.')] },
+    };
+  }
+  if (id === 'scared_off') {
+    return {
+      scared_off: { says: timid ? 'N-no! Don\'t come any closer! Please!' : 'That\'s far enough. I heard you the first time. What more do you want?', options: [
+        say('I went too far. I\'m sorry.', 'forgiven', {}, { act: 'make_up', found: 'never' }),
+        say('I only want to talk.', 'talk'),
+        say('Keep running.', null, { trust: -8, aggression: 6 }),
+      ] },
+      forgiven: { says: 'You scared me half to death. \u2026Fine. But I\'m keeping my distance.', options: [say('That\'s fair.', null, { trust: 3 })] },
+      never: { says: timid ? 'You\'re sorry? You were going to kill me!' : 'Sorry? You looked me in the eye and meant every word.', options: [say('(Let them go)')] },
+      talk: { says: 'We\'re done talking.', options: [say('(Let them go)')] },
+    };
+  }
+  if (id === 'after_fight') {
+    return {
+      after_fight: { says: timid ? 'Are you\u2026 are we done? Please say we\'re done.' : 'Hands where I can see them. I haven\'t forgotten what just happened.', options: [
+        say('I don\'t want to fight anymore. Truce?', 'forgiven', {}, { act: 'make_up', found: 'never' }),
+        say('You\'d do the same to me.', 'same'),
+        say('This isn\'t over.', null, { trust: -10, aggression: 12 }),
+      ] },
+      forgiven: { says: 'Truce. Break it, and there won\'t be a second one.', options: [say('Understood.', null, { trust: 4 })] },
+      never: { says: 'I\'m still bleeding, and you want to shake hands? No. Get out of my sight.', options: [say('(Leave)')] },
+      same: { says: 'Maybe. That doesn\'t mean I have to stand here and chat about it.', options: [say('(Leave)')] },
     };
   }
   if (id === 'attacking') {

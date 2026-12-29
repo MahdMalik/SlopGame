@@ -6,6 +6,7 @@ import { emptyBag, freshVitals } from '../sim/survival.ts';
 import type { Bag, Vitals } from '../sim/survival.ts';
 import type { WorldOptions } from '../world/biomes.ts';
 import type { SocietyState } from '../minds/mind.ts';
+import type { Ending } from '../minds/ending.ts';
 
 export const MAX_CONTESTANTS = 20;
 export const SPECTATOR = 'spectator'; // the player id of a game you only watch
@@ -129,6 +130,7 @@ export interface Save {
   dayStart: Snapshot | null; // where dying sends you
   startItems?: boolean; // the ring of test items around the start. Older saves don't have this, and do have the items
   spawner?: boolean; // the enemy spawner for testing
+  ending?: Ending; // the last ending you reached
   updatedAt: number;
 }
 

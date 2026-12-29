@@ -82,7 +82,7 @@ textarea { resize: vertical; }
 .controls footer { padding-bottom: 16px; }
 .keys { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr); gap: 6px 12px; align-items: center; }
 .keys button { padding: 6px 8px; }
-.overlay.scroll { place-content: start center; overflow-y: auto; background: var(--bg); }
+.overlay.scroll { position: fixed; place-content: start center; overflow-y: auto; background: var(--bg); }
 .overlay.scroll .controls { width: min(720px, 100vw - 48px); }
 .overlay.scroll button { width: auto; }
 .music { display: grid; gap: 8px; }
@@ -147,3 +147,27 @@ canvas.dream { filter: saturate(0.45) hue-rotate(35deg) brightness(0.85) contras
 .watch i { display: block; height: 2px; background: #c8473a; }
 .watch .sanity { background: #b58ad6; }
 .watch .mad b { color: #d08af0; }
+.ending { width: min(820px, 100vw - 48px); display: grid; gap: 16px; text-align: left; padding-bottom: 40px; }
+.ending h1 { font-size: 40px; }
+.ending h2 { font-size: 24px; margin-top: 12px; }
+.ending h3 { margin: 0; font-size: 17px; }
+.ending .whole { white-space: pre-line; font: 18px/1.6 Georgia, serif; border-left: 3px solid var(--accent); padding-left: 16px; }
+.fates { display: grid; gap: 10px; }
+.fates article { display: flex; gap: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; }
+.fates article > div { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; align-content: start; }
+.fates img { width: 56px; height: 56px; object-fit: contain; flex: none; }
+.fates .gone img { filter: grayscale(1) brightness(0.6); }
+.fates p { white-space: pre-line; }
+.timeline { display: grid; gap: 10px; }
+.timeline ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.timeline li { display: grid; grid-template-columns: 78px 130px minmax(0, 1fr); gap: 10px; border-left: 3px solid var(--line); padding: 3px 10px; }
+.timeline time { color: var(--dim); font-size: 14px; }
+.timeline b { font-size: 14px; }
+.timeline i { color: var(--accent); font-size: 13px; margin-left: 8px; white-space: nowrap; }
+.timeline .kill, .timeline .death { border-color: var(--danger); }
+.timeline .betrayal b, .timeline .lie b, .timeline .blame b { color: var(--accent); }
+.timeline .breakdown b { color: #d08af0; }
+.timeline .bond b, .timeline .peace b { color: #9fd3a4; }
+@media (max-width: 560px) { .timeline li { grid-template-columns: 70px minmax(0, 1fr); } .timeline li span { grid-column: 1 / -1; } }
+.volume { width: 240px; text-align: left; }
+.volume input { padding: 0; }

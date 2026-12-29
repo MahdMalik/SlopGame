@@ -22,7 +22,7 @@ export const WHYS = ['justice', 'game', 'grudge'] as const;
 export const TOPICS = ['murder', 'item', 'ally', 'pester', 'key'] as const;
 export const SUPPLIES = ['weapon', 'food', 'water', 'lowest'] as const;
 export const OUTCOMES = ['accept', 'refuse', 'accept_fight', 'refuse_fight'] as const;
-export const ACTS = ['ally', 'give_food', 'search', 'fight', 'leave', 'stand_down', 'side', 'give_key', 'calm', 'scare', 'back_down'] as const;
+export const ACTS = ['ally', 'give_food', 'search', 'fight', 'leave', 'stand_down', 'side', 'give_key', 'calm', 'scare', 'back_down', 'make_up'] as const;
 export type Act = (typeof ACTS)[number];
 
 export interface Choice {
@@ -32,6 +32,7 @@ export interface Choice {
   act: Act | null;
   needs?: Partial<Record<Bar, number>>; // what it takes to calm them down: at least this much attachment and trust, at most this much guilt and aggression
   found: string | null; // where a search leads if you carry a murder weapon, or where asking for something leads if they refuse
+  lie?: true; // the player knows better. Only the built-in talks can tell
 }
 export interface TalkNode { says: string; options: Choice[] }
 /** A conversation. It opens at the node called "start". */
@@ -58,6 +59,7 @@ export const LINES = {
   creature: 'What IS that thing?!', busy: 'A bit busy right now!',
   betrayed: 'You?! I trusted you!', provoked: 'What did I ever do to you?!', expected: 'I knew you\'d try this.', hurt: 'Stop\u2026 please\u2026',
   hero: 'Stop it! Both of you!', assist: 'Hang on, I\'ve got you!',
+  away: 'Stay away from me!', done: 'I\'ve got nothing else to say today.', key_dodge: 'Why do you want to know that?', key_unknown: 'No idea. I wish I knew.',
 } as const;
 export type LineId = keyof typeof LINES;
 
@@ -67,6 +69,14 @@ export interface Sighting extends Vec { t: number } // t counts minutes since da
 /** What somebody does when their mind gives out: attack everything, run off the map, or take their own life. */
 export const BREAKS = ['rampage', 'run', 'end'] as const;
 export type Break = (typeof BREAKS)[number];
+
+/** How a fight with the player ended: they were scared off, they made a deal, or it just stopped. */
+export const AFTERS = ['scared', 'truce', 'fight'] as const;
+export interface After { how: (typeof AFTERS)[number]; tried: boolean } // tried: the player has already asked for forgiveness
+
+export const LOG_KINDS = ['kill', 'death', 'betrayal', 'breakdown', 'lie', 'blame', 'plot', 'fight', 'bond', 'peace', 'key', 'event'] as const;
+/** Something that really happened, whoever knows about it. `who` starts with the one who did it. */
+export interface Entry { day: number; at: number; kind: (typeof LOG_KINDS)[number]; text: string; who: string[]; seen: boolean }
 
 export interface Mind {
   id: string;
@@ -79,6 +89,10 @@ export interface Mind {
   /** How likely they are to look into a body they come across. */
   curiosity: number;
   asked: boolean; // Claude has decided the curiosity
+  set: boolean; // Claude has written everything that stays the same all game
+  scenes: Talk; // what they say when something is going on. Opens at the names in SCENES
+  spent: string[]; // what the player has already brought up today
+  after: After | null; // there was a fight with the player today, and they haven't forgotten
   /** How likely they are to step in when they see a fight. Set anew every day. */
   hero: number;
   breaks: Break; // what would happen if their mind reached zero
@@ -151,9 +165,11 @@ export interface SocietyState {
   ask: boolean; // offer the prompt every morning
   events: GameEvent[]; // what can still happen today
   eventsDay: number; // the last day Claude wrote them
+  told: string[]; // every event Claude has written so far, so it doesn't write the same one twice
   alive: number | null; // how many were left last night. Everybody hears it in the dream
   notes: LoreNote[];
   lore: boolean; // Claude wrote them
+  log: Entry[]; // the whole truth, for when the game is over
 }
 
 /** How many people they think are alive who can't be, going by the number in the dream. */
@@ -244,6 +260,19 @@ export function readTalk(v: unknown, complain: Complain = () => {}, limit = 60):
   }
   return { ...talk };
 }
+
+/** Scenes that open at their own names, so there is no "start". */
+export function readScenes(v: unknown, complain: Complain = () => {}, limit = 60): Talk {
+  if (!isObj(v)) return {};
+  const { start: _, ...rest } = readTalk({ ...v, start: { says: '-', options: [] } }, complain, limit) ?? {};
+  return rest;
+}
+
+export const readLog = (v: unknown): Entry[] => list(v, 600).filter(isObj).flatMap((e) => {
+  const kind = oneOf(e.kind, LOG_KINDS);
+  const said = text(e.text, 600);
+  return kind && said ? [{ day: Math.round(num(e.day, 1, 999, 1)), at: num(e.at, 0, 1440, 480), kind, text: said, who: list(e.who, 6).filter((x): x is string => typeof x === 'string'), seen: e.seen === true }] : [];
+});
 
 /** Null when the step makes no sense. `clock` reads the time it ends. */
 export function readStep(v: unknown, who: Who, clock: (v: unknown) => number | null, complain: Complain = () => {}, limit = 60): Step | null {
@@ -359,7 +388,8 @@ export function readSociety(v: unknown, ids: string[], player: string | null = n
     return [{
       id, x: position(m.x), y: position(m.y), inside: text(m.inside, 60) || null, hp: num(m.hp, 1, 100, 100),
       food: num(m.food, 0, 100, 100), water: num(m.water, 0, 100, 100), mind: num(m.mind, 0, 100, 100), foods: Math.round(num(m.foods, 0, 99, 0)), slots: readSlots(m.slots),
-      curiosity: num(m.curiosity, 0, 100, 50), asked: m.asked === true, hero: num(m.hero, 0, 100, 40),
+      curiosity: num(m.curiosity, 0, 100, 50), asked: m.asked === true, set: m.set === true, scenes: readScenes(m.scenes),
+      spent: list(m.spent, 60).map((x) => text(x, 200)).filter(Boolean), after: isObj(m.after) && oneOf(m.after.how, AFTERS) ? { how: oneOf(m.after.how, AFTERS)!, tried: m.after.tried === true } : null, hero: num(m.hero, 0, 100, 40),
       breaks: oneOf(m.breaks, BREAKS) ?? 'run', mad: oneOf(m.mad, BREAKS),
       bonds: Object.fromEntries(entries(m.bonds, 30).flatMap(([k, b]) => { const bond = readBond(b); return who(k) && k !== id && bond ? [[k, bond]] : []; })),
       dead: people(m.dead), cases: casesOf(m.cases, who),
@@ -378,7 +408,7 @@ export function readSociety(v: unknown, ids: string[], player: string | null = n
     }),
     stains: people(v.stains), cases: casesOf(v.cases, who), key: who(v.key), tower: v.tower === true, ask: v.ask !== false,
     events: list(v.events, 12).map((e) => readEvent(e, who, minutes, player)).filter((e): e is GameEvent => !!e),
-    eventsDay: num(v.eventsDay, 0, 999, 0), alive: typeof v.alive === 'number' ? Math.round(num(v.alive, 0, 20, 0)) : null,
-    notes: list(v.notes, 40).flatMap((n) => readNotes([n])), lore: v.lore === true,
+    eventsDay: num(v.eventsDay, 0, 999, 0), told: list(v.told, 80).map((x) => text(x, 400)).filter(Boolean), alive: typeof v.alive === 'number' ? Math.round(num(v.alive, 0, 20, 0)) : null,
+    notes: list(v.notes, 40).flatMap((n) => readNotes([n])), lore: v.lore === true, log: readLog(v.log),
   };
 }

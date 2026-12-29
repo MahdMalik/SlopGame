@@ -4,7 +4,8 @@ import { fromFile, toFile } from '../src/data/transfer.ts';
 import { CLOCK, DAY_SECONDS, SPECTATOR, freshStory, newCharacter, newConfig } from '../src/data/types.ts';
 import type { Config, Save } from '../src/data/types.ts';
 import { instinct, natureOf, opener } from '../src/minds/instinct.ts';
-import { applyReply, readReply, waiting, writeLetter } from '../src/minds/letter.ts';
+import { applyReply, applySetup, readReply, readSetup, unset, waiting, writeLetter, writeSetup } from '../src/minds/letter.ts';
+import { makeEnding, readEnding, readEpilogue } from '../src/minds/ending.ts';
 import { nudge, readEvent, readSociety, readTalk, stranger, willing } from '../src/minds/mind.ts';
 import type { GameEvent, Mind, Step } from '../src/minds/mind.ts';
 import { step } from '../src/minds/instinct.ts';
@@ -395,7 +396,7 @@ test('notes lie where people can walk, and Claude writes them once', () => {
   const { state } = v.soc;
   assert.equal(state.notes.length, 10);
   const places = placesOf(over, false);
-  const prompt = writeLetter(state, v.config, 'p1', 1, undefined, places);
+  const prompt = writeSetup(state, v.config, 'p1', undefined, places);
   assert.match(prompt, /8 to 15 notes/);
   state.notes[0].read = true;
   const kept = state.notes[0].title;
@@ -410,8 +411,32 @@ test('notes lie where people can walk, and Claude writes them once', () => {
     assert.ok(v.env.standable(n.x!, n.y!) && over.hexes.at(n.x!, n.y!)?.biome !== 'white');
     if (n.place) assert.ok(isAt(over, n.place, { x: n.x!, y: n.y! }) || over.hexes.at(n.x!, n.y!)?.biome === n.place, `${n.title} is at ${n.place}`);
   }
-  assert.doesNotMatch(writeLetter(state, v.config, 'p1', 2, undefined, places), /8 to 15 notes/);
+  assert.doesNotMatch(writeSetup(state, v.config, 'p1', undefined, places), /8 to 15 notes/);
   assert.deepEqual(readSociety(JSON.parse(JSON.stringify(state)), ['p1', 'p2', 'p3', 'p4'])!.notes, state.notes);
+});
+
+test('events are asked for every day without repeating old ones, and notes only in the setup', () => {
+  const v = village(4);
+  const { state } = v.soc;
+  const places = placesOf(over, false);
+  const letter = (d: number) => writeLetter(state, v.config, 'p1', d, undefined, places);
+  const event = (title: string) => ({ title, memory: `${title} happened.`, place: 'grass', cast: ['c2', 'c3'], scene: { start: { lines: [['c2', 'Hello.']] } } });
+  const answer = (d: number, title: string) => applyReply(state, readReply(JSON.stringify({
+    day: d, events: [event(title)], notes: [{ title: 'N', text: 'It rained.', place: 'grass' }], characters: { c2: day({}), c3: day({}) },
+  }), state, v.config, d, 'p1'), d);
+  assert.match(letter(1), /4 or 5 events/);
+  assert.doesNotMatch(letter(1), /already wrote/);
+  answer(1, 'The lost shoe');
+  assert.doesNotMatch(letter(1), /4 or 5 events/, 'a second prompt on the same day does not need them');
+  for (const d of [2, 3]) {
+    assert.match(letter(d), /4 or 5 events/);
+    assert.match(letter(d), /already wrote[^]*Day 1, The lost shoe: The lost shoe happened\./);
+    assert.doesNotMatch(letter(d), /8 to 15 notes|"notes":/);
+    answer(d, `Story ${d}`);
+    assert.deepEqual(state.events.map((e) => e.title), [`Story ${d}`], 'yesterday is gone');
+  }
+  assert.equal(state.notes.length, 1);
+  assert.equal(readSociety(JSON.parse(JSON.stringify(state)), ['p1', 'p2', 'p3', 'p4'])!.told.length, 3);
 });
 
 test('a game that is only watched has no player in it', () => {
@@ -421,7 +446,10 @@ test('a game that is only watched has no player in it', () => {
   const prompt = writeLetter(state, config, null, 1, undefined, placesOf(over, false));
   assert.match(prompt, /NOBODY PLAYS/);
   assert.match(prompt, /4 contestants are alive/);
-  assert.doesNotMatch(prompt, /THE PLAYER, played|4 to 8 events|8 to 15 notes|"talk":\{/);
+  assert.doesNotMatch(prompt, /THE PLAYER, played|4 or 5 events|"talk":\{/);
+  const setup = writeSetup(state, config, null, undefined, placesOf(over, false));
+  assert.doesNotMatch(setup, /8 to 15 notes|you_attacked|scared_off|THE PLAYER, played/);
+  assert.match(setup, /"attacking"/);
   const r = readReply(JSON.stringify({ day: 1, characters: { c1: { plan: [{ do: 'bunker' }] } } }), state, config, 1, null);
   assert.deepEqual(r.problems, []);
   const save: Save = { id: 'i', name: 's', config: { ...config, others: config.others.map((o) => ({ ...o, name: 'Host' })) }, playerId: SPECTATOR, seed: 1, seenIntro: true, now: null, dayStart: null, updatedAt: 0 };
@@ -443,7 +471,7 @@ test('the prompt holds what each contestant knows, and nothing they do not', () 
   const text = writeLetter(v.soc.state, v.config, 'p1', 1);
   assert.match(text, /c1 P1 \(THE PLAYER/);
   assert.match(text, /Trait number 2/);
-  assert.match(text, /"curiosity"/);
+  assert.doesNotMatch(text, /"curiosity"|"breaks"|"lines"|"you_attacked"/, 'what never changes is only asked for once');
   assert.match(text, /FILE named day-1\.json/);
   const p2 = text.slice(text.indexOf('## c2'), text.indexOf('## c3'));
   assert.doesNotMatch(p2, /dead|killed/i, 'p2 has not heard');
@@ -680,13 +708,20 @@ test('asking about the key gets an answer that depends on trust', () => {
   const v = village(4);
   v.quiet();
   v.soc.state.key = 'p2';
+  const { key_unknown: unknown, key_dodge: dodge } = v.m('p2').lines;
   v.m('p2').bonds.p1.trust = 40;
-  assert.match(v.soc.askKey(v.m('p2')).line, /Why would I/);
-  v.m('p2').bonds.p1.trust = 60;
+  assert.equal(v.soc.askKey(v.m('p2')).line, unknown, 'they lie');
+  assert.equal(v.soc.askKey(v.m('p4')).line, unknown, 'which sounds just like the truth');
+  assert.deepEqual(v.soc.state.log.map((e) => [e.kind, e.who[0]]), [['lie', 'p2']]);
+  Object.assign(v.m('p2').bonds.p1, { trust: 70, relation: 'friendly' });
   assert.match(v.soc.askKey(v.m('p2')).line, /I have it/);
   assert.equal(v.soc.state.key, 'p2');
   v.m('p3').holder = 'p2';
+  assert.equal(v.soc.askKey(v.m('p3')).line, dodge, 'strangers get no names');
+  Object.assign(v.m('p3').bonds.p1, { trust: 70, relation: 'friendly' });
   assert.match(v.soc.askKey(v.m('p3')).line, /P2 has it/);
+  v.m('p3').bonds.p2.relation = 'ally';
+  assert.equal(v.soc.askKey(v.m('p3')).line, unknown, 'nobody gives up a friend');
   Object.assign(v.m('p2').bonds.p1, { trust: 80, relation: 'ally' });
   assert.equal(v.soc.askKey(v.m('p2')).gives, true);
   assert.equal(v.soc.state.key, null);
@@ -812,9 +847,8 @@ test('Claude\'s events are asked for, checked, applied and saved', () => {
   const places = placesOf(over, false);
   assert.ok(places.includes('grass') && !places.some((p) => (p as string) === 'white'));
   const prompt = writeLetter(v.soc.state, v.config, 'p1', 1, undefined, places);
-  assert.match(prompt, /4 to 8 events/);
+  assert.match(prompt, /4 or 5 events/);
   assert.match(prompt, /"hero":40/);
-  assert.match(prompt, /"you_attacked"/);
   const good = { title: 'Held up', memory: 'It happened.', place: 'grass', from: '09:00', cast: ['c2', 'c3'], scene };
   const r = readReply(JSON.stringify(reply([good, { ...good, place: 'the moon' }, { ...good, cast: ['c1'] }, { ...good, scene: {} }])), v.soc.state, v.config, 1, 'p1');
   assert.equal(r.events.length, 1);
@@ -825,7 +859,7 @@ test('Claude\'s events are asked for, checked, applied and saved', () => {
   applyReply(v.soc.state, r, 1);
   assert.equal(v.m('p2').hero, 77);
   assert.deepEqual(readSociety(JSON.parse(JSON.stringify(v.soc.state)), ['p1', 'p2', 'p3', 'p4'], 'p1')!.events, JSON.parse(JSON.stringify(v.soc.state.events)));
-  assert.doesNotMatch(writeLetter(v.soc.state, v.config, 'p1', 1, undefined, places), /4 to 8 events/, 'only once a day');
+  assert.doesNotMatch(writeLetter(v.soc.state, v.config, 'p1', 1, undefined, places), /4 or 5 events/, 'only once a day');
   assert.ok(readReply(JSON.stringify({ day: 1, characters: { c2: day({}) } }), v.soc.state, v.config, 1).events.length === 0, 'replies without events still work');
 });
 
@@ -913,6 +947,105 @@ test('the dream tells everyone how many are left, and some go looking for the mi
   const words = dreamLines(3, 7, 2, cast).map((l) => l.text).join(' ');
   assert.match(words, /7 of you are left.*2 fewer/);
   assert.ok(dreamLines(13, 2, 0, cast).every((l) => !l.who), 'by then they are gone');
+});
+
+test('what never changes is written once, and stays', () => {
+  const v = village(4);
+  const { state } = v.soc;
+  const first = writeSetup(state, v.config, 'p1', undefined, placesOf(over, false));
+  for (const part of [/"curiosity"/, /"breaks"/, /"key_unknown"/, /"after_fight"/, /"scared_off"/, /"make_up"/, /named setup\.json/, /exactly these characters: c2, c3, c4\./]) assert.match(first, part);
+  assert.equal(first.match(/^- "attacked"/gm)?.length, 1);
+  const person = { curiosity: 91, breaks: 'end', lines: { away: 'Shoo!' }, scenes: { scared_off: { says: 'No!', options: [{ say: 'Sorry.', act: 'make_up', to: 'ok', refused: 'nope' }] }, ok: { says: 'Fine.', options: [] }, nope: { says: 'Never.', options: [] } } };
+  const r = readSetup(JSON.stringify({ setup: true, notes: [{ title: 'N', text: 'Rain.', place: 'grass' }], characters: { c2: person, c3: { ...person, scenes: 7 }, c1: person } }), state, v.config);
+  assert.deepEqual([Object.keys(r.people), r.problems.length, r.notes.length], [['p2', 'p3'], 2, 1]);
+  applySetup(state, r);
+  assert.deepEqual(unset(state).map((m) => m.id), ['p4']);
+  assert.match(writeSetup(state, v.config, 'p1', undefined, placesOf(over, false)), /exactly these characters: c4\./);
+  // A night and a daily plan leave it alone.
+  v.g.day = 2;
+  v.soc.dawn(SEED);
+  applyReply(state, readReply(JSON.stringify({ day: 2, characters: { c2: { plan: [{ do: 'bunker' }], talk: { start: { says: 'Hi.' } } } } }), state, v.config, 2, 'p1'), 2);
+  const again = readSociety(JSON.parse(JSON.stringify(state)), ['p1', 'p2', 'p3', 'p4'], 'p1')!.minds[0];
+  assert.deepEqual([again.set, again.curiosity, again.breaks, again.lines.away, again.scenes.scared_off.says], [true, 91, 'end', 'Shoo!', 'No!']);
+  assert.equal(v.soc.scene(v.m('p2'), 'scared_off').scared_off.says, 'No!');
+  assert.throws(() => readReply(JSON.stringify({ setup: true, characters: {} }), state, v.config, 2), /personality/);
+  assert.throws(() => readSetup(JSON.stringify({ day: 2, characters: {} }), state, v.config), /plan for a day/);
+});
+
+test('nobody chats as usual after a fight', () => {
+  const start = () => {
+    const v = village(3);
+    v.quiet();
+    Object.assign(v.player, { x: v.m('p2').x + 60, y: v.m('p2').y, weapon: 'shotgun' });
+    v.soc.hurt('p2', 'p1', true, v.m('p2'));
+    return v;
+  };
+  const v = start();
+  assert.equal(v.soc.mood(v.m('p2')).at, 'you_attacked');
+  v.m('p2').hp = 10;
+  assert.equal(v.soc.scare(v.m('p2')), true);
+  assert.equal(v.soc.mood(v.m('p2')).at, 'scared_off');
+  assert.equal(readSociety(JSON.parse(JSON.stringify(v.soc.state)), ['p1', 'p2', 'p3'])!.minds[0].after?.how, 'scared', 'saves remember');
+  v.m('p2').hp = 100;
+  v.run(10);
+  Object.assign(v.player, { x: v.m('p2').x + 60, y: v.m('p2').y });
+  v.run(1);
+  assert.equal(v.soc.doing(v.m('p2')), 'running away', 'coming after them scares them again');
+  assert.equal(v.soc.makeUp(v.m('p2')), false, 'a stranger who threatened them gets nothing');
+  v.m('p2').bonds.p1.attachment = 100;
+  assert.equal(v.soc.makeUp(v.m('p2')), false, 'and only one try');
+  v.g.day = 2;
+  v.g.minutes = 480;
+  v.soc.dawn(SEED);
+  assert.equal(v.m('p2').after, null);
+
+  const w = start();
+  w.m('p2').bonds.p1.attachment = 70;
+  assert.equal(w.soc.calm(w.m('p2'), {}), true);
+  assert.equal(w.soc.mood(w.m('p2')).at, 'after_fight');
+  assert.equal(w.soc.makeUp(w.m('p2')), true);
+  assert.equal(w.soc.mood(w.m('p2')).at, 'start');
+});
+
+test('daily talks are short', () => {
+  for (let seed = 0; seed < 20; seed++) {
+    const m = village(3).m('p2');
+    instinct(m, { ...newCharacter(), id: 'p2' }, seed, 1 + (seed % 4), 'p1', []);
+    assert.equal(m.talk.start.options.length, 2);
+  }
+});
+
+test('the truth comes out at the end', () => {
+  const v = village(5);
+  v.quiet();
+  v.m('p2').bonds.p3.guilt = 80;
+  v.m('p4').bonds.p5.relation = v.m('p5').bonds.p4.relation = 'ally';
+  v.run(6);
+  v.soc.hurt('p5', 'p4', true, v.m('p5'));
+  v.soc.killed('p5', 'p4', 'dagger', v.m('p5'));
+  const { state } = v.soc;
+  assert.deepEqual(state.log.map((e) => [e.kind, e.seen]), [['blame', false], ['betrayal', false], ['kill', false]]);
+  v.run(6);
+  assert.equal(state.log.filter((e) => e.kind === 'blame').length, 1, 'said once');
+  assert.deepEqual(readSociety(JSON.parse(JSON.stringify(state)), ['p1', 'p2', 'p3', 'p4', 'p5'])!.log, state.log);
+
+  const end = makeEnding(state, v.config, 'p1', { title: 'You died', text: 'A wolf.', day: 1, minutes: 600 }, ['p5'], { day: 1, at: 600, kind: 'death', text: 'P1 died.', who: ['p1'], seen: true });
+  assert.deepEqual(end.alive, ['p2', 'p3', 'p4']);
+  assert.match(end.fates.p5, /P4 killed P5 with a dagger/);
+  assert.match(end.fates.p4, /killed one person/);
+  assert.match(end.prompt, /P2 became sure that P3 was a killer\. P3 hadn't killed anybody\. \(The player never saw this\.\)/);
+  assert.match(end.prompt, /epilogue\.json/);
+  assert.equal(state.log.length, 3, 'going back leaves no trace');
+  const words = readEpilogue(`Here: ${JSON.stringify({ epilogue: true, ending: 'So it goes.', epilogues: { c1: 'Gone.', c4: 'Never slept again.', c9: 'x' } })}`, v.config);
+  assert.deepEqual(words, { whole: 'So it goes.', epilogues: { p1: 'Gone.', p4: 'Never slept again.' } });
+  Object.assign(end, words);
+  assert.deepEqual(readEnding(JSON.parse(JSON.stringify(end)), ['p1', 'p2', 'p3', 'p4', 'p5']), end);
+  assert.throws(() => readEpilogue('{"day":1}', v.config), /epilogues/);
+  const older = village(3);
+  older.soc.killed('p3', 'p2', 'bow', older.m('p3'));
+  older.soc.state.log = [];
+  older.soc.catchUp();
+  assert.match(older.soc.state.log[0].text, /P2 killed P3 with a bow/);
 });
 
 test('bad replies are refused with a reason', () => {
