@@ -13,7 +13,8 @@ export const QUIET_DAYS = 2; // until then nobody sets foot in the grasslands on
 const STRAY = 0.08; // how often a patrol looks around there afterwards
 const GUARDS = 3;
 const REGROW = 4; // new ones each morning, as long as there is a leader
-const MAX_RAIDS = 3;
+const MAX_RAIDS = 4;
+const NEAR = 0.6; // how often a raid goes past the player if one can
 const SKIRMISH = 420; // bands this close to each other fight
 const MAX_BANDS = 60;
 const MAX_NEWS = 30;
@@ -74,6 +75,8 @@ export interface Ground {
   real(id: number): boolean;
   /** The base the player is in. Fights there are real too. */
   inside(): string | null;
+  /** Where the player is, if they are outside. Some raids come past there, so that there is something to see. */
+  eye?(): Vec | null;
   tell(text: string, at: Vec): void;
   rng(): number;
 }
@@ -356,16 +359,39 @@ export class War {
     }
   }
 
+  /** The raid that would come closest to a spot, if any would pass it at all. */
+  private passing(ready: Hold[], at: Vec): { from: Hold; prey: Hold } | null {
+    let best: { from: Hold; prey: Hold } | null = null;
+    let low = 2200;
+    for (const from of ready) {
+      const a = this.camp(from.id);
+      for (const prey of this.state.holds) {
+        const b = this.camp(prey.id);
+        if (prey === from || prey.owner === from.owner || this.g.side(b) !== this.g.side(a) || this.g.side(a) !== this.g.side(at) || !this.open(b)) continue;
+        const len = dist(a, b) || 1;
+        const t = Math.max(0, Math.min(1, ((at.x - a.x) * (b.x - a.x) + (at.y - a.y) * (b.y - a.y)) / (len * len)));
+        const d = dist(at, { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+        // They need time to get there, and the player won't wait forever.
+        if (len * t > 9000 || d + len * t * 0.05 > low) continue;
+        low = d + len * t * 0.05;
+        best = { from, prey };
+      }
+    }
+    return best;
+  }
+
   /** Picks somebody strong enough to attack somebody else. */
   private plot() {
     const { state, g } = this;
     if (state.bands.filter((b) => b.job === 'raid').length >= MAX_RAIDS) return;
-    const ready = state.holds.filter((h) => h.owner && h.chief && h.men >= 7 && this.open(this.camp(h.id)));
-    const from = ready[Math.floor(g.rng() * ready.length)];
+    const ready = state.holds.filter((h) => h.owner && h.chief && h.men >= 6 && this.open(this.camp(h.id)));
+    const eye = g.rng() < NEAR ? g.eye?.() ?? null : null;
+    const near = eye && this.passing(ready, eye);
+    const from = near ? near.from : ready[Math.floor(g.rng() * ready.length)];
     if (!from) return;
     const c = this.camp(from.id);
     const side = g.side(c);
-    const prey = state.holds.filter((h) => h.owner !== from.owner && g.side(this.camp(h.id)) === side && this.open(this.camp(h.id)))
+    const prey = near ? near.prey : state.holds.filter((h) => h.owner !== from.owner && g.side(this.camp(h.id)) === side && this.open(this.camp(h.id)))
       .map((h) => ({ h, s: dist(this.camp(h.id), c) + h.men * 260 + g.rng() * 2500 })).sort((x, y) => x.s - y.s)[0]?.h;
     if (!prey) return;
     this.muster(from, Math.ceil(from.men * 0.72), 'raid', this.camp(prey.id), prey.id);

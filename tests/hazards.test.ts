@@ -7,7 +7,7 @@ import { dist } from '../src/sim/geometry.ts';
 import type { Vec } from '../src/sim/geometry.ts';
 import { EDGE, Hazards, noDangers } from '../src/sim/hazards.ts';
 import { MELEE, totalTime } from '../src/sim/weapons.ts';
-import { INFECTION_TIME, World, idleIntent } from '../src/sim/world.ts';
+import { INFECTION_TIME, INFECT_CHANCE, World, idleIntent } from '../src/sim/world.ts';
 import type { Fighter, Intent, SimEvent, Slot } from '../src/sim/world.ts';
 import { PAINTABLE } from '../src/render/paint.ts';
 import { defaultWorld } from '../src/world/biomes.ts';
@@ -100,8 +100,9 @@ test('fists: dagger speed, a bit shorter, clearly weaker', () => {
   }
 });
 
-function hitGuard(attacker: Slot['id'], guard: Slot['id'], infectious: boolean, block: (t: number) => boolean) {
+function hitGuard(attacker: Slot['id'], guard: Slot['id'], infectious: boolean, block: (t: number) => boolean, roll = 0) {
   const w = new World(1000, 1000);
+  w.roll = () => roll;
   const a = w.add({ name: 'a', team: 1, x: 500, y: 500, infectious, slots: [{ id: attacker, ammo: 0 }] });
   const b = w.add({ name: 'b', team: 0, x: 545, y: 500, slots: [{ id: guard, ammo: 0 }] });
   const log: string[] = [];
@@ -125,6 +126,8 @@ test('fists cannot parry, and blocking with them lets chip damage through', () =
 test('zombie hits infect unless blocked or parried, and infection turns you in the end', () => {
   const open = hitGuard('fists', 'dagger', true, () => false);
   assert.ok(open.b.infected! > INFECTION_TIME - 1);
+  const lucky = hitGuard('fists', 'fists', true, () => false, INFECT_CHANCE + 0.01).b;
+  assert.ok(lucky.hp < 100 && lucky.infected === null, 'most hits only hurt');
   assert.equal(hitGuard('fists', 'dagger', true, () => true).b.infected, null);
   assert.equal(hitGuard('fists', 'fists', true, () => true).b.infected, null);
   assert.equal(hitGuard('fists', 'dagger', true, (t) => t > 0.34 && t < 0.5).b.infected, null);
@@ -310,6 +313,7 @@ test('contestants shrug off monsters, but not people', () => {
     return before - me.hp;
   };
   s.p.x = 3000;
+  s.w.roll = () => 0.5;
   const claw = hitBy(zombie);
   assert.ok(claw > 0 && claw < 3, `${claw}`);
   assert.equal(me.infected, null);

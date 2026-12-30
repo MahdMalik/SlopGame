@@ -100,6 +100,7 @@ export class Brain {
   style: Style;
   memory = new Memory();
   alert = false;
+  private stepOut = false; // leaves with a dash once its swing is done
   hasToken = false;
   slotAngle = 0;
   /** Set while lining up a gun shot, so the scene can draw a warning line. */
@@ -200,7 +201,7 @@ export class Brain {
       block: this.beast ? 0 : (s.block + 0.3 * chain) * (this.outnumbered ? 1.3 : 1),
       // Mashing is the easiest thing to parry, so everyone learns to do it.
       parry: this.beast ? 0 : s.parry * (1 + mem.habit('attack', p.kind)) + 1.6 * chain,
-      roll: (s.roll + 0.3 * mem.habit('attack', 'thrust')) * (this.outnumbered ? 1.3 : 1), // sidestep a predictable thrust
+      roll: ((this.beast ? s.roll : s.roll * 1.5 + 0.2) + 0.3 * mem.habit('attack', 'thrust')) * (this.outnumbered ? 1.3 : 1), // sidestep a predictable thrust
       back: 0.15 + 0.35 * mem.habit('attack', 'slash'), // slashes are short, so give ground
       none: 0.45 / (1 + 0.4 * mem.seen('attack')), // sharpens up as it watches you
     };
@@ -500,12 +501,13 @@ export class Brain {
       if (pointSegDist(m.x, m.y, path) > RADIUS + 6) continue;
       this.considered.add(a.id); // one decision per arrow
       const from = Math.atan2(-a.vy, -a.vx);
-      const r = this.rng() * (this.style.roll + this.style.block + 0.5);
-      if (r < this.style.roll) {
+      const roll = this.style.roll + (this.beast ? 0 : 0.25);
+      const r = this.rng() * (roll + this.style.block + 0.5);
+      if (r < roll) {
         out.roll = from + (Math.PI / 2) * this.spin;
         return out;
       }
-      if (r < this.style.roll + this.style.block) {
+      if (r < roll + this.style.block) {
         this.reaction = { at: world.time, until: world.time + gap / BOW.speed + 0.15, act: 'block', aim: from };
       }
     }
@@ -555,6 +557,17 @@ export class Brain {
   private thinkMelee(world: World, p: Fighter, allies: Brain[], out: Intent, d: number, toP: number): Intent {
     const m = this.me;
     const s = this.style;
+    if (this.stepOut && m.state === 'idle') {
+      this.stepOut = false;
+      if (m.rollCd <= 0 && d < reachOf(weaponOf(m), 'thrust') + 20 && p.state !== 'stun') {
+        // Towards its own side, so a group doesn't bunch up.
+        const cur = angleTo(p, m);
+        const side = allies.length > 1 ? Math.sign(wrap(this.slotAngle - cur)) || this.spin : this.spin;
+        out.roll = cur + side * (0.5 + this.rng() * 0.7);
+        this.lastPlan = 'dash out';
+        return out;
+      }
+    }
     const mem = this.memory;
     const w = weaponOf(m);
     const reach = reachOf(w, 'thrust');
@@ -617,6 +630,12 @@ export class Brain {
         const feint = this.rng() < s.feint * 0.5 + 0.55 * guards + 0.3 * mem.habit('response', 'roll');
         return this.strike(out, this.pickKind(p, w, d), p, feint, feint ? 'feint' : 'attack');
       }
+      // Dash over the last stretch instead of walking into the next swing.
+      if (!this.beast && !midSwing && m.rollCd <= 0 && d > reach + 18 && d < reach + 170 && this.rng() < 0.006 + 0.012 * s.aggression) {
+        out.roll = toP + this.spin * clamp(28 / d, 0, 0.4);
+        this.lastPlan = 'dash in';
+        return out;
+      }
       this.orbit(p, allies, out, reach - 14, guarded ? p.facing + this.spin * 2.2 : angleTo(p, m));
       this.lastPlan = guarded ? 'flank guard' : 'close in';
       return out;
@@ -624,7 +643,7 @@ export class Brain {
 
     this.orbit(p, allies, out, hold, roam);
     this.lastPlan = 'circle';
-    if (s.circle > 0.7 && m.rollCd <= 0 && d < hold + 60 && this.rng() < 0.006) {
+    if ((this.beast ? s.circle > 0.7 : s.circle > 0.2) && m.rollCd <= 0 && d < hold + 60 && this.rng() < 0.007 * s.circle) {
       out.roll = angleTo(p, m) + (Math.PI / 2) * this.spin;
     } else if (s.block > 0.7 && d < danger + 10 && facingMe && this.rng() < 0.7) {
       out.block = true; // turtles advance behind their guard
@@ -704,6 +723,7 @@ export class Brain {
     out.aim += clamp(lead, -0.6, 0.6);
     out.attack = kind;
     this.willFeint = feint && !this.beast;
+    this.stepOut = !this.beast && !this.mindless && !feint && this.rng() < 0.15 + this.style.roll * 0.6;
     this.cooldown = (1.5 - this.style.aggression) * (0.6 + this.rng() * 0.6);
     this.lastPlan = plan;
     return out;

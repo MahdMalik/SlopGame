@@ -165,3 +165,26 @@ test('everything new survives a file, and older saves are filled in', () => {
   assert.equal(full.story.plane.state, 'broken');
   assert.deepEqual(full.story.stuff, []);
 });
+
+test('raids walk from one base to another, and often past the player', () => {
+  const passes = (watching: boolean) => {
+    const camps = over.camps.slice(0, 2);
+    const eye = { x: (camps[0].x + camps[1].x) / 2, y: (camps[0].y + camps[1].y) / 2 };
+    const close = new Set<string>();
+    for (const seed of [1, 2, 3]) {
+      const war = new War(over, freshWar(over), { ...ground(seed), eye: () => (watching ? eye : null) });
+      const was = new Map<number, { x: number; y: number }>();
+      for (let t = 0; t < 900; t += 0.25) {
+        war.tick(0.25);
+        for (const b of war.state.bands) {
+          const p = was.get(b.id);
+          if (p) assert.ok(Math.hypot(b.x - p.x, b.y - p.y) < 60, 'on foot all the way');
+          was.set(b.id, { x: b.x, y: b.y });
+          if (b.job === 'raid' && Math.hypot(b.x - eye.x, b.y - eye.y) < 1200) close.add(`${seed}:${b.id}`);
+        }
+      }
+    }
+    return close.size;
+  };
+  assert.ok(passes(true) > passes(false), `${passes(true)} ${passes(false)}`);
+});

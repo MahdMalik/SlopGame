@@ -1,10 +1,12 @@
-import { dropUnusedSongs, put, putSong } from '../data/storage.ts';
+import { dropUnusedSongs, list, put, putSong } from '../data/storage.ts';
 import { BIOMES, BIOME_IDS, CROSSINGS, MAX_BIOMES, MIN_BIOMES, PLACES, defaultWorld, secondsAcross } from '../world/biomes.ts';
 import type { MusicId, PlaceId } from '../world/biomes.ts';
-import { importPortrait, portraitOf } from '../data/portraits.ts';
+import { copyOf, drawCast, isBlank } from '../data/cast.ts';
+import { portraitOf } from '../data/portraits.ts';
 import { MAX_CONTESTANTS, MAX_OTHERS, ROLES, hostsOf, newCharacter, newId, newOutsider } from '../data/types.ts';
-import type { Character, Config, Role } from '../data/types.ts';
+import type { Character, Config, Outsider, Role, SavedCharacter } from '../data/types.ts';
 import { button, h, show } from './dom.ts';
+import { personForm } from './person.ts';
 
 const MAX_SONG = 20 * 1024 * 1024;
 
@@ -16,6 +18,9 @@ export function editConfig(original: Config, back: () => void) {
   const contestants = h('div', { class: 'people' });
   const others = h('div', { class: 'people' });
   const music = h('div', { class: 'music' });
+  let pool: SavedCharacter[] = []; // the characters you keep outside of configs
+  let picking: Character[] | null = null; // the list somebody saved is being added to
+  const amount = h('input', { type: 'number', min: 1, max: MAX_CONTESTANTS, value: 10, id: 'cast-size' });
   const songs = new Map<string, File>(); // picked but not saved yet
 
   const field = (label: string, value: string, set: (v: string) => void, opts: { rows?: number; hint?: string; max?: number } = {}) =>
@@ -67,57 +72,92 @@ export function editConfig(original: Config, back: () => void) {
       ...(Object.keys(PLACES) as PlaceId[]).map((p) => row(p, PLACES[p])));
   }
 
-  function person(c: Character, removeIt: () => void, extra: Node[] = []) {
-    const img = h('img', { src: portraitOf(c), alt: 'Portrait' });
-    const upload = h('input', {
-      type: 'file', accept: 'image/*',
-      onchange: async () => {
-        const file = upload.files?.[0];
-        if (!file) return;
-        try {
-          c.image = await importPortrait(file);
-          img.src = c.image;
-          error.textContent = '';
-          touch();
-        } catch (e) {
-          error.textContent = (e as Error).message;
-        }
-      },
+  const taken = () => [...config.contestants, ...config.others].map((c) => c.id);
+
+  function person(c: Character, from: Character[], extra: Node[] = []) {
+    const status = h('span', { class: 'dim', role: 'status' });
+    const known = pool.some((p) => p.id === c.id);
+    const keep = button(known ? 'Update in my characters' : 'Save to my characters', async () => {
+      if (!c.name.trim()) {
+        status.textContent = 'Give them a name first.';
+        return;
+      }
+      try {
+        const saved = { ...copyOf(c), updatedAt: 0 };
+        await put('characters', saved);
+        pool = [saved, ...pool.filter((p) => p.id !== c.id)];
+        keep.textContent = 'Update in my characters';
+        status.textContent = 'Saved.';
+        size();
+      } catch (e) {
+        status.textContent = `Couldn't save: ${(e as Error)?.message ?? 'storage failed'}`;
+      }
     });
-    return h('section', { class: 'person' },
-      h('label', { class: 'portrait', title: 'Upload a picture' }, img, h('span', {}, 'Upload picture'), upload),
-      h('div', { class: 'grow' },
-        field('Name', c.name, (v) => {
-          c.name = v;
-          if (!c.image) img.src = portraitOf(c);
-        }, { max: 40 }),
-        field('Personality and description', c.description, (v) => { c.description = v; }, { rows: 3 }),
-        ...extra),
-      button('Remove', () => { removeIt(); touch(); draw(); }, 'danger'));
+    return personForm(c, {
+      touch: () => { touch(); status.textContent = ''; }, error, extra,
+      actions: [keep, button('Remove', () => { from.splice(from.indexOf(c), 1); touch(); draw(); }, 'danger'), status],
+    });
+  }
+
+  /** Everybody you saved who isn't in this config yet. One click adds them. */
+  function picker(to: Character[], full: boolean, wrap: (c: Character) => Character): Node[] {
+    if (picking !== to || full) return full ? [] : [button('Add from my characters', () => { picking = to; draw(); })];
+    const free = pool.filter((c) => !taken().includes(c.id));
+    return [h('div', { class: 'picker' },
+      h('p', { class: 'dim' }, free.length ? 'Click somebody to add them.' : pool.length ? 'Everybody you saved is already in this config.' : 'You have no saved characters yet. Save one with the button below their description, or make them under Characters in the main menu.'),
+      free.length > 0 && h('div', { class: 'cast' }, ...free.map((c) => h('button', {
+        type: 'button', class: 'pick', title: c.description,
+        onclick: () => {
+          to.splice(0, to.length, ...to.filter((x) => !isBlank(x) || to === config.others), wrap(copyOf(c)));
+          touch();
+          draw();
+        },
+      }, h('img', { src: portraitOf(c), alt: '' }), c.name))),
+      button('Done', () => { picking = null; draw(); }))];
+  }
+
+  const free = () => pool.filter((c) => !config.others.some((o) => o.id === c.id)).length;
+  const count = h('span', { class: 'dim', role: 'status' });
+  const size = () => { count.textContent = `${free()} saved to pick from`; };
+  function randomCast() {
+    const n = Math.round(Number(amount.value));
+    if (!(n >= 1 && n <= MAX_CONTESTANTS)) {
+      count.textContent = `Pick a number from 1 to ${MAX_CONTESTANTS}.`;
+      return;
+    }
+    const lost = config.contestants.filter((c) => !isBlank(c) && !pool.some((p) => p.id === c.id));
+    if (lost.length && !window.confirm(`This replaces the contestants below. ${lost.map((c) => c.name.trim() || 'Somebody without a name').join(', ')} ${lost.length > 1 ? 'aren\'t' : 'isn\'t'} in your characters and would be gone. Go on?`)) return;
+    const cast = drawCast(pool, n, config.others.map((o) => o.id));
+    if (!cast.length) {
+      count.textContent = 'You have no saved characters to pick from yet.';
+      return;
+    }
+    config.contestants.splice(0, config.contestants.length, ...cast);
+    touch();
+    draw();
+    if (cast.length < n) count.textContent = `You only have ${cast.length} to pick from, so all of them are in.`;
   }
 
   function draw() {
-    const drop = (from: Character[], c: Character) => () => { from.splice(from.indexOf(c), 1); };
     contestants.replaceChildren(
       h('h2', {}, `Contestants (${config.contestants.length} of ${MAX_CONTESTANTS})`),
-      ...config.contestants.map((c) => person(c, drop(config.contestants, c))));
-    if (config.contestants.length < MAX_CONTESTANTS) {
-      contestants.append(button('Add contestant', () => { config.contestants.push(newCharacter()); touch(); draw(); }));
-    }
+      h('div', { class: 'random' }, h('label', { for: 'cast-size' }, 'Random cast of'), amount, button('Pick from my characters', randomCast), count),
+      h('p', { class: 'dim' }, 'This replaces the contestants below. Afterwards you can still add, change and remove people.'),
+      ...config.contestants.map((c) => person(c, config.contestants)));
+    size();
+    const full = config.contestants.length >= MAX_CONTESTANTS;
+    contestants.append(...(full ? [] : [button('Add new contestant', () => { config.contestants.push(newCharacter()); touch(); draw(); })]),
+      ...picker(config.contestants, full, (c) => c));
     others.replaceChildren(
       h('h2', {}, `Other characters (${config.others.length} of ${MAX_OTHERS})`),
       h('p', { class: 'dim' }, 'They are not part of the battle royale. The appearance role is how they act. The true role is what they are really up to. At least one needs the mastermind appearance role, because they host the opening.'),
-      ...config.others.map((c) => person(c, drop(config.others, c), [
+      ...config.others.map((c) => person(c, config.others, [
         roleSelect('Appearance role', c.appearanceRole, (r) => { c.appearanceRole = r; }),
         roleSelect('True role', c.trueRole, (r) => { c.trueRole = r; }),
       ])));
-    if (config.others.length < MAX_OTHERS) {
-      others.append(button('Add character', () => {
-        config.others.push(newOutsider());
-        touch();
-        draw();
-      }));
-    }
+    const crowded = config.others.length >= MAX_OTHERS;
+    others.append(...(crowded ? [] : [button('Add new character', () => { config.others.push(newOutsider()); touch(); draw(); })]),
+      ...picker(config.others, crowded, (c): Outsider => ({ ...newOutsider(), ...c })));
   }
 
   async function save() {
@@ -140,6 +180,7 @@ export function editConfig(original: Config, back: () => void) {
   }
 
   draw();
+  void list('characters').then((all) => { pool = all; draw(); });
   drawMusic();
   show(h('main', { class: 'page' },
     h('h1', {}, original.updatedAt ? 'Edit config' : 'New config'),

@@ -6,7 +6,7 @@ import { defaultWorld } from '../world/biomes.ts';
 import { emptyBag, freshVitals } from '../sim/survival.ts';
 import type { Bag, Vitals } from '../sim/survival.ts';
 import type { WorldOptions } from '../world/biomes.ts';
-import type { SocietyState } from '../minds/mind.ts';
+import type { Camp, SocietyState } from '../minds/mind.ts';
 import type { Ending } from '../minds/ending.ts';
 
 export const MAX_CONTESTANTS = 20;
@@ -35,6 +35,9 @@ export interface Character {
   description: string;
   image: string | null; // data URL
 }
+
+/** A character you keep for later, outside of any config. */
+export interface SavedCharacter extends Character { updatedAt: number }
 
 export interface Outsider extends Character {
   appearanceRole: Role;
@@ -141,6 +144,7 @@ export interface Save {
   playerId: string;
   seed: number;
   seenIntro: boolean;
+  intro?: Camp; // the opening scene Claude wrote, until it has been played
   now: Snapshot | null; // null until the arena first loads
   dayStart: Snapshot | null; // where dying sends you
   startItems?: boolean; // the ring of test items around the start. Older saves don't have this, and do have the items

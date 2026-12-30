@@ -1,7 +1,7 @@
 import { getSong, put, putSong } from '../data/storage.ts';
 import { fileName, readFile, toFile } from '../data/transfer.ts';
 import type { Kind, Tracks } from '../data/transfer.ts';
-import type { Config, Save } from '../data/types.ts';
+import type { Config, Save, SavedCharacter } from '../data/types.ts';
 import { button, h } from './dom.ts';
 
 const dataUrl = (blob: Blob) => new Promise<string>((resolve, reject) => {
@@ -11,9 +11,9 @@ const dataUrl = (blob: Blob) => new Promise<string>((resolve, reject) => {
   r.readAsDataURL(blob);
 });
 
-export function exportButton(kind: Kind, item: Config | Save) {
+export function exportButton(kind: Kind, item: Config | Save | SavedCharacter) {
   return button('Export', async () => {
-    const { music } = ('config' in item ? item.config : item).world;
+    const music = 'config' in item ? item.config.world.music : 'world' in item ? item.world.music : {};
     const tracks: Tracks = {};
     for (const t of Object.values(music)) {
       const song = await getSong(t.id);
@@ -39,7 +39,8 @@ export function importButton(kind: Kind, refresh: () => Promise<void>): HTMLElem
           const { item, tracks } = readFile(kind, text);
           for (const [id, data] of Object.entries(tracks)) await putSong(id, await (await fetch(data)).blob());
           if ('config' in item) await put('saves', item);
-          else await put('configs', item);
+          else if ('world' in item) await put('configs', item);
+          else await put('characters', item);
           added++;
         } catch (e) {
           problems.push(`${file.name}: ${(e as Error)?.message ?? 'could not be saved'}`);

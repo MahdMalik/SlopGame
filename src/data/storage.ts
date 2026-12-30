@@ -1,17 +1,17 @@
-// Configs and saves live in this browser's IndexedDB (localStorage is too small for 25 portraits).
+// Characters, configs and saves live in this browser's IndexedDB (localStorage is too small for 25 portraits).
 import { defaultWorld, halve } from '../world/biomes.ts';
-import type { Config, Save } from './types.ts';
+import type { Config, Save, SavedCharacter } from './types.ts';
 
 /** Music is stored once and shared by every config and save that uses it. */
 interface Song { id: string; blob: Blob }
-interface Stores { configs: Config; saves: Save }
+interface Stores { configs: Config; saves: Save; characters: SavedCharacter }
 
 let opening: Promise<IDBDatabase> | null = null;
 function open() {
   opening ??= new Promise((resolve, reject) => {
-    const req = indexedDB.open('slopgame', 2);
+    const req = indexedDB.open('slopgame', 3);
     req.onupgradeneeded = () => {
-      for (const s of ['configs', 'saves', 'songs']) {
+      for (const s of ['configs', 'saves', 'songs', 'characters']) {
         if (!req.result.objectStoreNames.contains(s)) req.result.createObjectStore(s, { keyPath: 'id' });
       }
     };
@@ -39,7 +39,7 @@ async function run<T>(store: keyof Stores | 'songs', mode: IDBTransactionMode, f
 export async function list<K extends keyof Stores>(store: K): Promise<Stores[K][]> {
   const all = await run<Stores[K][]>(store, 'readonly', (s) => s.getAll());
   // Configs from before there was a world get the normal one.
-  for (const x of all) ('config' in x ? x.config : x as Config).world ??= defaultWorld();
+  if (store !== 'characters') for (const x of all as (Config | Save)[]) ('config' in x ? x.config : x).world ??= defaultWorld();
   if (store === 'configs') for (const c of all as Config[]) halve(c.world);
   return all.sort((a, b) => b.updatedAt - a.updatedAt);
 }

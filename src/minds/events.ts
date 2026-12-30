@@ -272,9 +272,9 @@ export function plotsFor(rng: Rng, everybody: Mind[], names: (id: string) => str
   const grim = day < 2 ? 0 : day < 3 ? 1 : day < 5 ? 2 : 3;
   const plots = [...rng.shuffle(PLOTS.filter((p) => p.grim)).slice(0, grim), ...rng.shuffle(PLOTS.filter((p) => !p.grim)).slice(0, 4 - grim)];
   if (group.length) {
-    // Two or three of them happen to the whole group.
-    const many = rng.int(2, 3);
-    plots.length = 5 - many;
+    // With a group, everything that happens today happens to all of them.
+    const many = rng.int(4, 5);
+    plots.length = 0;
     const fits = rng.shuffle(GROUP_PLOTS.filter((p) => group.length >= p.least && (!p.other || minds.length) && (!p.grim || day > 1)));
     // Different people each time, and nobody who would rather attack than talk, as far as there is a choice.
     const calm = rng.shuffle([...minds]).sort((x, y) => Number(x.bonds[player]?.relation === 'hostile') - Number(y.bonds[player]?.relation === 'hostile'));
@@ -285,7 +285,7 @@ export function plotsFor(rng: Rng, everybody: Mind[], names: (id: string) => str
       if (!p) break;
       const order = rng.shuffle([...group]);
       const other = p.other ? calm[i % calm.length].id : '';
-      const hour = 570 + Math.round((i * 780) / many) + rng.int(0, many > 2 ? 150 : 270);
+      const hour = 570 + Math.round((i * 780) / many) + rng.int(0, 60);
       out.push({ ...p.write(order, names, player, other), place: null, from: p.grim ? Math.max(day < 5 ? 840 : 660, hour) : hour, until: 1440, cast: [...order, ...(other ? [other] : [])], group: [...group] });
     }
   }

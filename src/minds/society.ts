@@ -1,13 +1,15 @@
 // Runs the contestants' day. Everyone follows their plan and reacts to what they see, wherever they are on the map.
 // Near the player they are real fighters, moved by `intent`. Far away they glide along their path, and fights are dice.
 import type { Character, Config, Story } from '../data/types.ts';
+import { POWER } from '../sim/factions.ts';
 import { angleTo, clamp, dist } from '../sim/geometry.ts';
 import type { Vec } from '../sim/geometry.ts';
-import { FOODS } from '../sim/survival.ts';
+import { FOODS, MEDKIT, SODA } from '../sim/survival.ts';
 import { ALL_WEAPONS, isGun } from '../sim/weapons.ts';
 import type { WeaponId } from '../sim/weapons.ts';
-import { idleIntent } from '../sim/world.ts';
+import { INFECTION_TIME, idleIntent } from '../sim/world.ts';
 import { BIOMES } from '../world/biomes.ts';
+import type { BiomeId } from '../world/biomes.ts';
 import type { Fighter, Intent, Slot, World } from '../sim/world.ts';
 import type { Brain } from '../sim/ai.ts';
 import type { ZoneEnv } from '../world/env.ts';
@@ -16,7 +18,7 @@ import type { Search } from '../world/nav.ts';
 import type { Overworld } from '../world/overworld.ts';
 import { blobRadius } from '../world/zone.ts';
 import { PART_IDS, PART_NAMES } from '../world/zone.ts';
-import type { Loot, PartId } from '../world/zone.ts';
+import type { Loot, LootId, PartId } from '../world/zone.ts';
 import { escape, instinct, natureOf, restless, step } from './instinct.ts';
 import { LIKELY, siteOf } from '../world/bases.ts';
 import type { Camp } from '../world/bases.ts';
@@ -28,6 +30,8 @@ import { Rng } from '../world/rng.ts';
 import type { SceneId } from './scenes.ts';
 import { ENOUGH, LINES, MORAL_GAIN, bandOf, missing, nudge, toll, remember, sleepOn, stranger, warmth, willing } from './mind.ts';
 import { grievances } from './camp.ts';
+import { FATE_TEXT, busy, carries, isFood, lacks, pack, relieve } from './care.ts';
+import type { Body as Shape, Fate, Want } from './care.ts';
 import { SAYS, fondness, gives, heed, own, stance, take } from './seats.ts';
 import type { Stance } from './seats.ts';
 import type { Body, Bond, Choice, Claim, Entry, EventPlace, GameEvent, Idea, LineId, Mind, Omen, Result, Review, SocietyState, Step, Talk, Wish } from './mind.ts';
@@ -44,8 +48,12 @@ export const beyond = (a: Vec, b: Vec, reach = TETHER) => Math.max(0, Math.abs(a
 const WORDS = 0.6; // talk is cheap, and counts for less than what you do
 const CHARM = 9; // the most that talking can win somebody over in a day, trust and attachment together
 const HURRY = 1.5; // how much faster people walk who have fallen behind
+const REGROW = 0.3; // how much of the food and drink that was taken lies around again the next morning
 const RUN = 235; // the speed of a contestant on the screen
+const CHASE = 1.75; // how much faster they are while they catch up with somebody they want something from
+const WASTE = 0.55; // health lost per second to hunger, thirst, cold or heat, once there is nothing left to give
 const SIGHT = 460;
+const CLEAR = 450; // this far from every creature, somebody has got away
 const FAR_POWER: Record<WeaponId, number> = { fists: 3, tentacle: 7, dagger: 5, sword: 7, spear: 6, bow: 6, pistol: 9, shotgun: 9, rifle: 11 };
 const DANGER = 0.3; // how much of everybody left should be a danger to the others
 const NEST_REACH = 400; // how far an ant lion can see
@@ -90,8 +98,16 @@ export interface Host {
   stepIn: (id: string, other: string) => boolean;
   /** An enemy that is after them, or after somebody they stand with. Works for the player too. */
   threat: (id: string) => Fighter | null;
+  /** Every creature that is after this very person. */
+  hunters?: (id: string) => Fighter[];
+  /** Whether those have hurt them badly enough for somebody to step in. */
+  wounded?: (id: string) => boolean;
   /** A creature they can see, by name. */
   creature: (m: Mind) => string | null;
+  /** How the player is doing, and what they carry something against themselves. Null when there is no player. */
+  needs?: () => (Shape & { own: Want[] }) | null;
+  /** The player's leader gives them something. */
+  hand?: (by: string, want: Want) => void;
   shout: (id: string, text: string) => void;
   tell: (text: string) => void;
   died: (id: string, at: Vec) => void;
@@ -153,21 +169,28 @@ interface Run {
   peace: { by: string; other: string; stage: number; t: number; talk: Talk; pick: Choice | null } | null; // a fight they are trying to stop
   wait: { a: string; b: string; t: number } | null; // a fight they are waiting to see the end of
   help: { id: string; t: number } | null; // somebody they are saving from a creature
+  guard?: string | null; // who they are fighting creatures for
+  beset?: { t: number; stand: boolean } | null; // creatures are after them: when that was last so, and whether they chose to fight
+  from?: string | null; // the person they are running from
+  ran?: number; // when they last turned and ran from creatures
+  fled: boolean; // it is creatures they are running from
   stalk: { id: string; t: number; on: number } | null; // somebody they want to attack, but not here. t is how long they have waited, on when they last did
   bold: string | null; // who they have waited for long enough, and will attack anyway
   covering: number; // seconds until they may say again that they are helping you
   listen: number; // seconds they hold still, because somebody is talking to them
   chat: string | null; // who they are talking to, out loud
-  need: { what: 'food' | 'water' | 'warmth' | 'rest'; t: number; count: number; hold: number } | null; // something that can't wait for the plan
+  need: { what: 'food' | 'water' | 'warmth' | 'cool' | 'rest' | 'cure'; for?: string; t: number; count: number; hold: number } | null; // something that can't wait for the plan
   luck: { on: boolean; t: number } | null; // whether this fight is tilted their way, and when they last fought
   regroup: boolean; // walking back to the player, after a fight pulled them away
   room: { to: Vec | null; t: number }; // walking around indoors
   mend?: number; // when they last worked on the plane
+  chase?: number; // when they were last walking after somebody
 }
+const WHY: Record<Want, string> = { cure: 'infected', medkit: 'badly hurt', water: 'thirst', cool: 'the heat', warmth: 'the cold', food: 'hunger', mind: 'close to losing their mind' };
 const freshRun = (m: Vec): Run => ({
   dest: null, path: [], aim: null, search: null, foe: null, foeT: 0, flee: 0, tired: 0, hold: 0, spot: null, loot: null, given: new Set(), count: 0, met: false,
   detour: null, was: { x: m.x, y: m.y }, stuck: 0, mark: { x: m.x, y: m.y, t: 0, to: null }, saidT: 0, strike: 99, deaf: null,
-  sly: false, before: null, hits: 0, peace: null, wait: null, help: null, stalk: null, bold: null, covering: 0, listen: 0, chat: null, need: null, luck: null, regroup: false, room: { to: null, t: 1 },
+  sly: false, before: null, hits: 0, peace: null, wait: null, help: null, fled: false, stalk: null, bold: null, covering: 0, listen: 0, chat: null, need: null, luck: null, regroup: false, room: { to: null, t: 1 },
 });
 
 export function freshSociety(config: Config, player: string, at: (id: string) => Vec, fallen: string[], key: string | null, seed: number, day = 1): SocietyState {
@@ -175,7 +198,7 @@ export function freshSociety(config: Config, player: string, at: (id: string) =>
   const minds = alive.filter((c) => c.id !== player).map((c): Mind => {
     const { x, y } = at(c.id);
     const m: Mind = {
-      id: c.id, x, y, inside: null, hp: 100, food: 100, water: 100, mind: 100, foods: 0, slots: [{ id: 'fists', ammo: 0 }], independence: null, unfazed: false, judged: false, review: [], curiosity: 50, asked: false, iq: 100, rated: false, set: false, scenes: {}, spent: [], after: null, hero: 40, seat: null, breaks: 'run', mad: null,
+      id: c.id, x, y, inside: null, hp: 100, food: 100, water: 100, mind: 100, foods: 0, drinks: 0, cures: 0, medkits: 0, infected: null, slots: [{ id: 'fists', ammo: 0 }], independence: null, unfazed: false, judged: false, review: [], curiosity: 50, asked: false, iq: 100, rated: false, set: false, scenes: {}, spent: [], after: null, hero: 40, seat: null, breaks: 'run', mad: null,
       bonds: Object.fromEntries(alive.filter((o) => o.id !== c.id).map((o) => [o.id, stranger()])), dead: [...fallen], temp: 0, moral: 60, dusk: 60, gained: 0, charm: [0, 0], taste: [], answers: {},
       cases: [], seen: {}, noticed: [], stains: [], plan: [], step: 0, talk: {}, lines: { ...LINES }, musings: [], met: [], shaken: null, today: [], past: [], withPlayer: null, party: null, planned: 0, holder: null, wreck: null,
     };
@@ -323,6 +346,12 @@ export class Society {
   // ---------- the day ----------
 
   /** Morning. Memories settle, bars drift, and everyone gets a plan from the built-in rules until Claude's arrives. */
+  /** Overnight somebody puts out new food and drink. They want a fight, not a famine. */
+  regrow() {
+    const taken = this.host.taken();
+    for (const l of this.over.loot) if (taken.has(l.id) && (isFood(l.item) || l.item === 'soda') && this.rng() < REGROW) taken.delete(l.id);
+  }
+
   dawn(seed: number) {
     // A new day, a new chance for a seat.
     this.row = null;
@@ -343,6 +372,7 @@ export class Society {
       m.shaken = m.after = null;
       m.spent = [];
       m.hp = 100;
+      if (m.infected !== null) m.infected = INFECTION_TIME;
       if (m.mad) { // sleep doesn't help anymore
         Object.assign(m, { plan: [], step: 0, party: null, inside: null });
         continue;
@@ -422,6 +452,7 @@ export class Society {
       const f = this.host.fighter(m.id);
       if (f) this.sync(m, f);
       this.live(m, r, f);
+      if (!this.state.minds.includes(m)) continue; // this place got them
       if (m.mad) {
         this.unhinged(m, r);
         if (!this.state.minds.includes(m)) continue;
@@ -444,6 +475,7 @@ export class Society {
     if (!m.inside) Object.assign(m, { x: f.x, y: f.y });
     m.hp = clamp(f.hp, 1, 100);
     m.slots = f.slots;
+    m.infected = f.infected;
   }
 
   /** Pathfinding for this frame. Kept small, so nobody notices it. */
@@ -464,6 +496,22 @@ export class Society {
       m.foods--;
       m.food = Math.min(100, m.food + FOODS.bread);
     }
+    if ((m.water < 45 || m.temp > 58) && m.drinks > 0) {
+      m.drinks--;
+      relieve(m, 'water', SODA);
+    }
+    if (m.hp < 45 && m.medkits > 0 && r.strike > 2) {
+      m.medkits--;
+      relieve(m, 'medkit', MEDKIT);
+      if (f) f.hp = m.hp;
+    }
+    if (m.infected !== null) {
+      if (m.cures > 0) {
+        m.cures--;
+        m.infected = null;
+        if (f) f.infected = null;
+      } else if (!f && (m.infected -= TICK) <= 0) return this.perish(m, 'infection');
+    }
     r.saidT -= TICK;
     r.tired -= TICK;
     r.flee -= TICK;
@@ -477,16 +525,14 @@ export class Society {
     }
     const biome = m.inside ? null : this.over.hexes.at(m.x, m.y)?.biome;
     const wet = !m.inside && (f ? f.depth > 0 : this.env.depth(m.x, m.y) > 0);
+    const fire = biome === 'tundra' && this.over.fires.some((q) => dist(q, m) < 150);
     if (biome === 'desert' && !wet) m.temp = Math.min(100, m.temp + TICK * 0.9);
-    else if (biome === 'tundra') m.temp = Math.max(-100, m.temp - TICK * 0.8);
+    else if (biome === 'tundra' && !fire) m.temp = Math.max(-100, m.temp - TICK * 0.8);
     else m.temp = m.temp > 0 ? Math.max(0, m.temp - TICK * (wet ? 12 : 3)) : Math.min(0, m.temp + TICK * 3);
     if (!m.mad && (m.food <= 0 || m.water <= 0 || Math.abs(m.temp) >= 95)) {
-      // It wears them down to where anything can finish them.
-      const left = Math.max(12, m.hp - TICK * 0.7);
-      if (left < m.hp) {
-        m.hp = left;
-        if (f) f.hp = Math.min(f.hp, left);
-      }
+      m.hp -= TICK * WASTE;
+      if (m.hp <= 0) return this.perish(m, m.water <= 0 ? 'thirst' : m.food <= 0 ? 'hunger' : m.temp < 0 ? 'cold' : 'heat');
+      if (f) f.hp = Math.min(f.hp, m.hp);
     } else if (r.strike > 8) {
       m.hp = Math.min(100, m.hp + TICK * 0.5);
       if (f) f.hp = Math.max(f.hp, m.hp);
@@ -495,6 +541,14 @@ export class Society {
     // Being taken somewhere nobody would hear them makes anyone nervous.
     const b = m.bonds[this.host.player().id];
     if (b && b.trust > 30 && this.along(m) && this.host.player().zone !== 'void') nudge(b, { trust: -TICK * 0.1 });
+  }
+
+  /** This place killed them, and nobody else. */
+  private perish(m: Mind, how: Fate) {
+    const f = this.host.fighter(m.id);
+    const at = { x: f?.x ?? m.x, y: f?.y ?? m.y };
+    this.killed(m.id, null, null, at, f ? this.zoneOf(m) : 'over', true, false, how);
+    this.host.died(m.id, at);
   }
 
   /** Moves somebody's morals. Good examples only give a little back each day. */
@@ -519,6 +573,7 @@ export class Society {
     const r = this.run(m);
     const f = this.host.fighter(m.id);
     const near = !!f && this.zoneOf(m) === this.host.player().zone;
+    this.neglected(m, null);
     this.part(m, null);
     if (near) this.host.tell(`Something in ${this.name(m.id)} has given way`);
     this.record('breakdown', `${this.name(m.id)}'s mind gave out. ${{ rampage: 'They turned on everyone.', run: 'They ran for the edge of the map.', end: 'They walked off alone.' }[m.breaks]}`, [m.id], this.spotOf(m));
@@ -816,6 +871,11 @@ export class Society {
       this.examineOwn(m, body, name);
       return;
     }
+    if (body.cause) {
+      this.say(m, `${name} ${FATE_TEXT[body.cause]}\u2026`);
+      this.note(m, `Examined ${name}'s body. They ${FATE_TEXT[body.cause]}.`, 5);
+      return;
+    }
     if (!body.weapon) {
       this.say(m, 'No person did this.');
       this.note(m, `Examined ${name}'s body. No person did this.`, 4);
@@ -1018,21 +1078,170 @@ export class Society {
 
   /** Seeing somebody in trouble with a creature: help them, use the moment, or walk on. */
   private spot(m: Mind, r: Run) {
-    if (r.foe || r.flee > 0 || r.peace || r.wait || r.help || m.hp < 35 || this.prey.includes(m.id)) return;
+    if (r.foe || r.flee > 0 || r.peace || r.wait || r.help || m.hp < 45 || this.prey.includes(m.id)) return;
     for (const id of this.prey) {
       if (this.madness(id)) continue;
       const b = m.bonds[id];
       const o = b && this.people().find((x) => x.id === id);
       if (!o || o.zone !== 'over' || dist(o, m) > SIGHT || !this.sees(m, o)) continue;
+      if (this.host.wounded && !this.host.wounded(id)) continue; // nothing has happened yet
       if (!this.once(m, `prey:${id}:${this.host.day()}:${Math.floor(this.host.minutes() / 60)}`)) continue;
-      const care = m.hero + b.attachment * 0.5 + { ally: 60, friendly: 25, neutral: 0, hostile: -60 }[b.relation] - b.aggression * 0.3;
+      const care = m.hero + b.attachment * 0.5 + { ally: 60, friendly: 25, neutral: 0, hostile: -60 }[b.relation] - b.aggression * 0.3 + this.plight(m, id);
       if (this.rng() * 100 < care) {
         r.help = { id, t: 25 };
+        r.guard = id;
         this.say(m, 'assist');
         this.note(m, `Ran to help ${this.name(id)} against a creature.`, 5);
       } else if (b.relation !== 'ally' && b.relation !== 'friendly' && this.rng() * 100 < this.malice(m, b)) this.ambush(m, id);
       return;
     }
+  }
+
+  private hunting(id: string): Fighter[] {
+    const one = this.host.threat(id);
+    return this.host.hunters?.(id) ?? (one ? [one] : []);
+  }
+  /** Whoever keeps dashing gets away even from a wolf. There is no point in running from bullets. */
+  private outruns(enemies: Fighter[]) { return enemies.every((e) => !e.slots.some((s) => isGun(s.id) && s.ammo > 0)); }
+  private peril(enemies: Fighter[]) {
+    return enemies.reduce((n, e) => n + (POWER[e.species as keyof typeof POWER] ?? 1) * (0.4 + (0.6 * e.hp) / e.maxHp) * (e.big ? 2 : 1), 0);
+  }
+  private healthOf(id: string) {
+    const p = this.host.player();
+    return id === p.id ? p.hp ?? 100 : this.mind(id)?.hp ?? 100;
+  }
+  private might(id: string) {
+    const p = this.host.player();
+    const o = id === p.id ? null : this.mind(id);
+    const weapon = o ? this.weapon(o) : p.weapon;
+    return (weapon === 'fists' ? 2 : 2.7) * (0.3 + (0.7 * this.healthOf(id)) / 100);
+  }
+
+  /** How much somebody needs saving, and whether that could work. Above 0 makes it more likely. */
+  plight(m: Mind, id: string): number {
+    const enemies = this.hunting(id);
+    if (!enemies.length) return 0;
+    const hp = this.healthOf(id);
+    const need = Math.min(30, (enemies.length - 1) * 12) + (hp < 40 ? 20 : 0) + (this.outruns(enemies) ? (hp > 50 ? -25 : -10) : 20);
+    const risk = Math.max(0, this.peril(enemies) / (this.might(m.id) + this.might(id)) - 1) * 45 * (1.2 - m.hero / 125);
+    return need - Math.min(70, risk);
+  }
+
+  /** How badly they want to get away from a fight with creatures. Above 0 they go. `ward` is who they are doing it for. */
+  dread(m: Mind, enemies: Fighter[], ward: string | null): number {
+    const odds = this.peril(enemies) / (this.might(m.id) + (ward ? this.might(ward) : 0));
+    let want = (55 - m.hp) * 1.5 + clamp(odds - 1, -0.5, 1.5) * 30 + (50 - this.nerve(m)) * 0.5 - 4;
+    const b = ward ? m.bonds[ward] : null;
+    if (!ward || !b) return want;
+    want += (m.iq - 100) * 0.15 - (m.hero - 40) * 0.5 - (m.moral - 50) * 0.15;
+    const free = this.outruns(this.hunting(ward));
+    // With a friend who can still run, both of them just leave. One who can't is hard to walk away from.
+    if (this.together(m.id, ward) || b.relation === 'ally') want += free ? 25 : -b.attachment * 0.3;
+    else want += (free ? 10 : 0) - b.attachment * 0.3;
+    return want + (this.healthOf(ward) > 60 ? 10 : free ? 0 : -15);
+  }
+
+  /** Whoever they fought for has got away. Then they go too, unless something keeps them there. */
+  private relieved(m: Mind, r: Run): boolean {
+    if (!r.guard || m.mad || r.foe || r.flee > 0) return false;
+    const p = this.host.player();
+    const ward = r.guard === p.id ? (p.alive ? p : null) : this.mind(r.guard);
+    const mine = this.hunting(m.id);
+    const left = ward && this.hunting(ward.id).length > 0;
+    if (!ward || !this.host.fighter(m.id) || (!left && !mine.length)) {
+      if (!left) r.guard = null; // nothing to get away from
+      return false;
+    }
+    const here = (ward === p ? p.zone : this.zoneOf(ward as Mind)) === this.zoneOf(m);
+    if (left || (here && mine.some((e) => dist(e, ward) < CLEAR)) || this.stays(m, ward.id, mine)) return false;
+    Object.assign(r, { guard: null, help: null });
+    this.speak(m, ['They made it. Time to go!', 'That\'s enough. I\'m out of here!'][Math.floor(this.rng() * 2)]);
+    if (m.withPlayer === 'follows' && ward === p && here) {
+      r.regroup = true; // straight back to the player
+      return false;
+    }
+    this.escape(m, r, mine.sort((a, b) => dist(a, m) - dist(b, m))[0]);
+    r.fled = true;
+    r.ran = this.clock;
+    return true;
+  }
+
+  /** What makes somebody finish a fight they could walk away from. */
+  private stays(m: Mind, ward: string, enemies: Fighter[]) {
+    if (enemies.every((e) => e.hp < e.maxHp * 0.25)) return true; // almost done
+    if (this.prey.some((id) => {
+      const o = id !== m.id && id !== ward && this.people().find((x) => x.id === id);
+      return o && o.zone === this.zoneOf(m) && dist(o, m) < SIGHT && (this.together(m.id, id) || ['ally', 'friendly'].includes(m.bonds[id]?.relation));
+    })) return true; // somebody else still needs them
+    const quest = m.plan[m.step]?.do === 'progress' ? this.host.quest?.(m.id) : null;
+    return quest?.kind === 'marked' && enemies.some((e) => dist(e, quest.at) < 40); // it carries what they came for
+  }
+
+  /** Creatures they didn't go looking for. Decided once, when it starts: some draw their weapon, and some would rather be somewhere else. */
+  private stumbles(m: Mind, r: Run, mine: Fighter[]): boolean {
+    const met = !!r.beset && this.clock - r.beset.t < 6;
+    r.beset = { t: this.clock, stand: met && r.beset!.stand };
+    if (met) return !r.beset.stand && this.clock - (r.ran ?? -99) > 9;
+    // Nobody walks into a base by accident, and whoever travels with the player or helps somebody has a reason to be there.
+    r.beset.stand = m.inside !== null || m.withPlayer === 'follows' || !!r.guard || this.stays(m, m.id, mine) || this.rng() >= this.wary(m, mine);
+    return !r.beset.stand;
+  }
+
+  /** How likely they are to run from creatures they stumble into, from 0 to 1. */
+  wary(m: Mind, enemies: Fighter[]): number {
+    const { nerve, snap } = natureOf(this.who(m.id), 0);
+    const odds = this.peril(enemies) / this.might(m.id);
+    return clamp(0.55 + (odds - 1) * 0.3 + (50 - nerve) * 0.006 + (70 - m.hp) * 0.005 - (snap - 30) * 0.004, 0.08, 0.92);
+  }
+
+  /** Whether a fight with creatures has become too much, for themselves or for somebody they are helping. */
+  private outmatched(m: Mind, r: Run): boolean {
+    if (m.mad || r.foe || r.flee > 0 || !this.host.fighter(m.id)) return false;
+    const me = this.host.player().id;
+    const mine = this.hunting(m.id).filter((e) => !isNest(e));
+    const beside = !mine.length && m.withPlayer && this.host.threat(m.id) ? me : null;
+    const ward = r.help?.id ?? beside;
+    const all = [...new Set([...mine, ...(ward ? this.hunting(ward).filter((e) => !isNest(e)) : [])])];
+    if (!all.length) return false;
+    // Whatever is faster and still at their heels after all that running has to be fought, for a while at least.
+    if (this.clock - (r.ran ?? -99) < 21 && mine.some((e) => dist(e, m) < 220 && (e.speed > RUN || !this.outruns([e])))) return false;
+    const near = all.sort((a, b) => dist(a, m) - dist(b, m))[0];
+    const off = mine.length > 0 && this.stumbles(m, r, mine);
+    if (!off && (dist(near, m) > 330 || this.dread(m, all, ward) <= 0)) return false;
+    const o = ward ? this.mind(ward) : null;
+    const pals = !!ward && (this.together(m.id, ward) || m.bonds[ward]?.relation === 'ally');
+    r.help = null;
+    this.escape(m, r, near);
+    r.fled = true;
+    r.ran = this.clock;
+    this.speak(m, (off ? ['Not today!', 'Nope. I\'m leaving!'] : pals ? ['Let\'s get out of here!', 'Forget them, run!', 'We can\'t win this. Come on!'] : ward ? ['I can\'t. I\'m sorry!', 'There\'s nothing more I can do!'] : ['No, no, no. I\'m out of here!', 'Too much. Way too much!'])[Math.floor(this.rng() * (pals && !off ? 3 : 2))]);
+    if (!ward) return true;
+    this.note(m, `Was hurt while helping ${this.name(ward)} against creatures, and ${pals ? 'got both of them to run' : 'ran'}.`, 5);
+    if (!o) return true;
+    if (pals && !o.mad && !this.run(o).foe) {
+      const q = this.run(o);
+      this.escape(o, q, near);
+      Object.assign(q, { dest: r.dest, help: null, fled: true }); // the same way, so they stay together
+    } else if (!pals && o.bonds[m.id]) nudge(o.bonds[m.id], { trust: -6 });
+    return true;
+  }
+
+  /** Backing off from creatures where there is no path to follow: inside, or while staying near the player. */
+  private retreat(f: Fighter, from: Fighter[], world: World): Intent {
+    const out = idleIntent(f.facing);
+    const near = from.filter((e) => dist(e, f) < 460);
+    if (!near.length) return out;
+    let best = -Infinity;
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      const p = { x: f.x + Math.cos(a) * 70, y: f.y + Math.sin(a) * 70 };
+      if (!world.env?.clear(f, p) || (f.depth === 0 && this.host.danger(p))) continue;
+      const score = near.reduce((n, e) => n - 1e4 / Math.max(20, dist(e, p)), 0) + Math.cos(a - Math.atan2(f.vy, f.vx)) * 6;
+      if (score <= best) continue;
+      best = score;
+      Object.assign(out, { aim: a, mx: Math.cos(a), my: Math.sin(a) });
+    }
+    return out;
   }
 
   chatting(id: string) { return this.chats.some((c) => c.a === id || c.b === id); }
@@ -1080,6 +1289,7 @@ export class Society {
       return false;
     }
     r.dest = dist(by, m) > 95 ? { x: by.x, y: by.y } : null;
+    if (r.dest) r.chase = this.clock;
     if (q.stage === 0) {
       if (dist(by, m) > 135) return true;
       if (q.by === this.host.player().id) {
@@ -1196,10 +1406,14 @@ export class Society {
     return true;
   }
 
-  /** The player tries to frighten them off. The hurt and the timid run. */
-  scare(m: Mind): boolean {
+  /**
+   * The player tries to frighten them. The hurt and the timid run, and others who give in lower their weapon.
+   * Null when the player started the fight: then they have nothing to back out of, and it is only talk.
+   */
+  scare(m: Mind): 'runs' | 'yields' | false | null {
     const p = this.host.player();
     const r = this.run(m);
+    if (this.mood(m).at === 'you_attacked') return null;
     if (r.deaf === p.id) return false;
     const armed = p.weapon === 'fists' ? -10 : isGun(p.weapon) ? 18 : 8;
     if (20 + armed + (100 - m.hp) * 0.6 < this.nerve(m) * 0.9) {
@@ -1208,11 +1422,19 @@ export class Society {
       this.note(m, `${this.name(p.id)} tried to scare them in a fight. It didn't work.`, 3);
       return false;
     }
+    if (this.nerve(m) >= 40 && m.hp >= 50) {
+      this.settle(m, p.id);
+      this.truce(m.id);
+      m.after = { how: 'fight', tried: false };
+      this.note(m, `They attacked ${this.name(p.id)}, who frightened them into giving up.`, 6);
+      this.record('peace', `${this.name(p.id)} frightened ${this.name(m.id)} into giving up their attack.`, [p.id, m.id]);
+      return 'yields';
+    }
     this.note(m, `${this.name(p.id)} scared them off in a fight.`, 6);
     this.record('peace', `${this.name(p.id)} scared ${this.name(m.id)} off.`, [p.id, m.id]);
     m.after = { how: 'scared', tried: false };
     this.escape(m, r, p);
-    return true;
+    return 'runs';
   }
 
   /** The player asks to put a fight behind them. One try a day. */
@@ -1270,6 +1492,7 @@ export class Society {
   eventAt(p: Vec, visible: (m: Mind) => boolean, soon = false): GameEvent | null {
     const now = this.host.minutes();
     const group = this.band().map((m) => m.id);
+    if (group.length) this.recast(group);
     // The group's own scenes go by the clock. They only wait for a fight to end, and after a while nobody has to be in the right spot anymore.
     const due = this.state.events.filter((e) => now >= e.from && now <= e.until && !!e.place !== !!e.group).sort((a, b) => Number(!!b.group) - Number(!!a.group) || (a.group ? a.from - b.from : 0));
     return due.find((e) => (e.group ? !this.host.threat(this.host.player().id) : !soon && (isAt(this.over, e.place!, p) || (!!e.finds && now >= e.from + 60))) && this.complete(e, group) && e.cast.every((id) => {
@@ -1278,6 +1501,18 @@ export class Society {
       if (!r || m.mad || r.foe || r.flee > 0 || r.peace || r.chat || (e.group && this.host.threat(id))) return false;
       return (!!e.group && now >= e.from + 20) || (group.includes(id) ? !m.inside && dist(m, p) < 900 : !visible(m));
     })) ?? null;
+  }
+
+  /** Somebody who was meant to be in a scene of the group has died or left. The rest still get something at that time, only another one. */
+  private recast(group: string[]) {
+    const now = this.host.minutes();
+    this.state.events = this.state.events.flatMap((e) => {
+      if (!e.group || now < e.from || (this.complete(e, group) && e.cast.every((id) => this.mind(id) && !this.mind(id)!.mad))) return [e];
+      const seen = this.state.log.filter((x) => x.kind === 'event').map((x) => x.text);
+      const other = plotsFor(new Rng(this.host.day() * 1440 + e.from, `recast:${group.join()}`), this.state.minds.filter((m) => !m.mad), (id) => this.name(id), this.host.player().id, placesOf(this.over, this.host.story().gate), this.host.day(), group)
+        .find((x) => x.group && !seen.some((t) => t.startsWith(`${x.title}.`)) && !this.state.events.some((q) => q.title === x.title));
+      return other ? [{ ...other, from: e.from }] : [];
+    });
   }
 
   /** The scenes that could still happen right now, if the player goes there. */
@@ -1347,18 +1582,20 @@ export class Society {
   }
 
   /** Somebody died. `by` is whoever did it, or null for monsters and accidents. Some deaths leave nothing behind. */
-  killed(victim: string, by: string | null, weapon: WeaponId | null, at: Vec, zone = 'over', trace = true, own = false) {
+  killed(victim: string, by: string | null, weapon: WeaponId | null, at: Vec, zone = 'over', trace = true, own = false, how: Fate | null = null) {
     const player = this.host.player().id;
     const first = by ? this.began.get(this.pair(by, victim))?.by ?? by : null;
     const fair = first !== by || (!!by && this.provoked(victim, by)); // the dead one had it coming
     const seen = this.witnesses(at, zone, [victim, by ?? '']);
     const v = this.mind(victim);
     const mad = this.madness(victim) === 'rampage';
+    const cause = by || own ? null : how ?? (v && v.infected !== null && v.infected < 1 ? 'infection' : null);
+    if (v && cause) this.neglected(v, cause);
     if (v) this.orphan(v);
     if (v?.wreck?.parts.length) this.host.spill?.(v.wreck.parts, at);
     this.state.minds = this.state.minds.filter((m) => m.id !== victim);
     this.runs.delete(victim);
-    const body: Body = { id: victim, by, weapon: by || own ? weapon : null, x: Math.round(at.x), y: Math.round(at.y), zone, day: this.host.day(), at: Math.round(this.host.minutes()), found: [], examined: [], bones: false, own, misled: [], saw: seen.map((w) => w.id),
+    const body: Body = { id: victim, by, weapon: by || own ? weapon : null, x: Math.round(at.x), y: Math.round(at.y), zone, day: this.host.day(), at: Math.round(this.host.minutes()), found: [], examined: [], bones: false, own, cause, misled: [], saw: seen.map((w) => w.id),
       places: Object.fromEntries([...this.state.minds.map((m) => [m.id, this.whereabouts(m)])]) };
     const p = this.host.player();
     if (by === player || (p.zone === zone && dist(p, at) < 700)) this.learn(victim);
@@ -1370,7 +1607,7 @@ export class Society {
     if (by === player && weapon && weapon !== 'fists') this.state.cases.push({ victim, weapon });
     const lost = this.madness(victim);
     this.record(by ? 'kill' : 'death', by ? `${this.name(by)} killed ${this.name(victim)}${weapon && weapon !== 'fists' ? ` with a ${weapon}` : ''}${mad ? ', who had lost their mind' : fair ? ', who had started it' : ''}.`
-      : own ? `${this.name(victim)} took their own life.` : lost === 'run' ? `${this.name(victim)} ran into the white and never came back.` : `${this.name(victim)} died. No person did it.`,
+      : own ? `${this.name(victim)} took their own life.` : lost === 'run' ? `${this.name(victim)} ran into the white and never came back.` : `${this.name(victim)} ${cause ? FATE_TEXT[cause] : 'died. No person did it'}.`,
       by ? [by, victim] : [victim], { x: at.x, y: at.y, zone });
     const killer = by ? this.mind(by) : null;
     if (killer) {
@@ -1395,7 +1632,7 @@ export class Society {
       if (r.foe === victim) r.foe = null;
       if (!by) {
         if (own) body.examined.push(w.id);
-        this.note(w, own ? `Saw that ${this.name(victim)} took their own life.` : `Saw ${this.name(victim)} die. No person did it.`, 6);
+        this.note(w, own ? `Saw that ${this.name(victim)} took their own life.` : cause ? `Was there when ${this.name(victim)} ${FATE_TEXT[cause]}.` : `Saw ${this.name(victim)} die. No person did it.`, 6);
         this.strain(w, 6);
         continue;
       }
@@ -1447,15 +1684,14 @@ export class Society {
     if (!this.state.omens.some((o) => o.what === what)) this.state.omens.push({ what, day: this.host.day(), at: Math.round(this.host.minutes()) });
   }
 
-  /** What they open with on the day the world changed, once. */
-  news(m: Mind): Talk | null {
+  /** The first thing they say on the day the world changed, before the talk goes on as usual. Only once. */
+  news(m: Mind): string | null {
     const today = this.state.omens.filter((o) => o.day === this.host.day()).map((o) => o.what);
     const player = this.host.player().id;
     const grim = m.noticed.includes(`unjust:${player}`) || (m.bonds[player]?.guilt ?? 0) >= 65;
     const id = today.includes('grate') && this.state.minds.length + 1 <= 4 ? (grim ? 'grate_open_killer' : 'grate_open') : today.includes('ship') ? 'ship' : today.includes('dead_zone') ? 'dead_zone' : null;
     if (!id || !this.once(m, `omen:${id}`)) return null;
-    const talk = this.scene(m, id);
-    return { ...talk, start: talk[id] };
+    return this.scene(m, id)[id].says;
   }
 
   /** Somebody dealt with an enemy that was after this contestant. */
@@ -1508,6 +1744,21 @@ export class Society {
     if (stay.length) this.host.tell(`You lead the group now: ${stay.map((m) => this.name(m.id)).join(', ')}`);
   }
 
+  /** What everybody takes with them from the opening scene. `said` is what the player chose. */
+  introduced(memory: string, said: string[], results: Result[]) {
+    const at = 480; // 8:00
+    const points = [...new Set(results.flatMap((t) => (t.do === 'recall' && t.text ? [t.text] : [])))].slice(0, 5);
+    const player = this.host.player().id;
+    const mine = said.map((t) => `${this.name(player)} said: "${t}"`);
+    const all = [memory, ...points, ...mine].filter(Boolean).join(' ').slice(0, 1000);
+    for (const m of this.state.minds) if (all) m.past.push({ day: 1, at, text: all, weight: 8 });
+    for (const t of results) {
+      const b = t.do === 'bond' && t.to ? this.mind(t.who)?.bonds[t.to] : null;
+      // Only a first impression, however strongly it was written.
+      if (b) nudge(b, Object.fromEntries(Object.entries(t.effect).map(([k, v]) => [k, clamp(v, -12, 12)])));
+    }
+  }
+
   /** What the talk around the fire changes. `said` is what the player chose. */
   gathered(memory: string, said: string[], results: Result[], restless: string[] = []) {
     const day = this.host.day();
@@ -1546,6 +1797,7 @@ export class Society {
       this.loosen(m, restless.includes(m.id) ? -8 : -1);
       if (restless.includes(m.id)) keep(m, 'Thought about going off alone, and stayed with the group.', 6);
     }
+    for (const m of group) m.noticed = m.noticed.filter((n) => !n.startsWith('neglect:') && !n.startsWith('refused:')); // it has been said
     this.state.ideas = this.state.ideas.filter((i) => this.mind(i.who)?.withPlayer === 'follows' && (!i.to || this.mind(i.to)));
     this.state.camp = null;
   }
@@ -2054,8 +2306,13 @@ export class Society {
       if (!b || b.relation === 'hostile') this.part(m, 'goodbye'); // anything less than that waits for the campfire
     }
     this.heel(m, r);
+    if (this.relieved(m, r) || this.outmatched(m, r)) return;
     if (m.inside ? this.indoors(m, r) : this.combat(m, r)) return;
     if (r.flee > 0) return;
+    if (Math.floor(this.clock) !== Math.floor(this.clock - TICK)) {
+      this.scavenge(m);
+      if (this.head(m) === m.id) this.tend(m, r);
+    }
     if (this.lacking(m, r)) return;
     if (r.detour) {
       const body = this.state.bodies.find((x) => x.id === r.detour);
@@ -2200,40 +2457,233 @@ export class Society {
 
   /** Hunger, thirst, cold, heat or a mind close to giving out come before any plan. True while they deal with it. */
   private lacking(m: Mind, r: Run): boolean {
-    if (m.inside) return false;
+    const grave = m.infected !== null || m.water < 10 || m.food < 10;
+    if (m.inside && (!grave || m.withPlayer || m.party || !this.leave(m))) return false; // that can't wait until they feel like going out
     const follows = m.withPlayer === 'follows' || !!m.party;
     if (!r.need) {
       if (this.clock < 5 || r.tired > 80) return false;
-      const what = m.temp > 78 || m.water < 25 ? 'water' : m.temp < -78 ? 'warmth' : m.food < 25 && !m.foods ? 'food' : m.mind < 22 && !m.withPlayer && !m.noticed.includes(`rest:${this.host.day()}`) ? 'rest' : null;
-      if (!what || m.noticed.includes(`gave up:${what}:${this.host.day()}`)) return false;
+      const what = m.infected !== null && !follows ? 'cure' : m.temp > 70 && !follows ? 'cool' : m.temp < -70 ? 'warmth' : m.water < 25 || m.temp > 70 ? 'water' : m.food < 25 && !m.foods ? 'food' : m.mind < 22 && !m.withPlayer && !m.noticed.includes(`rest:${this.host.day()}`) ? 'rest' : null;
+      if (!what || m.noticed.includes(this.dropped(what, grave))) return false;
       // Somebody who follows only leaves for something close by.
-      if (follows && (what === 'rest' || what === 'warmth' || !this.closeBy(m, what))) return false;
-      r.need = { what, t: 0, count: r.count, hold: r.hold };
-      Object.assign(r, { dest: null, spot: null, loot: null, count: 0, hold: 0, stuck: 0 });
-      this.say(m, { water: 'I need water. Now.', food: 'I can\'t go on without food.', warmth: 'I have to get out of this cold.', rest: 'I need to sit down. Just for a moment.' }[what]);
+      if (follows && (what === 'cure' || what === 'cool' || what === 'rest' || what === 'warmth' || !this.closeBy(m, what))) return false;
+      this.attendTo(r, what);
+      this.say(m, { water: 'I need water. Now.', cool: 'This heat is killing me. I have to get out of it.', food: 'I can\'t go on without food.', warmth: 'I have to get out of this cold.', rest: 'I need to sit down. Just for a moment.', cure: 'It got into my blood. There has to be a cure somewhere.' }[what]);
     }
-    const q = r.need;
+    const q = r.need!;
     q.t += TICK;
-    let done = q.t > 70;
-    if (done) this.once(m, `gave up:${q.what}:${this.host.day()}`);
+    let done = q.t > (q.what === 'cure' ? 150 : 70) || (!!q.for && !this.crew(m.id).includes(q.for));
+    if (done) this.once(m, this.dropped(q.what, grave));
     else if (q.what === 'rest') {
       r.dest = null;
       if (q.t >= 14) {
-        this.once(m, `rest:${this.host.day()}`);
-        m.mind = Math.min(100, m.mind + 18);
+        if (!q.for) this.once(m, `rest:${this.host.day()}`);
+        for (const o of this.nearCrew(m)) o.mind = Math.min(100, o.mind + 18);
         done = true;
       }
     } else if (q.what === 'warmth') {
-      const { hexes } = this.over.hexes;
-      r.spot ??= this.over.arrive.filter((_, i) => hexes[i].biome !== 'tundra' && hexes[i].biome !== 'white' && (this.host.story().gate || !this.over.sealed.has(i))).sort((a, b) => dist(a, m) - dist(b, m))[0] ?? null;
-      r.dest = r.spot;
-      done = !r.spot || m.temp > -45;
-    } else done = this.gather(m, r, step('gather', { what: q.what }));
+      done = this.shelter(m, r, 'tundra', this.over.fires.filter((p) => this.reachable(m, p)));
+    } else if (q.what === 'cool') {
+      done = this.shelter(m, r, 'desert', this.shores(m, r));
+    } else if (q.what === 'cure') done = this.forage(m, r, (i) => i === 'cure');
+    else if (q.what === 'water') done = this.gather(m, r, step('gather', { what: 'water' }));
+    else done = this.forage(m, r, isFood);
     if (done) {
+      if (q.t < 1) this.once(m, this.dropped(q.what, grave)); // there is nothing to be had
       Object.assign(r, { dest: null, spot: null, loot: null, count: q.count, hold: q.hold, stuck: 0, need: null });
       return false;
     }
     return true;
+  }
+
+  /** The closest spots where they can get into the water. */
+  private shores(m: Mind, r: Run): Vec[] {
+    return this.over.water.map((w) => {
+      const a = Math.atan2(m.y - w.shallow.y, m.x - w.shallow.x);
+      const k = blobRadius(w.shallow, a) - 30;
+      return { x: w.shallow.x + Math.cos(a) * k, y: w.shallow.y + Math.sin(a) * k };
+    }).filter((q) => this.reachable(m, q) && !r.given.has(`shore:${Math.round(q.x / 400)}:${Math.round(q.y / 400)}`)).sort((a, b) => dist(a, m) - dist(b, m));
+  }
+
+  /** Gets themselves, or whoever they do it for, out of the heat or the cold, and waits there until it is over. */
+  private shelter(m: Mind, r: Run, from: BiomeId, relief: Vec[]): boolean {
+    const { hexes } = this.over.hexes;
+    const id = r.need?.for;
+    const temps = [m.temp, (id && (this.mind(id) ?? (id === this.host.player().id ? this.host.needs?.() : null))?.temp) || 0];
+    if (temps.every((t) => Math.abs(t) < 15)) return true;
+    r.spot ??= [...relief, ...this.over.arrive.filter((p, i) => hexes[i].biome !== from && !['tundra', 'desert', 'white'].includes(hexes[i].biome) && this.reachable(m, p))].sort((a, b) => dist(a, m) - dist(b, m))[0] ?? null;
+    // Out of it is out of it, wherever they were heading.
+    const safe = this.over.hexes.at(m.x, m.y)?.biome !== from && this.over.hexes.locate(m.x, m.y).out < -120;
+    r.dest = safe || (r.spot && dist(r.spot, m) < 40) ? null : r.spot;
+    if (r.stuck > 6 && r.spot) {
+      r.given.add(`shore:${Math.round(r.spot.x / 400)}:${Math.round(r.spot.y / 400)}`);
+      Object.assign(r, { spot: null, stuck: 0 });
+    }
+    return !r.spot && !safe;
+  }
+
+  /** Under what name they remember that they looked for this in vain. When it is a matter of life and death they try again later. */
+  private dropped(what: string, grave: boolean) { return `gave up:${what}:${this.host.day()}${grave ? `:${Math.floor(this.host.minutes() / 150)}` : ''}`; }
+
+  private attendTo(r: Run, what: NonNullable<Run['need']>['what'], who?: string) {
+    r.need = { what, for: who, t: 0, count: r.count, hold: r.hold };
+    Object.assign(r, { dest: null, spot: null, loot: null, count: 0, hold: 0, stuck: 0 });
+  }
+
+  /** Everybody of their group who is right there, themselves included. */
+  private nearCrew(m: Mind): Mind[] {
+    return this.crew(m.id).flatMap((id) => this.mind(id) ?? []).filter((o) => o === m || (!o.mad && this.zoneOf(o) === this.zoneOf(m) && dist(o, m) < 450));
+  }
+
+  /** Looks for something that mostly lies around indoors, one house after the other. True when they have it, or run out of houses. */
+  private forage(m: Mind, r: Run, wanted: (item: LootId) => boolean): boolean {
+    const taken = this.host.taken();
+    const open = (q: Vec) => !this.host.danger(q) && this.reachable(m, q);
+    if (!r.spot) {
+      const lying = this.over.loot.filter((l) => wanted(l.item) && !taken.has(l.id) && !r.given.has(l.id) && dist(l, m) < 3500 && open(l)).sort((a, b) => dist(a, m) - dist(b, m))[0];
+      const door = lying ?? this.over.portals.filter((p) => {
+        const [kind, id] = p.zone.split(':');
+        return kind === 'in' && this.over.buildings.get(id)?.kind !== 'tower' && !this.host.story().ruins.includes(id) && !r.given.has(p.id) && dist(p, m) < 9000 && open(p);
+      }).sort((a, b) => dist(a, m) - dist(b, m))[0];
+      if (!door) return true;
+      Object.assign(r, { spot: { x: door.x, y: door.y }, loot: door.id, hold: 0, stuck: 0 });
+    }
+    r.dest = r.spot;
+    if (dist(m, r.spot!) > 60 && r.stuck < 5) return false;
+    if (dist(m, r.spot!) < 130 && (r.hold += TICK) < 1.5) return false; // a quick look around
+    const zone = dist(m, r.spot!) < 130 ? this.over.portals.find((p) => p.id === r.loot)?.zone : undefined;
+    const found = zone ? this.host.stock(zone) : dist(m, r.spot!) < 130 ? this.over.loot.filter((l) => l.id === r.loot) : [];
+    let got = false;
+    for (const l of found) {
+      if (taken.has(l.id) || !carries(m, l.item)) continue;
+      taken.add(l.id);
+      pack(m, l.item);
+      got ||= wanted(l.item);
+    }
+    r.given.add(r.loot!);
+    Object.assign(r, { spot: null, loot: null, dest: null, stuck: 0, hold: 0 });
+    return got;
+  }
+
+  /** Whatever useful lies at their feet goes into their pockets. Whoever is with the player leaves it to them. */
+  private scavenge(m: Mind) {
+    if (m.inside || m.mad || this.crew(m.id).includes(this.host.player().id)) return;
+    const taken = this.host.taken();
+    for (const l of this.over.loot) {
+      if (Math.abs(l.x - m.x) > 130 || Math.abs(l.y - m.y) > 130 || taken.has(l.id) || !carries(m, l.item)) continue;
+      taken.add(l.id);
+      pack(m, l.item);
+      return;
+    }
+  }
+
+  /** A leader keeps an eye on the others. They share what they have, and go looking for the rest when it gets dire, unless something matters more to them. */
+  private tend(m: Mind, r: Run) {
+    if (m.mad || r.foe || r.flee > 0 || r.help || r.peace) return;
+    const player = this.host.player();
+    // Whoever they like best comes first.
+    const crew = this.crew(m.id).sort((a, b) => (m.bonds[b]?.attachment ?? 0) - (m.bonds[a]?.attachment ?? 0));
+    for (const id of crew) {
+      if (id === m.id) continue;
+      const o = this.mind(id);
+      const you = id === player.id ? this.host.needs?.() ?? null : null;
+      const s: Shape | null = o ?? you;
+      const at = o ?? player;
+      if (!s || o?.mad || (o ? this.zoneOf(o) : player.zone) !== this.zoneOf(m) || dist(at, m) > 450) continue;
+      const grave = lacks(s, true);
+      for (const want of lacks(s)) {
+        const turn = `:${id}:${want}:${this.host.day()}:${Math.floor(this.host.minutes() / 150)}`;
+        if (m.noticed.includes(`cared${turn}`) || m.noticed.includes(`passed${turn}`)) continue;
+        const dire = grave.includes(want);
+        if (you?.own.includes(want)) { // they only have to use it
+          this.once(m, `cared${turn}`);
+          this.say(m, { food: 'You have food on you. Eat something.', water: 'Drink something, before you fall over.', cool: 'You\'re burning up. Drink something.', warmth: 'You\'re shaking. Light your torch.', medkit: 'You\'re bleeding everywhere. Use that medkit.', cure: 'You have a cure. What are you waiting for? Take it!', mind: '' }[want]);
+          return;
+        }
+        const has = want === 'food' ? m.foods > 0 && m.food > 20 : want === 'water' || want === 'cool' ? m.drinks > 0 && m.water > 20 : want === 'medkit' ? m.medkits > 0 : want === 'cure' ? m.cures > 0 && m.infected === null : want === 'mind' && !r.chat;
+        if (!has && !dire && (want === 'cool' || want === 'warmth') && this.once(m, `saw${turn}`)) {
+          this.say(m, want === 'cool' ? `${this.name(id)}, you don't look good. We can't stay in this heat for long.` : `${this.name(id)}, your lips are blue. We can't stay out here for long.`);
+          continue;
+        }
+        if (!has && (!dire || r.need || want === 'medkit')) continue; // wounds close on their own
+        if (busy(m, id, dire, !has)) {
+          this.once(m, `passed${turn}`);
+          if (!dire) continue;
+          this.say(m, ['There is no time for that now. Keep up.', 'You\'ll have to hold on. This is more important.', 'We all have problems. We keep going.'][Math.floor(this.rng() * 3)]);
+          this.note(m, `Saw that ${this.name(id)} was in a bad way (${WHY[want]}), and put something else first.`, 5);
+          if (o) this.letDown(o, m.id, want);
+          return;
+        }
+        if (has) {
+          this.once(m, `cared${turn}`);
+          if (want === 'food') m.foods--;
+          else if (want === 'water' || want === 'cool') m.drinks--;
+          else if (want === 'medkit') m.medkits--;
+          else if (want === 'cure') m.cures--;
+          this.say(m, { food: 'Here, eat something. You need it more than I do.', water: 'Drink this. Slowly.', cool: 'You\'re burning up. Here, drink this.', medkit: 'Hold still. Let me patch you up.', cure: 'Take this. Quickly.', mind: 'Hey. Look at me. We get through this together.', warmth: '' }[want]);
+          if (o) this.helped(o, m.id, want, { food: FOODS.bread, water: SODA, cool: SODA, medkit: MEDKIT, cure: 0, mind: 14, warmth: 0 }[want]);
+          else this.host.hand?.(m.id, want);
+          return;
+        }
+        if (!this.leave(m)) continue; // nothing can be done about it in here
+        this.once(m, `passed${turn}`);
+        this.attendTo(r, want === 'mind' ? 'rest' : want as 'food' | 'water' | 'warmth' | 'cool' | 'cure', id);
+        const name = this.name(id);
+        this.say(m, { food: `${name} needs food. We look for some, now.`, water: `${name} needs water. This way.`, cool: `${name} can't take this heat anymore. Follow me, we get out of here.`, cure: `${name} needs a cure. Come on, hurry!`, warmth: `${name} is freezing. We have to get out of here.`, mind: `Let's rest for a moment. ${name} needs it.`, medkit: '' }[want]);
+        this.note(m, `Dropped everything to help ${name}, who was in a bad way (${WHY[want]}).`, 5);
+        if (o) this.note(o, `${this.name(m.id)} dropped everything to help them.`, 6);
+        return;
+      }
+    }
+  }
+
+  /** Somebody in the group got what they needed, from `by`. */
+  helped(m: Mind, by: string, want: Want, amount: number) {
+    relieve(m, want, amount);
+    const f = this.host.fighter(m.id);
+    if (f) Object.assign(f, { hp: want === 'medkit' ? m.hp : f.hp, infected: m.infected });
+    const b = m.bonds[by];
+    if (b) nudge(b, want === 'cure' || want === 'medkit' ? { trust: 10, attachment: 8, guilt: -5 } : { trust: 5, attachment: 4 });
+    this.note(m, `${this.name(by)} looked after them when they were in a bad way (${WHY[want]}).`, want === 'cure' ? 8 : 5);
+  }
+
+  /** Whoever leads them saw what they needed, and didn't care enough. */
+  letDown(m: Mind, by: string, want: Want) {
+    this.once(m, `refused:${by}`);
+    const b = m.bonds[by];
+    if (b) nudge(b, { trust: -7, attachment: -4 });
+    this.loosen(m, 3);
+    this.note(m, `${this.name(by)} saw that they were in a bad way (${WHY[want]}), and did nothing about it.`, 6);
+  }
+
+  /** Somebody in a group fell to something that others could have prevented. The rest look at whoever leads them. */
+  private neglected(v: Mind, how: Fate | null) {
+    const boss = this.head(v);
+    if (boss === v.id || v.mad) return;
+    const player = this.host.player().id;
+    const ignored = v.noticed.includes(`refused:${boss}`);
+    const what = `${this.name(v.id)} ${how ? FATE_TEXT[how] : 'lost their mind'}`;
+    const upset: string[] = [];
+    for (const id of this.crew(v.id)) {
+      const o = this.mind(id);
+      const b = o?.bonds[boss];
+      if (!o || !b || o === v || id === boss) continue;
+      nudge(b, ignored ? { trust: -30, attachment: -12, guilt: 25 } : { trust: -18, attachment: -6, guilt: 10 });
+      this.once(o, `neglect:${boss}`);
+      this.loosen(o, 5);
+      this.note(o, `${what} while ${this.name(boss)} led the group${ignored ? ', and had known that they needed help' : ''}. They hold that against ${this.name(boss)}.`, 8);
+      upset.push(id);
+      // With the player around, that is something for the campfire.
+      if (o.party !== boss || o.withPlayer || this.leader()?.id === boss || this.rng() > (ignored ? 0.75 : 0.4)) continue;
+      o.party = null;
+      if (b.relation === 'ally') b.relation = 'neutral';
+      this.say(o, 'You were supposed to look after us. I\'m done following you.');
+      this.record('bond', `${this.name(id)} left ${this.name(boss)}'s group after ${what}.`, [id, boss], this.spotOf(o));
+    }
+    const lead = this.mind(boss);
+    if (lead) {
+      this.strain(lead, 8);
+      this.note(lead, `${what} while they led the group.`, 8);
+    } else if (boss === player && upset.length) this.host.tell(`${what}. ${upset.map((id) => this.name(id)).join(', ')} blame${upset.length > 1 ? '' : 's'} you`);
   }
 
   private closeBy(m: Mind, what: 'food' | 'water') {
@@ -2258,10 +2708,10 @@ export class Society {
     if (!m.inside || r.foe || r.room.t > 0) return;
     r.room.t = 4 + this.rng() * 4;
     const taken = this.host.taken();
-    const loot = this.host.stock(m.inside).find((l) => !taken.has(l.id) && ((l.item in FOODS && m.foods < 3) || this.better(m, l.item as WeaponId)));
+    const loot = this.host.stock(m.inside).find((l) => !taken.has(l.id) && (carries(m, l.item) || this.better(m, l.item as WeaponId)));
     if (!loot) return;
     taken.add(loot.id);
-    if (loot.item in FOODS) m.foods++;
+    if (carries(m, loot.item)) pack(m, loot.item);
     else this.arm(m, loot.item as WeaponId);
   }
 
@@ -2339,6 +2789,13 @@ export class Society {
         } else this.escape(m, r, near);
       }
     }
+    if (r.fled && r.flee > 0 && r.dest && dist(r.dest, m) < 300) {
+      // Got that far already, and something is still coming: on to the next place.
+      const near = this.hunting(m.id).sort((a, b) => dist(a, m) - dist(b, m))[0];
+      const { flee } = r;
+      if (near) this.escape(m, r, near);
+      r.flee = flee;
+    }
     const foe = r.foe ? all.find((o) => o.id === r.foe) : null;
     if (!foe || dist(foe, m) > 900 || (r.foeT <= 0 && m.bonds[foe.id]?.relation !== 'hostile')) {
       r.foe = null;
@@ -2355,8 +2812,9 @@ export class Society {
     return true;
   }
 
-  private escape(m: Mind, r: Run, from: Vec) {
+  private escape(m: Mind, r: Run, from: Vec & { id?: unknown }) {
     r.foe = null;
+    r.from = typeof from.id === 'string' ? from.id : null;
     r.flee = 9;
     r.tired = 60;
     const a = angleTo(from, m);
@@ -2474,6 +2932,7 @@ export class Society {
     r.dest = at;
     const d = dist(at, m);
     if (d < 420) r.met = true;
+    if (d > 110 && this.people().some((o) => o.id === s.who && dist(o, at) < 1)) r.chase = this.clock; // they can see them, and hurry
     if (s.do === 'hunt') {
       const prey = this.name(s.who!);
       this.record('plot', `${this.name(m.id)} set out to kill ${prey}${s.why ? { justice: ', for what they had done', game: ' to get closer to winning', grudge: ' over a grudge' }[s.why] : ''}.`, [m.id], undefined, true);
@@ -2558,11 +3017,7 @@ export class Society {
     };
     if (what === 'water') {
       if (!r.spot) {
-        const shores = this.over.water.map((w) => {
-          const a = Math.atan2(m.y - w.shallow.y, m.x - w.shallow.x);
-          const k = blobRadius(w.shallow, a) - 30;
-          return { x: w.shallow.x + Math.cos(a) * k, y: w.shallow.y + Math.sin(a) * k };
-        }).filter((q) => this.reachable(m, q) && !r.given.has(`shore:${Math.round(q.x / 400)}:${Math.round(q.y / 400)}`)).sort((a, b) => dist(a, m) - dist(b, m));
+        const shores = this.shores(m, r);
         if (!shores.length) return true;
         r.spot = shores[0];
       }
@@ -2576,8 +3031,7 @@ export class Society {
           return false;
         }
       }
-      m.water = 100;
-      m.temp = Math.min(m.temp, 0);
+      for (const o of this.nearCrew(m)) Object.assign(o, { water: 100, temp: Math.min(o.temp, 0) });
       m.stains = [];
       return got();
     }
@@ -2885,7 +3339,8 @@ export class Society {
     }
     r.dest = null;
     r.hold += TICK;
-    if (r.hold < 18 || this.host.player().zone === camp.id) return false;
+    // Nobody goes in there hurt if they can catch their breath first.
+    if (r.hold < 18 || (m.hp < 75 && r.hold < 120) || this.host.player().zone === camp.id) return false;
     r.hold = 0;
     return this.raid(m, camp, w);
   }
@@ -3663,9 +4118,12 @@ export class Society {
     return from !== null;
   }
 
+  /** Whether they are after somebody who keeps walking away from them. Fights are something else. */
+  private chasing(r: Run) { return !r.foe && r.flee <= 0 && !!r.dest && this.clock - (r.chase ?? -9) <= TICK; }
+
   private pace(m: Mind) {
     const lead = this.tied(m);
-    return WALK * (lead && dist(lead, m) > 180 ? HURRY : 1) * [1, 0.75, 0.45][this.env.depth(m.x, m.y)];
+    return WALK * (this.chasing(this.run(m)) ? CHASE : lead && dist(lead, m) > 180 ? HURRY : 1) * [1, 0.75, 0.45][this.env.depth(m.x, m.y)];
   }
 
   private glide(m: Mind, r: Run) {
@@ -3685,8 +4143,24 @@ export class Society {
     }
   }
 
-  /** What a contestant near the player does this step. `local` is the zone they are standing in, and `trail` the player's footprints. */
+  /** What a contestant near the player does this step. Whoever has something at their heels dashes whenever they can. */
   intent(id: string, world: World, brain: Brain, dt: number, trail: Vec[]): Intent {
+    const out = this.moves(id, world, brain, dt, trail);
+    const m = this.self?.id === id ? this.self : this.mind(id)!;
+    const r = this.run(m);
+    const f = brain.me;
+    if (m.mad || out.roll !== null || out.attack || f.state !== 'idle' || f.rollCd > 0 || Math.hypot(out.mx, out.my) < 0.5 || !(r.flee > 0 || (r.regroup && this.hunting(id).length))) return out;
+    const person = r.from ? this.target(r.from, world) : null;
+    // From creatures they keep it up until they are really gone. Easing off early only lets a wolf catch up.
+    if (!(r.fled && r.flee > 0) && ![...this.hunting(id), ...(person ? [person] : [])].some((e) => dist(e, f) < 400)) return out;
+    const a = Math.atan2(out.my, out.mx);
+    const end = { x: f.x + Math.cos(a) * 155, y: f.y + Math.sin(a) * 155 };
+    if (world.env?.clear(f, end) && (m.inside || !this.host.danger(end))) out.roll = a;
+    return out;
+  }
+
+  /** Where they go and what they fight, before any dashing. `local` is the zone they are standing in, and `trail` the player's footprints. */
+  private moves(id: string, world: World, brain: Brain, dt: number, trail: Vec[]): Intent {
     const m = this.self?.id === id ? this.self : this.mind(id)!;
     const r = this.run(m);
     const f = brain.me;
@@ -3713,12 +4187,23 @@ export class Society {
       brain.alert = true;
       brain.home = null;
       brain.hasToken = true;
+      f.speed = RUN;
       if (mark !== foe && !m.mad) this.cover(m, r, mark);
       return brain.think(world, mark, [], dt);
     }
+    if (r.flee <= 0) r.fled = false;
+    if (r.fled && !strayed && !r.foe) {
+      const from = [...new Set([...this.hunting(id), ...(m.withPlayer ? this.hunting(lead.id) : [])])];
+      // First of all away from them. The way to somewhere safe can wait until there is some room.
+      if (m.inside || m.withPlayer || !r.path.length || from.some((e) => dist(e, f) < 200)) {
+        f.speed = RUN;
+        return this.retreat(f, from, world);
+      }
+    }
     const leading = this.tied(m);
     const behind = !!leading && dist(leading, f) > 180;
-    f.speed = RUN * (behind ? HURRY : 1);
+    const chasing = this.chasing(r);
+    f.speed = RUN * (chasing ? CHASE : behind ? HURRY : 1);
     const out = idleIntent(f.facing);
     let to: Vec | null = null;
     if (strayed || (m.withPlayer === 'follows' && !r.foe && !r.detour && !r.peace && !r.wait && !r.help)) {
@@ -3748,7 +4233,7 @@ export class Society {
     }
     // A little sideways when something is in the way.
     const slip = r.stuck > 0.6 ? Math.sin(this.clock * 3 + f.id) * 1.2 : 0;
-    const hurry = r.flee > 0 || r.foe || m.mad || behind || m.withPlayer === 'follows' ? 1 : 0.8;
+    const hurry = r.flee > 0 || r.foe || m.mad || behind || chasing || m.withPlayer === 'follows' ? 1 : 0.8;
     out.mx = Math.cos(out.aim + slip) * hurry;
     out.my = Math.sin(out.aim + slip) * hurry;
     return out;
@@ -3795,6 +4280,7 @@ export class Society {
   /** Fighting a creature for the player's sake, and saying so. */
   private cover(m: Mind, r: Run, enemy: Fighter) {
     const p = this.host.player();
+    if (this.hunting(p.id).includes(enemy)) r.guard = p.id;
     if (r.covering > 0 || r.foe === p.id || (r.help?.id !== p.id && this.host.threat(p.id) !== enemy)) return;
     r.covering = 14;
     this.speak(m, this.once(m, `cover:${this.host.day()}`) ? 'assist' : 'cover');
@@ -3841,7 +4327,7 @@ export class Society {
     if (r.help) return `helping ${this.name(r.help.id)}`;
     if (r.wait) return 'watching a fight from afar';
     if (r.chat) return `talking to ${this.name(r.chat)}`;
-    if (r.need) return { food: 'desperate for food', water: 'desperate for water', warmth: 'trying to get warm', rest: 'pulling themselves together' }[r.need.what];
+    if (r.need) return { food: 'desperate for food', water: 'desperate for water', cool: 'getting out of the heat', warmth: 'trying to get warm', rest: 'pulling themselves together', cure: 'searching for a cure' }[r.need.what] + (r.need.for ? `, for ${this.name(r.need.for)}` : '');
     if (r.detour) return 'looking at a body';
     if (m.inside?.startsWith('depths')) return 'down in the depths';
     if (m.party) return `following ${this.name(m.party)}`;

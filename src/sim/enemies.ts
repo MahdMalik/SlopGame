@@ -39,7 +39,7 @@ export const KINDS: Record<EnemyKind, Kind> = {
 const ANTLION_TEAM = 2; // it eats anything, not just you
 const HOST_TEAM = 1;
 const CONTESTANT_TEAM = 1000;
-const TOUGH = 0.22; // contestants shouldn't fall to every wolf they meet
+export const TOUGH = 0.16; // contestants shouldn't fall to every wolf they meet
 
 /** Buried until something walks by, then it rises and spits. */
 export class Antlion {

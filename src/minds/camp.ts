@@ -8,15 +8,15 @@ import type { Camp, EventNode, Mind, Result, SocietyState, Wish } from './mind.t
 /** `restless` is who may want to go their own way tonight, without a quarrel. */
 export interface Party { members: Mind[]; leader: string; player: string; restless?: string[] }
 
-/** A real reason to be at odds with somebody: what they did, open anger, or no trust left. Being strangers isn't one. */
-interface Grievance { m: Mind; id: string; why: 'deed' | 'anger' | 'doubt'; weight: number }
+/** A real reason to be at odds with somebody: what they did, open anger, somebody who died in their care, or no trust left. Being strangers isn't one. */
+interface Grievance { m: Mind; id: string; why: 'deed' | 'anger' | 'neglect' | 'doubt'; weight: number }
 export function grievances({ members, player }: Party): Grievance[] {
   return members.flatMap((m) => [player, ...members.map((o) => o.id)].flatMap((id): Grievance[] => {
     const b = m.bonds[id];
     if (!b || id === m.id) return [];
     const near = b.attachment * 0.4; // people forgive those they love a lot
     const saw = m.noticed.includes(`unjust:${id}`) && m.moral > 35;
-    const why = b.guilt - near >= (saw ? 25 : 45) ? 'deed' : b.relation === 'hostile' || b.aggression - near >= 55 ? 'anger' : b.trust < 20 ? 'doubt' : null;
+    const why = b.guilt - near >= (saw ? 25 : 45) ? 'deed' : b.relation === 'hostile' || b.aggression - near >= 55 ? 'anger' : m.noticed.includes(`neglect:${id}`) && b.trust + near < 75 ? 'neglect' : b.trust < 20 ? 'doubt' : null;
     return why ? [{ m, id, why, weight: b.guilt + b.aggression - b.trust - near }] : [];
   })).sort((x, y) => y.weight - x.weight);
 }
@@ -81,7 +81,7 @@ export function writeCamp(state: SocietyState, config: Config, p: Party, day: nu
     `# THE GROUP\nLed by ${code(p.leader)} ${who(p.leader).name}${p.leader === p.player ? ', the player' : ''}. In it: ${p.members.map((m) => code(m.id)).join(', ')} and the player.\nThe player, ${who(p.player).name}: ${who(p.player).description.trim() || 'no description'}${crimes.length ? `\nWhat the player did today. The others only know about it if it is on their own sheet:\n${crimes.join('\n')}` : ''}\n\n${p.members.map((m) => sheet(m, who(m.id), config, state, 1, p.player)).join('\n\n')}`,
     `# WHAT BECAME OF TODAY'S PLANS\n${plans.join('\n') || 'Nothing had been planned for today, and nothing worth mentioning was tried.'}`,
     `# WHAT THE PLAYER ALREADY KNOWS\nBesides what the people here have told them, which is on their sheets. The others only know that the player knows if they were part of it.\n${known.join('\n') || '- Nothing worth mentioning.'}`,
-    RULES(p.leader === p.player, grievances(p).slice(0, 5).map((g) => `  - ${code(g.m.id)} ${{ deed: 'can\'t get past what they know or believe about', anger: 'is openly angry with', doubt: 'has no trust left in' }[g.why]} ${code(g.id)}.`), p.members.length, (p.restless ?? []).map(code)), SHAPE(day, p.members.map((m) => code(m.id)), code(p.leader), code(p.player), p.leader === p.player),
+    RULES(p.leader === p.player, grievances(p).slice(0, 5).map((g) => `  - ${code(g.m.id)} ${{ deed: 'can\'t get past what they know or believe about', anger: 'is openly angry with', neglect: 'blames the death or breakdown of somebody in the group, who wasn\'t looked after, on', doubt: 'has no trust left in' }[g.why]} ${code(g.id)}.`), p.members.length, (p.restless ?? []).map(code)), SHAPE(day, p.members.map((m) => code(m.id)), code(p.leader), code(p.player), p.leader === p.player),
   ].join('\n\n');
 }
 
@@ -173,6 +173,7 @@ export function plainCamp(state: SocietyState, p: Party, day: number, name: (id:
     const accused = members.find((o) => o.id === id);
     const quarrel = [say(m.id, why === 'deed' ? (id === player ? 'No. I can\'t sit here and pretend. I know what you did, and I can\'t stop thinking about it.' : `I can't do this. I can't sleep next to ${target}. Not after what I know.`)
       : why === 'anger' ? (id === player ? 'I\'m sick of pretending that we get along. We don\'t.' : `I've had enough of ${target}. I'm not going to smile about it anymore.`)
+        : why === 'neglect' ? (id === player ? 'We followed you. You were supposed to look after us, and now somebody who trusted you is gone.' : `We followed ${target}. They were supposed to look after us, and now somebody who trusted them is gone.`)
         : id === player ? 'I have to be honest. I don\'t trust you anymore. Not at all.' : `I have to be honest. I don't trust ${target} anymore. Not at all.`),
       ...(accused ? [say(accused.id, 'If you have something to say, say it to my face.')] : []), say(null, 'The fire cracks. Nobody else says a word.')];
     if (id === leader) {

@@ -185,3 +185,8 @@ canvas.dream { filter: saturate(0.45) hue-rotate(35deg) brightness(0.85) contras
 .campfire .on { transform: translate(-50%, -96px) scale(calc(var(--size, 1) * 1.12)); }
 .campfire .left { opacity: 0; }
 .campfire .speaking { z-index: 20; }
+.brief { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; }
+.random { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.random input { width: 76px; }
+.picker { width: 100%; display: grid; gap: 12px; justify-items: start; border: 1px solid var(--line); border-radius: 6px; padding: 16px; }
+.picker .cast { width: 100%; max-height: 420px; overflow-y: auto; }

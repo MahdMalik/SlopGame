@@ -96,8 +96,13 @@ export interface Fighter {
   big?: boolean; // leads the others, and looks like it
   assist?: boolean; // the player: a longer parry, and a guard that holds longer
   let?: number; // seconds of guard left after letting go of the button too early
-  tough: number; // multiplies what monsters and falling things do to it. Below 1 it can't be infected either
+  tough: number; // multiplies what monsters and falling things do to it. Below 1 it rarely gets infected either
 }
+
+/** How often a hit from a zombie or a mummy infects. */
+export const INFECT_CHANCE = 0.2;
+/** Contestants hit creatures harder than each other. */
+const MIGHT = 1.35;
 
 export interface Arrow {
   id: number; owner: number; team: number;
@@ -189,6 +194,7 @@ export class World {
   width: number;
   height: number;
   time = 0;
+  roll: () => number = Math.random; // for what is left to chance
   fighters: Fighter[] = [];
   arrows: Arrow[] = [];
   gadgets: Gadget[] = [];
@@ -452,6 +458,7 @@ export class World {
 
   private hurt(f: Fighter, by: number, damage: number, angle: number, knockback: number, stagger = true) {
     if (f.tough < 1 && !PEOPLE.includes(this.get(by)?.species ?? '')) damage *= f.tough;
+    else if (!PEOPLE.includes(f.species) && (this.get(by)?.tough ?? 1) < 1) damage *= MIGHT;
     damage *= this.edge?.(by, f.id) ?? 1;
     f.hp -= damage;
     if (f.armored) {
@@ -522,7 +529,7 @@ export class World {
         this.grabs.push({ by: a.id, to: b.id, t: 0 });
         this.events.push({ type: 'grab', id: b.id, by: a.id, x: b.x, y: b.y });
       }
-      if (a.infectious && PEOPLE.includes(b.species) && b.tough >= 1 && b.infected === null && b.hp > 0) {
+      if (a.infectious && PEOPLE.includes(b.species) && b.infected === null && b.hp > 0 && this.roll() < INFECT_CHANCE * (b.tough < 1 ? 0.4 : 1)) {
         b.infected = INFECTION_TIME;
         this.events.push({ type: 'infected', id: b.id });
       }

@@ -3,8 +3,8 @@ import './style.css';
 import type { Save } from './data/types.ts';
 import { initMenu, mainMenu } from './ui/menu.ts';
 import { show } from './ui/dom.ts';
-import { CutsceneScene } from './scenes/CutsceneScene.ts';
 import { GameScene } from './scenes/GameScene.ts';
+import { OpeningScene } from './scenes/OpeningScene.ts';
 
 let game: Phaser.Game | null = null;
 
@@ -25,9 +25,9 @@ function startGame(save: Save) {
     document.body.classList.remove('playing');
     mainMenu();
   };
-  game.scene.add('cutscene', CutsceneScene);
+  game.scene.add('opening', OpeningScene);
   game.scene.add('game', GameScene);
-  game.scene.start(save.seenIntro ? 'game' : 'cutscene', { save, quit });
+  game.scene.start('game', { save, quit });
 }
 
 initMenu(startGame);

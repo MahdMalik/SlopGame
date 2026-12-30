@@ -7,6 +7,8 @@ import { instinct, natureOf, opener } from '../src/minds/instinct.ts';
 import { applyReply, applySetup, codeOf, peril, readReply, readSetup, unset, waiting, writeLetter, writeSetup } from '../src/minds/letter.ts';
 import { makeEnding, readEnding, readEpilogue } from '../src/minds/ending.ts';
 import { decay, nudge, readEvent, readSociety, readStep, readTalk, schedule, stranger, willing } from '../src/minds/mind.ts';
+import { busy } from '../src/minds/care.ts';
+import type { Want } from '../src/minds/care.ts';
 import { grievances, lengthOf, plainCamp, readCampReply, writeCamp } from '../src/minds/camp.ts';
 import type { GameEvent, Mind, Step } from '../src/minds/mind.ts';
 import { step } from '../src/minds/instinct.ts';
@@ -15,6 +17,7 @@ import type { Host, PlayerView } from '../src/minds/society.ts';
 import { isAt, nearestPlace, placesOf, plotsFor, stageAt } from '../src/minds/events.ts';
 import { SCENES, fill, musings, pagesOf, sceneOf } from '../src/minds/scenes.ts';
 import { World } from '../src/sim/world.ts';
+import { Squad } from '../src/sim/ai.ts';
 import { wake } from '../src/sim/enemies.ts';
 import { dist } from '../src/sim/geometry.ts';
 import type { Vec } from '../src/sim/geometry.ts';
@@ -24,6 +27,7 @@ import { siteOf } from '../src/world/bases.ts';
 import { ZoneEnv } from '../src/world/env.ts';
 import { Nav } from '../src/world/nav.ts';
 import { holesAt, makeOverworld } from '../src/world/overworld.ts';
+import { makeZone } from '../src/world/interiors.ts';
 import { Rng } from '../src/world/rng.ts';
 import { PART_IDS } from '../src/world/zone.ts';
 
@@ -48,7 +52,7 @@ function village(n = 4, describe?: (i: number) => string, seed = 1) {
     danger: (p) => holesAt(over, g.day, g.minutes).some((h) => dist(h, p) < h.r + 60), dying: () => false, refuge: (p) => p,
     fighter: () => null, threat: () => null, prey: () => [], stepIn: (id, other) => { g.steps.push([id, other]); return true; }, creature: () => null, lost: (id) => { g.dead.push(id); soc.killed(id, null, null, soc.mind(id)!, 'over', false); }, shout: (id, t) => g.said.push(`${id}: ${t}`), tell: () => {}, died: (id) => g.dead.push(id),
     approach: (_, s) => { g.talks.push(s); return true; },
-    drop: (slots) => { g.dropped.push(...slots.filter((x) => x.id !== 'fists').map((x) => x.id)); }, lead: () => true, stock: () => [], summon: (id) => { g.summoned.push(id); },
+    drop: (slots) => { g.dropped.push(...slots.filter((x) => x.id !== 'fists').map((x) => x.id)); }, lead: () => true, stock: (zone) => makeZone(SEED, over, zone)?.loot ?? [], summon: (id) => { g.summoned.push(id); },
     openGate: () => { g.story.gate = true; env.walled = false; soc.nav.reset(); },
   };
   const soc: Society = new Society(state, over, env, config, host, () => rng.next());
@@ -279,6 +283,7 @@ test('about four of nineteen are left after a week, give or take', () => {
         for (let k = 0; k < 15; k++) v.soc.think();
       }
       v.g.day++;
+      v.soc.regrow();
       v.g.minutes = 480;
       v.soc.dawn(SEED);
     }
@@ -920,8 +925,42 @@ test('talking somebody down depends on who they are and how they felt before the
   assert.equal(v.soc.mood(v.m('p2')).at, 'attacking_you');
   v.m('p2').hp = 10;
   v.player.weapon = 'rifle';
-  assert.equal(v.soc.scare(v.m('p2')), true);
+  assert.equal(v.soc.scare(v.m('p2')), 'runs');
   assert.ok(v.soc.run(v.m('p2')).flee > 0);
+});
+
+test('a threat only ends a fight they started, and only the timid and the hurt run from it', () => {
+  const fight = (description: string, start: 'p1' | 'p2', hp = 100) => {
+    const v = village(3, () => description);
+    v.quiet();
+    if (start === 'p1') v.soc.hurt('p2', 'p1', true, v.m('p2'));
+    else v.soc.clash('p2', 'p1');
+    v.m('p2').hp = hp;
+    v.player.weapon = 'rifle';
+    return v;
+  };
+  const mine = fight('', 'p1', 10);
+  const before = structuredClone(mine.m('p2'));
+  assert.equal(mine.soc.scare(mine.m('p2')), null);
+  assert.deepEqual([mine.soc.run(mine.m('p2')).foe, mine.m('p2')], ['p1', before], 'it is only talk');
+  const steady = fight('', 'p2', 60);
+  assert.ok(steady.soc.nerve(steady.m('p2')) >= 40);
+  assert.equal(steady.soc.scare(steady.m('p2')), 'yields');
+  assert.deepEqual([steady.soc.run(steady.m('p2')).foe, steady.soc.run(steady.m('p2')).flee, steady.soc.mood(steady.m('p2')).at], [null, 0, 'after_fight']);
+  const brave = fight('A ruthless, fearless, violent killer', 'p2');
+  brave.player.weapon = 'fists';
+  assert.equal(brave.soc.scare(brave.m('p2')), false);
+  assert.equal(brave.soc.run(brave.m('p2')).foe, 'p1');
+});
+
+test('what happened to the world comes first, once, and is no scene of its own', () => {
+  const v = village(4);
+  assert.equal(v.soc.news(v.m('p2')), null);
+  v.soc.omen('ship');
+  v.m('p2').scenes = { ship: { says: 'Look up!', options: [] } };
+  assert.deepEqual([v.soc.news(v.m('p2')), v.soc.news(v.m('p2'))], ['Look up!', null]);
+  assert.ok(v.soc.news(v.m('p3'))!.length > 10);
+  for (const id of ['dead_zone', 'ship', 'grate_open', 'grate_open_killer'] as const) assert.deepEqual(sceneOf(id, 50)[id].options, []);
 });
 
 test('heroes talk people out of fights, and others make them worse or walk on', () => {
@@ -971,6 +1010,11 @@ test('people help against creatures, or use the moment', () => {
     const f = new World(0, 0).add({ name: 'x', team: 5, x: 0, y: 0 });
     Object.assign(x.host, { prey: () => ['p2'], fighter: (id: string) => (id === 'p4' ? Object.assign(f, { x: x.m('p4').x, y: x.m('p4').y, slots: x.m('p4').slots }) : null), threat: (id: string) => (id === 'p2' ? f : null) });
   }
+  let hurt = false;
+  Object.assign(v.host, { wounded: () => hurt });
+  v.run(1);
+  assert.equal(v.soc.run(v.m('p4')).help, null, 'nobody comes running before anything has happened');
+  hurt = true;
   v.run(1);
   assert.equal(v.soc.run(v.m('p4')).help?.id, 'p2');
   for (let h = 0; h < 40 && !w.soc.sly('p4'); h++) {
@@ -1107,6 +1151,21 @@ test('the dream tells everyone how many are left, and some go looking for the mi
   assert.ok(dreamLines(13, 2, 0, cast).every((l) => !l.who), 'by then they are gone');
 });
 
+test('scenes that come wrapped in an object of their own are read as well', () => {
+  const v = village(2);
+  const end = { says: 'So be it.', options: [] };
+  const wrap = (says: string) => ({ says, options: [{ say: 'Sorry.', act: 'make_up', to: 'ok', refused: 'no' }] });
+  const read = (scenes: unknown) => readSetup(JSON.stringify({ setup: true, characters: { c2: { lines: {}, scenes } } }), v.soc.state, v.config);
+  const r = read({ attacked: { attacked: wrap('Ow!'), ok: end, no: end }, scared_off: { start: wrap('No!'), ok: { says: 'Fine.', options: [] }, no: end }, ship: end });
+  assert.deepEqual(r.problems, []);
+  const { scenes } = r.people.p2;
+  assert.deepEqual([scenes.attacked.says, scenes.scared_off.says, scenes.ship.says], ['Ow!', 'No!', 'So be it.']);
+  const [a, b] = [scenes.attacked.options[0], scenes.scared_off.options[0]];
+  assert.deepEqual([scenes[a.to!].says, scenes[a.found!].says, scenes[b.to!].says], ['So be it.', 'So be it.', 'Fine.']);
+  const many = Object.fromEntries(Array.from({ length: 90 }, (_, i) => [`n${i}`, end]));
+  assert.equal(Object.keys(read({ ...many, attacked: end }).people.p2.scenes).length, 91);
+});
+
 test('what never changes is written once, and stays', () => {
   const v = village(4);
   const { state } = v.soc;
@@ -1144,7 +1203,8 @@ test('nobody chats as usual after a fight', () => {
   const v = start();
   assert.equal(v.soc.mood(v.m('p2')).at, 'you_attacked');
   v.m('p2').hp = 10;
-  assert.equal(v.soc.scare(v.m('p2')), true);
+  Object.assign(v.soc.began.get(v.soc.pair('p2', 'p1'))!, { by: 'p2' }); // as if it had been them
+  assert.equal(v.soc.scare(v.m('p2')), 'runs');
   assert.equal(v.soc.mood(v.m('p2')).at, 'scared_off');
   assert.equal(readSociety(JSON.parse(JSON.stringify(v.soc.state)), ['p1', 'p2', 'p3'])!.minds[0].after?.how, 'scared', 'saves remember');
   v.m('p2').hp = 100;
@@ -1609,13 +1669,14 @@ test('some scenes happen to the whole group, and only while it is complete', () 
   const scene = { start: { lines: [['c2', 'Stop.'], ['c3', 'Why?'], ['c5', 'Because of me.']], options: [] } };
   const event = (title: string, cast: string[], more = {}) => ({ title, memory: 'x', place: 'grass', cast, scene, ...more });
   const letter = writeLetter(v.soc.state, v.config, 'p1', 1, undefined, placesOf(over, false));
-  assert.match(letter, /TRAVELS WITH A GROUP: c2, c3\. Make 2 or 3/);
+  assert.match(letter, /TRAVELS WITH A GROUP: c2, c3\. Every one of today's events/);
+  assert.doesNotMatch(letter.slice(letter.indexOf('\n\nEVENTS\n')), /"place":"\.\.\.","from"|"finds"/, 'nothing about places');
   assert.ok(!writeLetter(village(4).soc.state, v.config, 'p1', 1, undefined, placesOf(over, false)).includes('TRAVELS WITH A GROUP'));
   const reply = JSON.stringify({ day: 1, events: [event('All', ['c2', 'c5'], { group: true }), event('Others', ['c4', 'c5'])], characters: { c4: day3() } });
   applyReply(v.soc.state, readReply(reply, v.soc.state, v.config, 1, 'p1'), 1);
   const [all, others] = v.soc.state.events;
   assert.deepEqual([[...all.cast].sort(), all.group], [['p2', 'p3', 'p5'], ['p2', 'p3']], 'everybody is in it');
-  assert.equal(others.group, undefined);
+  assert.deepEqual(others.group, ['p2', 'p3'], 'even if Claude forgets about it');
   const spot = over.hexes.hexes.find((q) => q.biome === 'grass')!;
   const gather = () => { for (const m of v.soc.band()) Object.assign(m, { x: spot.x + 50, y: spot.y, inside: null }); };
   const at = (soon = false) => v.soc.eventAt({ x: 1e6, y: 1e6 }, () => false, soon)?.title ?? null; // the place doesn't matter
@@ -1626,6 +1687,7 @@ test('some scenes happen to the whole group, and only while it is complete', () 
   assert.equal(at(), null, 'not yet');
   v.g.minutes = all.from + 21;
   assert.equal(at(), 'All');
+  v.soc.state.events = [all];
   assert.equal(at(true), 'All', 'also right after another one');
   assert.ok(!v.soc.openEvents().includes(all as never), 'there is no place to point at');
   const threat = v.host.threat;
@@ -1637,7 +1699,8 @@ test('some scenes happen to the whole group, and only while it is complete', () 
   gather();
   assert.equal(at(), 'All', 'one more doesn\'t matter');
   v.soc.breakOff(v.m('p3'));
-  assert.equal(at(), null, 'without everybody it doesn\'t happen, and p4 isn\'t elsewhere anymore');
+  assert.ok(![null, 'All'].includes(at()), 'the rest get another one');
+  assert.deepEqual(v.soc.state.events[0].group, ['p2', 'p4']);
   assert.deepEqual(readSociety(JSON.parse(JSON.stringify(v.soc.state)), v.config.contestants.map((c) => c.id), 'p1')!.events, v.soc.state.events);
   // Nearly all of them have somebody from outside in them, unless nobody is left.
   assert.match(letter, /1 to 3 contestants from outside the group/);
@@ -1651,7 +1714,7 @@ test('some scenes happen to the whole group, and only while it is complete', () 
   for (let seed = 1; seed < 40; seed++) {
     const plots = plotsFor(new Rng(seed), v.soc.state.minds, (id) => v.soc.name(id), 'p1', placesOf(over, true), 4, ['p2', 'p4']);
     const mine = plots.filter((e) => e.group);
-    assert.ok(mine.length >= 2 && mine.length <= 3 && plots.length <= 5);
+    assert.ok(mine.length >= 4 && mine.length <= 5 && plots.length === mine.length, `${mine.length}`);
     for (const e of plots) {
       assert.equal(['p2', 'p4'].every((id) => e.cast.includes(id)), !!e.group);
       for (const n of Object.values(e.scene)) for (const l of n.lines) assert.ok(!l.who || e.cast.includes(l.who));
@@ -1949,6 +2012,129 @@ test('ant lions are fought, or given a wide berth', () => {
   }
 });
 
+/** p2 and p3 out in the open with creatures around, simulated blow by blow. `on` says who each creature is after. */
+function melee(kinds: ('knight' | 'wolf')[], on: string[], seed = 1) {
+  const v = village(4, undefined, seed);
+  v.quiet();
+  const rng = new Rng(seed);
+  const world = new World(1e6, 1e6);
+  world.env = { clear: () => true, cast: () => 1, depth: () => 0, drift: () => ({ x: 0, y: 0 }), confine: () => {} } as never;
+  const o = over.start;
+  const roll = () => rng.next();
+  const people = new Map(['p2', 'p3'].map((id, i) => [id, wake(world, { id: `c:${id}`, x: o.x, y: o.y + i * 80, kind: 'contestant' }, roll, 'sword')] as const));
+  for (const [id, e] of people) Object.assign(v.m(id), { x: e.me.x, y: e.me.y, slots: e.me.slots, moral: 60, hero: 40, iq: 100 });
+  Object.assign(v.m('p4'), { x: o.x + 9000 });
+  const beasts = kinds.map((kind, i) => Object.assign(wake(world, { id: `e${i}`, x: o.x + 150, y: o.y + i * 60, kind }, roll), { on: on[i] ?? on[0] }));
+  for (const b of beasts) b.brain!.alert = true;
+  const packs = new Map([...people.keys()].map((id) => [id, Object.assign(new Squad(), { brains: beasts.filter((b) => b.on === id).map((b) => b.brain!) })] as const));
+  const after = (id: string) => beasts.filter((b) => b.on === id && b.me.state !== 'dead' && dist(b.me, people.get(id)!.me) < 450).map((b) => b.me);
+  Object.assign(v.host, {
+    fighter: (id: string) => people.get(id)?.me ?? null, hunters: (id: string) => (people.has(id) ? after(id) : []),
+    threat: (id: string) => (people.has(id) ? after(id).sort((a, b) => dist(a, people.get(id)!.me) - dist(b, people.get(id)!.me))[0] ?? null : null),
+    prey: () => ['p2', 'p3'].filter((id) => after(id).length), danger: () => false,
+  });
+  v.soc.nerve = () => 50;
+  const play = (secs: number) => {
+    for (let t = 0; t < secs * 60; t++) {
+      const alive = [...people].filter(([, e]) => e.me.state !== 'dead');
+      if (t % 15 === 0) {
+        for (const [id, e] of alive) v.soc.sync(v.m(id), e.me);
+        v.soc.tick();
+        for (let k = 0; k < 15; k++) v.soc.think();
+      }
+      const intents = new Map(alive.map(([id, e]) => [e.me.id, v.soc.intent(id, world, e.brain!, 1 / 60, [])]));
+      for (const [id, e] of alive) {
+        const q = packs.get(id)!;
+        q.coordinate(e.me, 1 / 60);
+        for (const b of q.brains) intents.set(b.me.id, b.think(world, e.me, q.brains, 1 / 60, q.trail));
+      }
+      world.step(1 / 60, intents);
+      for (const [id, e] of alive) packs.get(id)!.observe(world, e.me, world.events);
+    }
+  };
+  return { ...v, people, beasts, play, me: (id: string) => people.get(id)!.me };
+}
+
+test('people run from what is too much for them, even from wolves', () => {
+  let died = 0;
+  for (let seed = 1; seed <= 20; seed++) {
+    const v = melee(['knight', 'knight', 'knight'], ['p2'], seed);
+    v.play(60);
+    if (v.me('p2').state === 'dead') died++;
+  }
+  assert.ok(died <= 3, `${died} of 20 died`);
+  const w = melee(['wolf'], ['p2']);
+  w.me('p2').hp = 25;
+  let dashes = 0;
+  let far = 0;
+  w.soc.wary = () => 1;
+  for (let k = 0; k < 36; k++) {
+    w.play(0.25);
+    if (w.me('p2').state === 'roll') dashes++;
+    far = Math.max(far, dist(w.me('p2'), w.beasts[0].me));
+  }
+  assert.ok(dashes > 3, `they dash away: ${dashes}`);
+  assert.ok(far > 330, `and leave a wolf behind: ${far}`);
+});
+
+test('whoever helps gives up when it goes badly, and friends run together', () => {
+  const start = (friends: boolean, hero: number, hp: number, kind: 'knight' | 'wolf' = 'knight') => {
+    const v = melee([kind, kind], ['p3']);
+    Object.assign(v.m('p2'), { hero });
+    if (friends) for (const [a, b] of [['p2', 'p3'], ['p3', 'p2']]) Object.assign(v.m(a).bonds[b], { relation: 'ally', attachment: 40 });
+    v.soc.run(v.m('p2')).help = { id: 'p3', t: 25 };
+    v.me('p2').hp = hp;
+    v.play(0.3);
+    return v;
+  };
+  const fled = (v: ReturnType<typeof start>, id: string) => v.soc.run(v.m(id)).fled;
+  assert.ok(!fled(start(false, 40, 100), 'p2'), 'healthy people keep helping');
+  const pals = start(true, 40, 35);
+  assert.ok(fled(pals, 'p2') && fled(pals, 'p3'), 'both of them leave');
+  const other = start(false, 20, 30);
+  assert.ok(fled(other, 'p2') && !fled(other, 'p3'));
+  const v = melee(['knight', 'knight'], ['p3']);
+  const all = v.beasts.map((b) => b.me);
+  const m = v.m('p2');
+  m.hp = 40;
+  const [low, high] = [10, 95].map((hero) => { m.hero = hero; return v.soc.dread(m, all, 'p3'); });
+  assert.ok(high < low - 30, 'heroes hold out longer');
+});
+
+test('whoever helps leaves once the other one has got away, unless something keeps them', () => {
+  const after = (far: boolean, kind: 'knight' | 'wolf' = 'knight', more: (v: ReturnType<typeof melee>) => void = () => {}) => {
+    const v = melee([kind], ['p2']); // it has turned on the one who helps
+    Object.assign(v.soc.run(v.m('p2')), { help: { id: 'p3', t: 25 }, guard: 'p3' });
+    if (far) v.me('p3').x -= 700;
+    more(v);
+    v.play(0.3);
+    return v.soc.run(v.m('p2'));
+  };
+  assert.ok(!after(false).fled, 'not while the other one is still close to it');
+  const gone = after(true);
+  assert.ok(gone.fled && gone.flee > 0 && !gone.guard && !gone.help);
+  assert.ok(after(true, 'wolf').fled, 'even if it is faster');
+  assert.ok(!after(true, 'knight', (v) => { v.beasts[0].me.hp = v.beasts[0].me.maxHp * 0.2; }).fled, 'it is almost dead');
+  assert.ok(!after(true, 'knight', (v) => {
+    v.m('p2').plan = [step('progress')];
+    v.m('p2').step = 0;
+    v.host.quest = () => ({ kind: 'marked', at: v.beasts[0].me });
+  }).fled, 'it carries what they need');
+  assert.ok(!after(true, 'knight', (v) => { v.soc.run(v.m('p2')).guard = null; v.soc.run(v.m('p2')).help = null; }).fled, 'their own fights are theirs to finish');
+});
+
+test('whether somebody needs saving depends on how many are after them, and whether they could just run', () => {
+  const plight = (kinds: ('knight' | 'wolf')[], hp = 100) => {
+    const v = melee(kinds, ['p3']);
+    v.m('p3').hp = hp;
+    return v.soc.plight(v.m('p2'), 'p3');
+  };
+  assert.ok(plight(['wolf']) < 0, 'one wolf is nothing you can\'t get away from, however fast it is');
+  assert.ok(plight(['wolf', 'wolf']) > plight(['wolf']), 'more of them need more help');
+  assert.ok(plight(['knight'], 30) > plight(['knight']));
+  assert.ok(plight(Array(6).fill('knight')) < plight(['knight', 'knight']) , 'until it is hopeless');
+});
+
 test('luck sides with whoever the game is running out of', () => {
   const wins = (few: number, many: number) => {
     let n = 0;
@@ -2092,7 +2278,7 @@ test('looking in the wrong place finds nothing, and guards can kill', () => {
     Object.assign(m, { x: wrong.x + 60, y: wrong.y + 60, inside: null });
     v.plan('p2', step('salvage', { part: other, where: siteOf(over, wrong) as Step['where'] }), step('bunker', { until: 1440 }));
     m.wreck.searched = [];
-    v.run(30);
+    v.run(130); // hurt as they are, they rest at the door first
   }
   assert.ok(v.g.dead.includes('p2'));
   assert.deepEqual(spilled, [first]);
@@ -2274,4 +2460,151 @@ test('people join somebody who has a way out, and so do their leaders', () => {
   assert.equal(yes, true);
   assert.match(line, /plane/);
   assert.equal(v.m('p2').withPlayer, 'follows');
+});
+
+/** p2 leads p3 and p4, somewhere without anything to distract them. */
+function party(n = 5, seed = 1) {
+  const v = village(n, undefined, seed);
+  v.quiet();
+  const [a, b, c] = [v.m('p2'), v.m('p3'), v.m('p4')];
+  Object.assign(a, { moral: 70, hero: 60 });
+  for (const m of [b, c]) {
+    m.party = 'p2';
+    for (const [x, y] of [[m, a], [a, m]]) Object.assign(x.bonds[y.id], { relation: 'ally', trust: 80, attachment: 60 });
+  }
+  return { ...v, a, b, c };
+}
+
+test('a leader shares food, drinks, medicine and a kind word', () => {
+  const v = party();
+  Object.assign(v.a, { foods: 1, drinks: 1, cures: 1, medkits: 1 });
+  Object.assign(v.b, { food: 28, infected: 100, hp: 30 });
+  Object.assign(v.c, { water: 28, mind: 24 });
+  v.run(12);
+  assert.equal(v.b.infected, null);
+  assert.ok(v.b.food > 40 && v.b.hp > 80, `${v.b.food} ${v.b.hp}`);
+  assert.ok(v.c.water > 45 && v.c.mind > 30, `${v.c.water} ${v.c.mind}`);
+  assert.deepEqual([v.a.foods, v.a.drinks, v.a.cures, v.a.medkits], [0, 0, 0, 0]);
+});
+
+test('what a leader is busy with counts, unless it is about somebody they love', () => {
+  const { a } = party();
+  a.plan = [step('hunt', { who: 'p5', why: 'grudge' })];
+  a.moral = 45;
+  const like = (attachment: number) => Object.assign(a.bonds.p3, { attachment, trust: 60 });
+  like(20);
+  assert.equal(busy(a, 'p3', true, true), true, 'the hunt comes first');
+  assert.equal(busy(a, 'p3', true, false), false, 'handing something over is no trouble');
+  like(85);
+  assert.equal(busy(a, 'p3', true, true), false, 'they drop everything');
+  Object.assign(a, { moral: 5, hero: 0 });
+  like(0);
+  assert.equal(busy(a, 'p3', false, false), true, 'some people only look after themselves');
+});
+
+test('a leader goes looking when somebody is about to die, or lets them down', () => {
+  const v = party();
+  v.b.water = 12;
+  v.run(3);
+  assert.equal(v.soc.run(v.a).need?.for, 'p3');
+  const w = party();
+  Object.assign(w.a, { moral: 0, hero: 0 });
+  Object.assign(w.a.bonds.p3, { attachment: 0, trust: 30 });
+  const { trust } = w.b.bonds.p2;
+  w.b.water = 12;
+  w.run(2);
+  assert.ok(!w.soc.run(w.a).need?.for && w.b.bonds.p2.trust < trust);
+});
+
+test('hunger, thirst and infection kill, and the group blames whoever leads it', () => {
+  const v = party();
+  Object.assign(v.b, { infected: 0.5 });
+  const { trust } = v.c.bonds.p2;
+  v.run(1);
+  assert.ok(!v.m('p3'));
+  assert.equal(v.soc.state.bodies[0].cause, 'infection');
+  assert.ok(v.c.bonds.p2.trust < trust - 10);
+  assert.equal(readSociety(JSON.parse(JSON.stringify(v.soc.state)), v.config.contestants.map((c) => c.id))!.bodies[0].cause, 'infection');
+  const w = village(3);
+  w.quiet();
+  Object.assign(w.m('p2'), { food: 0, hp: 1, noticed: Array.from({ length: 12 }, (_, i) => `gave up:food:1:${i}`) });
+  w.run(4);
+  assert.match(w.soc.state.log.map((e) => e.text).join(' '), /starved to death/);
+});
+
+test('neglect comes up at the campfire when the player leads', () => {
+  const v = village(4);
+  v.quiet();
+  for (const id of ['p2', 'p3']) {
+    Object.assign(v.m(id), { withPlayer: 'follows' });
+    Object.assign(v.m(id).bonds.p1, { relation: 'ally', trust: 65, attachment: 20 });
+  }
+  v.soc.letDown(v.m('p2'), 'p1', 'cure');
+  v.m('p2').infected = 0.5;
+  v.run(1);
+  const why = () => grievances({ members: [v.m('p3')], leader: 'p1', player: 'p1' }).map((g) => g.why);
+  assert.deepEqual(why(), ['neglect']);
+  v.soc.gathered('', [], []);
+  assert.deepEqual(why(), v.m('p3').bonds.p1.trust < 20 ? ['doubt'] : []);
+});
+
+test('somebody who wants to talk catches up with whoever keeps walking', () => {
+  const v = village(3);
+  v.quiet();
+  const [a, b] = [v.m('p2'), v.m('p3')];
+  v.plan('p2', step('approach', { who: 'p3', about: 'pester', until: 1440 }));
+  Object.assign(b, { x: a.x + 700 });
+  let t = 0;
+  for (; t < 40 && a.step === 0; t += TICK) {
+    b.x += 215 * TICK * 0.9;
+    if (over.hexes.at(b.x, b.y)?.biome !== 'grass') b.x -= 1200;
+    v.run(TICK);
+  }
+  assert.ok(t < 20, `${t}`);
+});
+
+test('without an alliance the scenes of the group are over', () => {
+  const v = village(6);
+  v.quiet();
+  v.soc.join(v.m('p2'), 'follows');
+  v.soc.plot(SEED);
+  assert.ok(v.soc.state.events.length >= 4 && v.soc.state.events.every((e) => e.group && !e.place));
+  v.soc.breakOff(v.m('p2'));
+  v.g.minutes = 1300;
+  assert.equal(v.soc.eventAt(over.start, () => false), null);
+});
+
+test('leaders get you out of the heat and the cold, and remind you of what you carry', () => {
+  for (const [biome, temp] of [['desert', 80], ['tundra', -80]] as const) {
+    const at = over.arrive[over.hexes.hexes.findIndex((q) => q.biome === biome && !over.sealed.has(q.index))] ?? null;
+    if (!at) continue;
+    const you = { food: 100, water: 100, mind: 100, hp: 100, infected: null, temp, own: [] as Want[] };
+    const setup = () => {
+      const v = village(3);
+      v.quiet();
+      v.host.needs = () => you;
+      Object.assign(v.m('p2'), { withPlayer: 'leads', x: at.x, y: at.y, moral: 70 });
+      Object.assign(v.player, { x: at.x, y: at.y });
+      return v;
+    };
+    const v = setup();
+    const said = () => v.g.said.join(' ');
+    you.temp = temp * 0.8;
+    v.run(1.5);
+    assert.match(said(), /P1.*for long/, `${biome}: says something early`);
+    assert.ok(!v.soc.run(v.m('p2')).need);
+    you.temp = temp;
+    for (let t = 0; t < 45; t += 1) {
+      v.run(1);
+      Object.assign(v.player, { x: v.m('p2').x, y: v.m('p2').y });
+    }
+    const m = v.m('p2');
+    const near = [...over.fires, ...over.water.map((w) => w.shallow)].some((p) => dist(p, m) < 1200);
+    assert.ok(over.hexes.at(m.x, m.y)!.biome !== biome || near, biome);
+    const w = setup();
+    you.own = [biome === 'desert' ? 'cool' : 'warmth'];
+    w.run(1.5);
+    assert.match(w.g.said.join(' '), biome === 'desert' ? /Drink something/ : /Light your torch/);
+    assert.ok(!w.soc.run(w.m('p2')).need);
+  }
 });

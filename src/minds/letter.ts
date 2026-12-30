@@ -2,8 +2,9 @@
 import { DAY_END, DAY_START, clockText, hostsOf } from '../data/types.ts';
 import type { Character, Config } from '../data/types.ts';
 import { BARS, BREAKS, IQ, LINES, OUTCOMES, TAKES, bandOf, decay, isObj, missing, readAnswers, readBond, readEvent, readLines, readMusings, readNotes, readScenes, readStep, readTalk, readTaste, schedule, stranger, toll } from './mind.ts';
-import type { Act, Answers, Bond, Break, EventPlace, GameEvent, LineId, LoreNote, Mind, SocietyState, Step, Take, Talk } from './mind.ts';
+import type { Act, Answers, Bond, Break, EventPlace, GameEvent, LineId, LoreNote, Camp, Mind, SocietyState, Step, Take, Talk } from './mind.ts';
 import { placeName } from './events.ts';
+import { openingNotes, openingRules, openingShape, readOpening } from './opening.ts';
 import { BASES } from '../world/bases.ts';
 import { PART_NAMES } from '../world/zone.ts';
 import type { BiomeId } from '../world/biomes.ts';
@@ -24,7 +25,7 @@ const share = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Mat
 const readIq = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(Math.max(IQ[0], Math.min(IQ[1], v))) : null);
 
 export interface Setup { unfazed: boolean | null; independence: number | null; curiosity: number | null; iq: number | null; breaks: Break | null; seat: Take | null; lines: Record<LineId, string>; scenes: Talk; taste: WeaponId[]; moral: number | null }
-export interface SetupReply { people: Record<string, Setup>; notes: LoreNote[]; problems: string[] }
+export interface SetupReply { people: Record<string, Setup>; notes: LoreNote[]; intro: Camp | null; problems: string[] }
 
 /** Short names for everyone, because two contestants can share a name. */
 export const codeOf = (config: Config, id: string) => `c${config.contestants.findIndex((c) => c.id === id) + 1}`;
@@ -130,50 +131,49 @@ Choose what follows from who they are and what they have been through, not what 
 
 /** For the scenes that can happen on any day. Without a player only the ones between contestants matter. */
 const SCENE_RULES = (player: boolean) => `SCENES
-What a character says when the player talks to them at a special moment, in "scenes". It is an object of named nodes. Each node has "says" and up to 4 "options" for the player. An option has "say", "to" (the next node, or null to end it), and optionally "effect" (changes to attachment, trust, guilt or aggression, from -30 to 30) and "act". Every node name is used once per character, so name the smaller nodes after their scene, and there is no "start".
+What a character says when the player talks to them at a special moment, in "scenes". It is an object of named nodes. Each node has "says" and "options" for the player, as many as it says below and no more. An option has "say", "to" (the next node, or null to end it), and optionally "effect" (changes to attachment, trust, guilt or aggression, from -30 to 30) and "act". Every node name is used once per character, so name the smaller nodes after their scene, and there is no "start".
 These can happen on any day, with anybody. You don't know yet what will have happened by then, so don't refer to particular events, and don't assume that they are close to the player. Write {other} for the name of the other contestant and {creature} for the kind of creature.
-${player ? `- "first_creature": they have just seen a creature for the first time, and it shook them. Leave it out for everybody who is "unfazed".
-- "you_attacked": the player has started hitting them, and wants to say something in the middle of the fight.
-- "attacking_you": they are the one attacking the player.
-- "stepping_in": only for characters who might do that. The player is attacking {other}, and they come between them. One option should have the act "back_down", which means the player lets {other} go.
-Fight talk is quick and tense, and shows who somebody is under pressure: dry, panicking, wounded, amused or ice cold. Give the player 3 or 4 very different things to say, such as reasoning, threatening, mocking or egging them on, and give each its own short answer. Most answers change nothing, and that is fine. They remember who started it, and point it out when the player's words don't match what the player did.
-- "calm" is an attempt to talk them out of the fight, and "scare" an attempt to frighten them off. Both need "to" (it worked) and "refused" (it didn't, and they are angrier than before). Offer each at most once per fight node.
+${player ? `- "first_creature": they have just seen a creature for the first time, and it shook them. 2 options, each with a short answer. Leave it out for everybody who is "unfazed".
+- "you_attacked": the player has started hitting them, and wants to say something in the middle of the fight. Exactly 2 options: one with the act "calm", which explains or excuses what the player did, and one without an act that threatens or taunts them. The threat changes nothing, because the player started this and they can't just walk away. It only gets an answer.
+- "attacking_you": they are the one attacking the player. Exactly 2 options: one with the act "calm", which reasons with them, and one with the act "scare", which threatens or taunts them.
+- "stepping_in": only for characters who might do that. The player is attacking {other}, and they come between them. Exactly 2 options: one with the act "back_down", which means the player lets {other} go, and one that tells them to stay out of it.
+Fight talk is quick and tense, and shows who somebody is under pressure: dry, panicking, wounded, amused or ice cold. They remember who started it, and point it out when the player's words don't match what the player did.
+- "calm" and "scare" both need "to" (it worked) and "refused" (it didn't, and they are angrier than before). When "scare" works, the timid and the wounded run, and others give up the attack, so write an answer that fits what this character would do.
 - Decide who can be talked down, and by whom. Give a "calm" option "needs", such as {"trust":40,"attachment":20,"aggression":50}: at least that much trust and attachment, and at most that much guilt and aggression, counted from before the fight. Gentle or fond characters need little, proud or cruel ones need a lot, and for some nothing would ever be enough (use 100). The game decides whether "scare" works from their nerves and wounds.
 - "after_fight": the fight with the player is over, for whatever reason, and the player walks up to them later that day. Nothing is back to normal.
 - "scared_off": the player frightened them so badly that they ran, and now comes after them. They want to get away.
-- In both of those, one option should have the act "make_up", which asks them to put it behind them. The game decides whether they do: "to" is where it goes if they do, "refused" is where it goes if they don't. Don't offer ordinary conversation there.
-` : ''}- "attacking": they are attacking another contestant. One option asks them to stop, with the act "stand_down". The game decides whether they accept: "to" is where it goes if they do, "refused" is where it goes if they don't.
-- "dead_zone": more than four are alive after day 7, and the middle of the map has started to dissolve into dead white land that keeps growing. "ship": something enormous in the clouds has started shooting the place to pieces.${player ? ' "grate_open": only four or fewer are left, and the grate to the depths, which may be the way out, has just opened. "grate_open_killer": the same moment, but they know that the player has killed somebody who didn\'t deserve it.' : ''} Each of these is what they say to the player on the day it happens. They come late in the game, when people are worn down.
-- "attacked": another contestant is attacking them. One option has the act "side", which means the player joins them against {other} and becomes their ally, with "to" and "refused" in the same way.
-Give each scene its opening node and only the few short nodes it needs, with 2 to 4 options in the opening node and at most 2 after that.`;
+- Both of those have exactly 1 option, with the act "make_up", which asks them to put it behind them. The game decides whether they do: "to" is where it goes if they do, "refused" is where it goes if they don't.
+` : ''}- "attacking": they are attacking another contestant. Exactly 1 option, which asks them to stop, with the act "stand_down". The game decides whether they accept: "to" is where it goes if they do, "refused" is where it goes if they don't.
+- "attacked": another contestant is attacking them. Exactly 1 option, with the act "side", which means the player joins them against {other} and becomes their ally, with "to" and "refused" in the same way.
+${player ? `- "dead_zone": more than four are alive after day 7, and the middle of the map has started to dissolve into dead white land that keeps growing. "ship": something enormous in the clouds has started shooting the place to pieces. "grate_open": only four or fewer are left, and the grate to the depths, which may be the way out, has just opened. "grate_open_killer": the same moment, but they know that the player has killed somebody who didn't deserve it. Each of these is only "says", without options: their first words to the player on the day it happens, in one to three sentences. The game goes on with their ordinary talk for that day right after it, so don't end on a question. They come late in the game, when people are worn down.
+` : ''}The answers to options have no options of their own. The game adds a way to leave or to keep fighting everywhere, so don't write one.`;
 
 /** The chance in percent that a scene is dangerous. It climbs every day. */
 export const peril = (day: number) => [0, 5, 25, 35, 45, 55, 65, 75][Math.min(7, Math.max(0, day))];
 
 const EVENTS = (places: EventPlace[], told: string[], day: number, group: string[], outsiders: 'all' | 'most' | 'none' = 'all') => `EVENTS
-Also write 4 or 5 events for today, in "events". These are scenes between contestants that the player walks in on when they reach a place. They show that everybody here has a life that goes on without the player.
+Also write 4 or 5 events for today, in "events". ${group.length ? 'These are scenes that happen to the player and the group they travel with, at a certain time of the day.' : 'These are scenes between contestants that the player walks in on when they reach a place. They show that everybody here has a life that goes on without the player.'}
 - Let each one grow out of the people in it: what they believe, hide, want or fear, who they were before this, and what they went through in the last days. A good one shows a side of somebody that the player would never learn by talking to them.
 - Danger is part of life here, and it grows with every day that passes. Today is day ${day}, and each event has a chance of about ${peril(day)}% of being a real threat to somebody's life${day < 7 ? `. Tomorrow it will be ${peril(day + 1)}%` : ''}. Put the dangerous ones in the afternoon and evening. The player should be able to change how they end: by coming to help in time, by finding the right words with a single chance to say them, by picking a side, or by noticing that something is wrong.
 - The descriptions of the characters come before these chances. Whatever a description says about what tends to happen to somebody, what they get themselves into, or what they would never do, has to show in who is in these events, how often, and how dangerous they are, also on day 1. The same goes for everything else on the sheets.
-- ${group.length ? 'Events without the group normally wait' : 'An event normally waits'} until the player happens to be at the place. With "finds":true one comes to them wherever they are, about an hour after "from" at the latest. ${day < 2 ? 'If any event today is dangerous, give it to that one.' : day < 4 ? 'If there are dangerous events today, give it to one of them.' : 'Give it to up to two of the dangerous ones.'} Those have to work anywhere, so don't describe or mention the surroundings in them.
-- Mix weight and tone. Some are dangerous and end badly unless the player does something. Some are private, odd, funny or tender, and only last a few lines. In some the player chooses, and in others they can only watch. Don't write two of the same kind in one day.
+${group.length ? '' : `- An event normally waits until the player happens to be at the place. With "finds":true one comes to them wherever they are, about an hour after "from" at the latest. ${day < 2 ? 'If any event today is dangerous, give it to that one.' : day < 4 ? 'If there are dangerous events today, give it to one of them.' : 'Give it to up to two of the dangerous ones.'} Those have to work anywhere, so don't describe or mention the surroundings in them.
+`}- Mix weight and tone. Some are dangerous and end badly unless the player does something. Some are private, odd, funny or tender, and only last a few lines. In some the player chooses, and in others they can only watch. Don't write two of the same kind in one day.
 - Choices should have consequences that make sense afterwards but aren't obvious before. Good intentions can make things worse, helping one person can cost you another, and doing nothing is a choice too. There shouldn't be a clearly right answer.
 - They have to fit what people know and how they feel about each other. Nobody dies without a strong reason, and at most ${day < 5 ? 'one event' : 'two events'} today should be able to end in a death that the player can't prevent.
-${group.length ? `- THE PLAYER TRAVELS WITH A GROUP: ${group.join(', ')}. Make 2 or 3 of today's events ones that happen to the whole group, and mark each with "group":true. These are not something the player walks in on. The group is on its way together, and something happens to it.
-  - They happen at a time of day and not at a place, wherever the group is by then. Give each an "at", such as "at":"HH:MM", between 09:30 and 22:00 and at least two hours apart, and leave out "place", "from", "until" and "finds". Because it can be anywhere, don't describe or mention the surroundings. If the group is fighting at that time, it happens right after.
+${group.length ? `- THE PLAYER TRAVELS WITH A GROUP: ${group.join(', ')}. Every one of today's events happens to the whole group. Mark each with "group":true. These are not something the player walks in on. The group is on its way together, and something happens to it.
+  - They happen at a time of day and not at a place, wherever the group is by then. Give each an "at", such as "at":"HH:MM", between 09:30 and 22:00 and at least two hours apart, spread over the whole day. Because it can be anywhere, don't describe or mention the surroundings. If the group is fighting at that time, it happens right after.
   - Everybody in the group is there. List them all in "cast", and give each of them something to say or do that fits them.
   - ${outsiders === 'none' ? 'Nobody outside the group is left who could be in them, so they are about the group itself.' : `${outsiders === 'all' ? 'Every one of them today also has 1 to 3 contestants from outside the group in its "cast"' : 'Today one of them is only between the people of the group. Every other one also has 1 to 3 contestants from outside the group in its "cast"'}. The outsiders are the reason the event happens. They want something, hide something, need something or bring trouble with them, and the group has to deal with them. Use different outsiders for each event as far as possible.`}
   - They have their own opinions, and they don't wait for the player to decide. They can disagree with the player and with each other, take sides, or make things worse. Let what the player does change how they see the player, and also how they see one another.
   - Nobody joins or leaves the group for good in them. The game only plays them while everybody listed is still part of it, and somebody new may have joined by then.
-  - The other events today are about contestants outside the group. Never put anybody from the group in those, because they are with the player. If too few others are left for that, write more events for the group instead.
 ` : ''}An event has:
 - "title", and "memory": one sentence that the people in it will remember.
-- "place"${group.length ? ' (not for group events)' : ''}, one of: ${places.map((p) => `"${p}"${placeName(p) === p ? '' : ` (${placeName(p)})`}`).join(', ')}. Spread them out.
-- "from" and "until"${group.length ? ' (not for group events)' : ''}, if it only fits a part of the day.
-- "cast": 1 to 4 contestants${group.length ? ', or the whole group and the outsiders for a group event' : ''}. Never the player.
+${group.length ? '- "group":true, and "at".\n- "cast": the whole group, and the outsiders.' : `- "place", one of: ${places.map((p) => `"${p}"${placeName(p) === p ? '' : ` (${placeName(p)})`}`).join(', ')}. Spread them out.
+- "from" and "until", if it only fits a part of the day.
+- "cast": 1 to 4 contestants.`} Never the player.
 - "scene": named nodes, opening at "start". A node has "lines", a list of [who, what they say]. Use null as who for narration, which describes what the player sees. The player is there, but never speaks or acts by themself. Then up to 4 "options" for the player, each with "say" and "to" (the node it leads to). A node without options ends the event.
 - "then" on a node lists what happens because of it: {"do":"bond","who":"c2","to":"c3","effect":{"trust":-20}} changes how c2 sees c3. {"do":"ally","who":"c2","to":"c3"} makes them allies. With the player as "to" it also means that they travel together from then on, so use it whenever the player agrees to that. {"do":"hurt","who":"c3","by":"c2"} wounds c3. {"do":"kill","who":"c3","by":"c2"} kills c3. {"do":"fight","who":"c2","to":"c3"} makes c2 attack c3 for real when the event ends, and the player can still join in. {"do":"ambush","who":"c2"} sends creatures of that region after c2 for real when the event ends. They will probably die if nobody helps. Weapons stay lowered in these scenes. When a talk happens at gunpoint, or somebody has theirs raised, list those people in "drawn":["c2"] on that node. "to" can be the player for "bond", "ally" and "fight".${told.length ? `
-You already wrote the events below on earlier days. The player may have missed them, so don't treat them as something everybody knows. Write entirely new ones today, with other situations and other turns, and prefer pairings and places that came up less, unless a description calls for somebody to turn up often:
+You already wrote the events below on earlier days. The player may have missed them, so don't treat them as something everybody knows. Write entirely new ones today, with other situations and other turns, and prefer pairings${group.length ? '' : ' and places'} that came up less, unless a description calls for somebody to turn up often:
 ${told.map((t) => `- ${t}`).join('\n')}` : ''}`;
 
 const NOTES = (places: EventPlace[], config: Config) => {
@@ -205,9 +205,9 @@ const RATE = '"iq" (100 is average, most people are between 85 and 115) is how c
 
 const UNFAZED = '"unfazed" is true if creatures like the ones here (walking dead, mutants, giant wolves and the like) wouldn\'t shake this character, because their own world is full of such things or because they have been through worse. For everybody who comes from a normal life it is false.';
 
-const SHAPE = (day: number, codes: string[], events: boolean, talks: boolean, unrated: string[], deaths: string[] = [], unjudged: string[] = []) => `${FILE(`day-${day}.json`)}
+const SHAPE = (day: number, codes: string[], events: boolean, group: string[], talks: boolean, unrated: string[], deaths: string[] = [], unjudged: string[] = []) => `${FILE(`day-${day}.json`)}
 {"day":${day},${events ? `
-"events":[{"title":"...","memory":"...","place":"...","from":"10:00","until":"18:00","cast":["${codes[0]}","${codes[1] ?? codes[0]}"],"scene":{"start":{"lines":[[null,"..."],["${codes[0]}","..."]],"options":[{"say":"...","to":"more"}]},"more":{"lines":[["${codes[0]}","..."]],"then":[]}}}],
+"events":[{"title":"...","memory":"...",${group.length ? `"group":true,"at":"HH:MM","cast":[${[...group, ...codes.filter((c) => !group.includes(c)).slice(0, 1)].map((c) => `"${c}"`).join(',')}]` : `"place":"...","from":"10:00","until":"18:00","cast":["${codes[0]}","${codes[1] ?? codes[0]}"]`},"scene":{"start":{"lines":[[null,"..."],["${codes[0]}","..."]],"options":[{"say":"...","to":"more"}]},"more":{"lines":[["${codes[0]}","..."]],"then":[]}}}],
 "notes":[{"by":"${codes[0]}","title":"...","text":"..."}],
 ` : ''}"characters":{"${codes[0]}":{
 ${unrated.length ? '  "iq":100,\n' : ''}${unjudged.length ? '  "unfazed":false,\n' : ''}  "hero":40,
@@ -227,8 +227,9 @@ ${day > 1 ? '- "morality" is what is left of it after last night, within the ran
 - Keep the player's options, the "line" and "reply" of an approach and the "musings" under 160 characters each. Only "says" may be longer, when it needs to be.
 - Write compact JSON without indentation or line breaks, so that everybody fits in one reply.`;
 
-const SETUP_SHAPE = (codes: string[], notes: boolean, player: boolean) => `${FILE('setup.json')}
-{"setup":true,${notes ? `
+const SETUP_SHAPE = (codes: string[], notes: boolean, player: boolean, intro: [string, string] | null) => `${FILE('setup.json')}
+{"setup":true,${intro ? `
+${intro[0]}` : ''}${notes ? `
 "notes":[{"by":"...","title":"...","text":"...","place":"..."}],
 ` : ''}"characters":{"${codes[0]}":{
   "curiosity":60,
@@ -243,6 +244,7 @@ const SETUP_SHAPE = (codes: string[], notes: boolean, player: boolean) => `${FIL
   "scenes":{${(player ? ['first_creature', 'you_attacked', 'attacking_you', 'stepping_in', 'after_fight', 'scared_off', 'attacking', 'attacked', 'dead_zone', 'ship', 'grate_open', 'grate_open_killer'] : ['attacking', 'attacked']).map((k) => `"${k}":{...}`).join(',')}}
 }}}
 where a scene looks like "attacking":{"says":"...","options":[{"say":"...","act":"stand_down","to":"calmed","refused":"no"}]},"calmed":{"says":"...","options":[]},"no":{"says":"...","options":[]}
+${intro?.[1] ?? ''}- Everything in "scenes" stands side by side on one level, the scenes as well as whatever they lead to. Don't put a scene into another object. Use every name once per character.
 - Include exactly these characters: ${codes.join(', ')}.
 - "curiosity" (0 to 100) is how likely this character is to investigate a body they come across. Some ignore bodies completely, and some are too scared to go near one.
 - ${RATE}
@@ -271,7 +273,7 @@ export function sheet(m: Mind, who: Character, config: Config, state: SocietySta
   const own = (b: SocietyState['bodies'][number]) => (b.misled.includes(m.id) ? `examined it. They believe somebody murdered them${b.weapon && b.weapon !== 'fists' ? ` with a ${b.weapon}` : ''}` : 'examined it. They took their own life');
   const bodies = state.bodies.filter((b) => b.found.includes(m.id));
   const out = [`## ${label(m.id)}`, who.description.trim() || 'No description. Make up a personality and keep to it.'];
-  out.push(`Health ${Math.round(m.hp)}, food ${Math.round(m.food)}, water ${Math.round(m.water)}, sanity ${Math.round(m.mind)}, morality ${Math.round(m.moral)}${day > 1 ? ` (it was ${Math.round(m.dusk)} last night, and must now be between ${Math.max(0, Math.round(m.dusk - decay(day)[1]))} and ${Math.max(0, Math.round(m.dusk - decay(day)[0]))})` : ''}, carries ${m.slots.map((s) => s.id).join(' and ')}${m.foods ? `, ${m.foods} spare food` : ''}${state.key === m.id ? ', and the key to the tower' : ''}.${m.independence === null ? '' : ` Independence ${Math.round(m.independence)}.`}${m.asked ? ` Curiosity ${m.curiosity}.` : ''}${m.rated ? ` IQ ${m.iq}.` : ''}`);
+  out.push(`Health ${Math.round(m.hp)}, food ${Math.round(m.food)}, water ${Math.round(m.water)}, sanity ${Math.round(m.mind)}, morality ${Math.round(m.moral)}${day > 1 ? ` (it was ${Math.round(m.dusk)} last night, and must now be between ${Math.max(0, Math.round(m.dusk - decay(day)[1]))} and ${Math.max(0, Math.round(m.dusk - decay(day)[0]))})` : ''}, carries ${m.slots.map((s) => s.id).join(' and ')}${m.foods ? `, ${m.foods} spare food` : ''}${m.infected !== null ? ', is infected and dies of it soon without a cure' : ''}${state.key === m.id ? ', and the key to the tower' : ''}.${m.independence === null ? '' : ` Independence ${Math.round(m.independence)}.`}${m.asked ? ` Curiosity ${m.curiosity}.` : ''}${m.rated ? ` IQ ${m.iq}.` : ''}`);
   if (m.withPlayer) out.push(m.withPlayer === 'follows' ? 'Is travelling with the player, following them.' : 'Is leading the player around.');
   if (m.party) out.push(`Is following ${label(m.party)}.`);
   out.push(`Thinks these are alive: ${Object.keys(m.bonds).map((id) => codeOf(config, id)).join(', ') || 'nobody'}.${bonds.length < Object.keys(m.bonds).length ? ' Anyone not listed below is a neutral stranger.' : ''}`);
@@ -320,7 +322,7 @@ export const entrants = (config: Config, player: string | null) => config.contes
 export const aboutGame = (config: Config) => `${PLACE}\n${world(config)}`;
 
 /** The prompt for everything that only has to be written once. */
-export function writeSetup(state: SocietyState, config: Config, player: string | null, people = unset(state), places: EventPlace[] = []): string {
+export function writeSetup(state: SocietyState, config: Config, player: string | null, people = unset(state), places: EventPlace[] = [], intro = false): string {
   const notes = !!player && places.length > 0 && !state.lore;
   return [
     `${SETUP}\n\n${PLACE}`, `# THE GAME\n${world(config)}`, `# EVERYONE WHO ENTERED\n${entrants(config, player)}`,
@@ -328,7 +330,8 @@ export function writeSetup(state: SocietyState, config: Config, player: string |
       const c = config.contestants.find((x) => x.id === m.id)!;
       return `## ${codeOf(config, m.id)} ${c.name}\n${c.description.trim() || 'No description. Make up a personality.'}`;
     }).join('\n\n')}`,
-    SEEING, VOICE, BREAKING, SCENE_RULES(!!player), ...(notes ? [NOTES(places, config)] : []), SETUP_SHAPE(people.map((m) => codeOf(config, m.id)), notes, !!player),
+    SEEING, VOICE, BREAKING, SCENE_RULES(!!player), ...(notes ? [NOTES(places, config)] : []), ...(intro ? [openingRules(config, player)] : []),
+    SETUP_SHAPE(people.map((m) => codeOf(config, m.id)), notes, !!player, intro ? [openingShape(config, player), openingNotes(player)] : null),
   ].join('\n\n');
 }
 
@@ -349,9 +352,10 @@ export function writeLetter(state: SocietyState, config: Config, player: string 
     [INTRO, PLACE, SEEING, INDEPENDENCE, ...(day > 1 ? [MORALS] : []), VOICE, PLANS, ...(people.some((m) => m.wreck) ? [PLANE(places)] : []), ...(state.omens.some((o) => o.what === 'grate' || o.what === 'engine') ? [WAY_OUT] : []), ...(player ? [TALKS] : [])].join('\n\n'), `# THE GAME\nIt is the morning of day ${day}${day <= 7 ? ' of 7' : ', and the seven days are over'}, and ${alive} contestants are alive.${changes(state)} ${pace(alive, day)} ${world(config)}${mad.length ? `\nThese have lost their minds, so don't plan for them or put them in events: ${mad.map((m) => `${codeOf(config, m.id)} (${{ rampage: 'attacks everyone', run: 'is running off the map', end: 'has withdrawn from everybody' }[m.mad!]})`).join(', ')}. The others only know about it if their own part says so.` : ''}`,
     `# EVERYONE WHO ENTERED\n${entrants(config, player)}`,
     `# WHO YOU DECIDE FOR\n${people.map((m) => sheet(m, config.contestants.find((c) => c.id === m.id)!, config, state, day, player)).join('\n\n')}`,
+    ...(day === 1 && people.some((m) => m.past.length) ? ['They have all just heard this and walked off, a few minutes ago. What was said there is how their day starts: whoever agreed to something keeps to it or has a reason not to, and nobody introduces themselves to the player as if they had never met.'] : []),
     ...(player ? [] : [WATCHING]),
     ...(events ? [EVENTS(places, state.told, day, group.map((id) => codeOf(config, id)), outsiders), LEFT_BEHIND(day, state.notes.filter((n) => n.from).map((n) => `${codeOf(config, n.by!)}: ${n.title}`))] : []),
-    SHAPE(day, people.map((m) => codeOf(config, m.id)), events, !!player, people.filter((m) => !m.rated).map((m) => codeOf(config, m.id)), deaths, people.filter((m) => !m.judged).map((m) => codeOf(config, m.id))),
+    SHAPE(day, people.map((m) => codeOf(config, m.id)), events, group.map((id) => codeOf(config, id)), !!player, people.filter((m) => !m.rated).map((m) => codeOf(config, m.id)), deaths, people.filter((m) => !m.judged).map((m) => codeOf(config, m.id))),
   ].join('\n\n');
 }
 
@@ -394,12 +398,11 @@ export function parse(text: string): { raw: unknown; cut: boolean } {
   throw new Error(open > 0 ? 'The reply is cut off. Ask Claude to continue or to send it again, then use the new one.' : 'The reply isn\'t valid JSON. Ask Claude to send it again as valid JSON only.');
 }
 
-/** A scene with somebody from the player's group is one with all of them. Null when there is no group for it. */
+/** With a group, every scene of the day is one with all of them. Null when it was written for a group that doesn't exist. */
 function withGroup(e: GameEvent, state: SocietyState): GameEvent | null {
   const group = bandOf(state.minds).map((m) => m.id);
   const { group: marked, ...rest } = e;
-  if (!marked && !e.cast.some((id) => group.includes(id))) return rest;
-  if (!group.length) return null;
+  if (!group.length) return marked ? null : rest;
   const { finds: _, ...plain } = rest;
   return { ...plain, place: null, until: 1440, group, cast: [...new Set([...e.cast, ...group])] };
 }
@@ -463,7 +466,7 @@ export function readReply(text: string, state: SocietyState, config: Config, day
 }
 
 /** Reads the reply to the setup prompt. */
-export function readSetup(text: string, state: SocietyState, config: Config): SetupReply {
+export function readSetup(text: string, state: SocietyState, config: Config, player: string | null = null): SetupReply {
   const { raw, cut } = parse(text);
   if (!isObj(raw) || !isObj(raw.characters)) throw new Error('The reply has no "characters" in it. Is it the right file or text?');
   if (raw.setup !== true) throw new Error('That looks like the plan for a day. This step needs the setup file.');
@@ -494,7 +497,7 @@ export function readSetup(text: string, state: SocietyState, config: Config): Se
     };
   }
   if (!Object.keys(people).length) throw new Error(`Nothing in that reply could be used. ${problems.slice(0, 3).join(' ')}`);
-  return { people, notes: unread(raw.notes, config), problems };
+  return { people, notes: unread(raw.notes, config), intro: readOpening(raw.intro, config, player), problems };
 }
 
 const unread = (v: unknown, config: Config) => readNotes(v).map((n) => ({ ...n, by: (n.by && idOf(config)(n.by)) ?? n.by, from: null, x: null, y: null, read: false }));
@@ -526,13 +529,13 @@ export function applySetup(state: SocietyState, reply: SetupReply) {
       m.asked = true;
     }
     judge(m, d.unfazed);
-    if (d.independence !== null) m.independence = d.independence;
+    if (d.independence !== null && !m.set) m.independence = d.independence;
     if (d.breaks) m.breaks = d.breaks;
     if (d.seat) m.seat = d.seat;
     m.lines = { ...d.lines };
-    m.scenes = structuredClone(d.scenes);
+    if (Object.keys(d.scenes).length) m.scenes = structuredClone(d.scenes);
     if (d.taste.length) m.taste = [...d.taste];
-    if (d.moral !== null) m.moral = m.dusk = d.moral;
+    if (d.moral !== null && !m.set) m.moral = m.dusk = d.moral;
     m.set = true;
   }
 }

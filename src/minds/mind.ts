@@ -7,6 +7,8 @@ import { clamp } from '../sim/geometry.ts';
 import type { Vec } from '../sim/geometry.ts';
 import { BIOME_IDS } from '../world/biomes.ts';
 import { PART_IDS } from '../world/zone.ts';
+import { FATES } from './care.ts';
+import type { Fate } from './care.ts';
 import type { PartId } from '../world/zone.ts';
 
 /** Allies stick together, friendlies help, neutrals ignore each other, and hostiles attack on sight. */
@@ -118,6 +120,10 @@ export interface Mind {
   gained: number; // how much of it seeing something good has given back today
   taste: WeaponId[]; // the weapons they like, best first. Nothing after "fists" interests them
   foods: number;
+  drinks: number;
+  cures: number;
+  medkits: number;
+  infected: number | null; // seconds left
   slots: Slot[];
   /** 0 can't bear to be alone, 100 only puts up with company. Null until somebody has decided it. */
   independence: number | null;
@@ -175,6 +181,7 @@ export interface Body extends Vec {
   examined: string[];
   bones: boolean; // only a skull and their clothes, at the edge of the white. That is where the fog spits people out
   own: boolean; // they took their own life. `weapon` is only what they had on them
+  cause?: Fate | null; // what this place did to them
   misled: string[]; // who examined it and took it for a murder
   places: Record<string, string>; // where everybody else was when it happened
   saw: string[]; // who saw it happen
@@ -186,6 +193,8 @@ export type EventPlace = (typeof EVENT_PLACES)[number];
 export const RESULTS = ['bond', 'ally', 'hurt', 'kill', 'fight', 'ambush'] as const;
 /** Around the campfire people can also walk out, or settle on a plan. */
 export const CAMP_RESULTS = ['bond', 'leave', 'plan', 'idea', 'back', 'tell', 'recall'] as const;
+/** In the opening scene people only meet, and walk off at the end. */
+export const INTRO_RESULTS = ['bond', 'leave', 'recall'] as const;
 /** What somebody can suggest to a player who leads, so that the game can tell whether it was done. */
 export const WISHES = ['supplies', 'weapon', 'explore', 'tower', 'investigate', 'recruit', 'peace', 'hunt'] as const;
 export type Wish = (typeof WISHES)[number];
@@ -337,8 +346,8 @@ type Complain = (problem: string) => void;
 const SPEECH = 5000;
 
 /** `limit` is the most one answer can move a bar. */
-export function readTalk(v: unknown, complain: Complain = () => {}, limit = 60): Talk | null {
-  const nodes = entries(v, 60).filter((e): e is [string, Raw] => isObj(e[1]) && !!text(e[1].says, SPEECH));
+export function readTalk(v: unknown, complain: Complain = () => {}, limit = 60, most = 60): Talk | null {
+  const nodes = entries(v, most).filter((e): e is [string, Raw] => isObj(e[1]) && !!text(e[1].says, SPEECH));
   const names = new Set(nodes.map(([k]) => k));
   if (!names.has('start')) {
     if (v !== undefined && v !== null) complain('a conversation has no "start"');
@@ -365,10 +374,28 @@ export function readTalk(v: unknown, complain: Complain = () => {}, limit = 60):
   return { ...talk };
 }
 
+/** Claude sometimes puts each scene with everything that follows into an object of its own. This lays them all out next to each other. */
+function unwrap(v: Raw): Raw {
+  const flat: Raw = {};
+  for (const [scene, x] of Object.entries(v)) {
+    if (!isObj(x) || 'says' in x) {
+      if (scene !== 'start') flat[scene] = x;
+      continue;
+    }
+    // Two scenes may use the same name for different things, so each keeps its own.
+    const name = (n: unknown) => (typeof n !== 'string' || !isObj(x[n]) ? n : n === scene || (n === 'start' && !isObj(x[scene])) ? scene : `${scene}/${n}`);
+    for (const [n, node] of Object.entries(x)) {
+      if (!isObj(node)) continue;
+      flat[name(n) as string] = { ...node, options: list(node.options, 6).map((o) => (isObj(o) ? { ...o, to: name(o.to), found: name(o.found ?? o.refused) } : o)) };
+    }
+  }
+  return flat;
+}
+
 /** Scenes that open at their own names, so there is no "start". */
 export function readScenes(v: unknown, complain: Complain = () => {}, limit = 60): Talk {
   if (!isObj(v)) return {};
-  const { start: _, ...rest } = readTalk({ ...v, start: { says: '-', options: [] } }, complain, limit) ?? {};
+  const { start: _, ...rest } = readTalk({ start: { says: '-', options: [] }, ...unwrap(v) }, complain, limit, 200) ?? {};
   return rest;
 }
 
@@ -500,6 +527,14 @@ export function readCamp(v: unknown, cast: string[], who: Who, player: string | 
   return scene.start?.lines.length ? { memory: text(v.memory, 400), scene } : null;
 }
 
+/** The opening scene. The hosts can speak in it too. Null when there is nothing to play. */
+export function readIntro(v: unknown, cast: string[], who: Who, player: string | null): Camp | null {
+  if (!isObj(v)) return null;
+  const raw = readNodes(isObj(v.scene) ? v.scene : v, cast.filter((id) => id !== player), who, player, INTRO_RESULTS, 130, 40);
+  const scene = Object.fromEntries(Object.entries(raw).map(([k, n]) => [k, { ...n, then: n.then.filter((t) => t.who !== player) }]));
+  return scene.start?.lines.length ? { memory: text(v.memory, 500), scene } : null;
+}
+
 /** Null when the scene can't be played. The player can be the target of a result, but never speaks or acts here. */
 export function readEvent(v: unknown, who: Who, clock: (v: unknown) => number | null, player: string | null, complain: Complain = () => {}): GameEvent | null {
   if (!isObj(v)) return null;
@@ -565,7 +600,7 @@ export function readSociety(v: unknown, ids: string[], player: string | null = n
     return [{
       id, x: position(m.x), y: position(m.y), inside: text(m.inside, 60) || null, hp: num(m.hp, 1, 100, 100),
       food: num(m.food, 0, 100, 100), water: num(m.water, 0, 100, 100), mind: num(m.mind, 0, 100, 100), temp: num(m.temp, -100, 100, 0),
-      moral: num(m.moral, 0, 100, 60), dusk: num(m.dusk, 0, 100, 60), gained: num(m.gained, 0, 100, 0), charm: Array.isArray(m.charm) ? [num(m.charm[0], 0, 9999, 0), num(m.charm[1], 0, 100, 0)] : [0, 0], taste: readTaste(m.taste), foods: Math.round(num(m.foods, 0, 99, 0)), slots: readSlots(m.slots),
+      moral: num(m.moral, 0, 100, 60), dusk: num(m.dusk, 0, 100, 60), gained: num(m.gained, 0, 100, 0), charm: Array.isArray(m.charm) ? [num(m.charm[0], 0, 9999, 0), num(m.charm[1], 0, 100, 0)] : [0, 0], taste: readTaste(m.taste), foods: Math.round(num(m.foods, 0, 99, 0)), drinks: Math.round(num(m.drinks, 0, 9, 0)), cures: Math.round(num(m.cures, 0, 9, 0)), medkits: Math.round(num(m.medkits, 0, 9, 0)), infected: typeof m.infected === 'number' ? num(m.infected, 1, 999, 200) : null, slots: readSlots(m.slots),
       independence: typeof m.independence === 'number' ? num(m.independence, 0, 100, 50) : null,
       review: list(m.review, 8).filter(isObj).map((x) => ({ what: text(x.what, 200), how: text(x.how, 200), dark: x.dark === true })).filter((x) => x.what),
       unfazed: m.unfazed === true, judged: m.judged === true,
@@ -585,7 +620,7 @@ export function readSociety(v: unknown, ids: string[], player: string | null = n
     minds: minds.filter((m, i) => minds.findIndex((o) => o.id === m.id) === i),
     bodies: list(v.bodies, 20).filter(isObj).flatMap((b) => {
       const id = who(b.id);
-      return id ? [{ id, by: who(b.by), weapon: oneOf(b.weapon, [...ALL_WEAPONS, 'fists'] as const), x: position(b.x), y: position(b.y), zone: text(b.zone, 60) || 'over', day: num(b.day, 1, 999, 1), at: num(b.at, 0, 1440, 480), found: people(b.found), examined: people(b.examined), bones: b.bones === true, own: b.own === true, misled: people(b.misled), saw: people(b.saw),
+      return id ? [{ id, by: who(b.by), weapon: oneOf(b.weapon, [...ALL_WEAPONS, 'fists'] as const), x: position(b.x), y: position(b.y), zone: text(b.zone, 60) || 'over', day: num(b.day, 1, 999, 1), at: num(b.at, 0, 1440, 480), found: people(b.found), examined: people(b.examined), bones: b.bones === true, own: b.own === true, cause: oneOf(b.cause, FATES), misled: people(b.misled), saw: people(b.saw),
         places: Object.fromEntries(entries(b.places, 30).flatMap(([k, p]) => (who(k) && text(p, 60) ? [[k, text(p, 60)]] : []))) }] : [];
     }),
     stains: people(v.stains), cases: casesOf(v.cases, who), key: who(v.key), tower: v.tower === true, ask: v.ask !== false,

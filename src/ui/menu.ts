@@ -5,6 +5,7 @@ import type { Config, Save } from '../data/types.ts';
 import { button, h, show } from './dom.ts';
 import { controlsView } from './controls.ts';
 import { endingView } from './ending.ts';
+import { charactersView } from './characters.ts';
 import { editConfig } from './editor.ts';
 import { exportButton, importButton } from './files.ts';
 
@@ -27,6 +28,7 @@ export function mainMenu() {
       h('nav', {},
         button('Create game', createGame, 'primary'),
         button('Load game', loadGame),
+        button('Characters', () => void charactersView(mainMenu)),
         button('Configs', () => configs()),
         button('Controls', () => show(h('main', { class: 'page' }, controlsView(mainMenu)))))),
   );

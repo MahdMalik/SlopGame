@@ -1,4 +1,4 @@
-// Turns configs and saves into files and back. Imported files are rebuilt field by field,
+// Turns characters, configs and saves into files and back. Imported files are rebuilt field by field,
 // so a broken or hand-edited file gets a clear message instead of breaking the menu later.
 import { ALL_WEAPONS, GEAR_IDS } from '../sim/weapons.ts';
 import { KINDS } from '../sim/enemies.ts';
@@ -12,12 +12,12 @@ import { readEnding } from '../minds/ending.ts';
 import { CROSSINGS, MAX_BIOMES, MIN_BIOMES, MUSIC_IDS, defaultWorld, halve } from '../world/biomes.ts';
 import type { WorldOptions } from '../world/biomes.ts';
 import type { Slot } from '../sim/world.ts';
-import { readSociety } from '../minds/mind.ts';
+import { readIntro, readSociety } from '../minds/mind.ts';
 import { DAY_END, MAX_DAY, MAX_CONTESTANTS, SPECTATOR, MAX_OTHERS, MAX_STUFF, OLD_ARENA, ROLES, freshStory, hostsOf, newId } from './types.ts';
-import type { Character, Config, Outsider, Role, Save, Snapshot, Story } from './types.ts';
+import type { Character, Config, Outsider, Role, Save, SavedCharacter, Snapshot, Story } from './types.ts';
 
-export type Kind = 'config' | 'save';
-export type ItemOf<K extends Kind> = K extends 'config' ? Config : Save;
+export type Kind = 'config' | 'save' | 'character';
+export type ItemOf<K extends Kind> = K extends 'config' ? Config : K extends 'save' ? Save : SavedCharacter;
 
 const APP = 'slopgame';
 const VERSION = 4; // 1 had no world, fists or music; 2 had no survival or endgame; 3 had no thinking contestants
@@ -25,7 +25,7 @@ const VERSION = 4; // 1 had no world, fists or music; 2 had no survival or endga
 /** Music by track id, as data URLs. */
 export type Tracks = Record<string, string>;
 
-export const toFile = (kind: Kind, item: Config | Save, tracks: Tracks = {}) =>
+export const toFile = (kind: Kind, item: Config | Save | SavedCharacter, tracks: Tracks = {}) =>
   JSON.stringify({ app: APP, version: VERSION, kind, item, tracks });
 
 export function fileName(kind: Kind, name: string) {
@@ -190,9 +190,11 @@ function save(v: unknown): Save {
   const dayStart = snapshot(s.dayStart, people, playerId);
   if (!now !== !dayStart) fail('part of the progress is missing');
   const ending = readEnding(s.ending, people);
+  const everyone = [...people, ...hostsOf(cfg).map((o) => o.id)];
+  const intro = s.seenIntro === true ? null : readIntro(s.intro, everyone, (x) => everyone.find((id) => id === x) ?? null, playerId);
   return {
     id: newId(), name: name(s.name, 60, 'the save has no name'), config: cfg, playerId,
-    seed: num(s.seed, 0, 2 ** 32, 'the world seed is wrong'), seenIntro: s.seenIntro === true, now, dayStart, startItems: s.startItems !== false, spawner: s.spawner === true, cheats: s.cheats === true, ...(ending ? { ending } : {}), updatedAt: 0,
+    seed: num(s.seed, 0, 2 ** 32, 'the world seed is wrong'), seenIntro: s.seenIntro === true, now, dayStart, startItems: s.startItems !== false, spawner: s.spawner === true, cheats: s.cheats === true, ...(ending ? { ending } : {}), ...(intro ? { intro } : {}), updatedAt: 0,
   };
 }
 
@@ -210,10 +212,11 @@ export function readFile<K extends Kind>(kind: K, text: string): { item: ItemOf<
   if (raw?.app !== APP) throw new Bad("This isn't a SlopGame file.");
   if (typeof raw.version !== 'number' || raw.version > VERSION) throw new Bad('This file is from a newer version of the game.');
   if (raw.kind !== kind) {
-    throw new Bad(raw.kind === 'save' ? 'This is a save. Import it from Load game.' : 'This is a config. Import it from Configs.');
+    throw new Bad(raw.kind === 'save' ? 'This is a save. Import it from Load game.' : raw.kind === 'character' ? 'This is a character. Import it from Characters.' : 'This is a config. Import it from Configs.');
   }
+  if (kind === 'character') return { item: { ...character(raw.item), id: newId(), updatedAt: 0 } as ItemOf<K>, tracks: {} };
   const item = (kind === 'config' ? config(raw.item) : save(raw.item)) as ItemOf<K>;
-  if (!('config' in item)) halve(item.world);
+  if (!('config' in item)) halve((item as Config).world);
   const given = raw.tracks === undefined ? {} : obj(raw.tracks, 'the music is wrong');
   const { music } = ('config' in item ? item.config : item as Config).world;
   const tracks: Tracks = {};
