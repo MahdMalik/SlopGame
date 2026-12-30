@@ -7,7 +7,8 @@ import { isObj, readCamp } from './mind.ts';
 import type { Camp, EventNode, Mind, Result, SocietyState, Wish } from './mind.ts';
 
 /** `restless` is who may want to go their own way tonight, without a quarrel. */
-export interface Party { members: Mind[]; leader: string; player: string; restless?: string[] }
+/** `passing` are those among them who only came along because there is a way out. */
+export interface Party { members: Mind[]; leader: string; player: string; restless?: string[]; passing?: string[] }
 
 /** Everybody who isn't at the fire and whom nobody here knows to be dead, and how many of them must be, going by the number in the dream. */
 export function absent(state: SocietyState, { members, player }: Party): { ids: string[]; lost: number } {
@@ -29,13 +30,16 @@ export function grievances({ members, player }: Party): Grievance[] {
   })).sort((x, y) => y.weight - x.weight);
 }
 
+/** What can start a quarrel at the fire. That somebody who only came for the way out trusts nobody is no news. */
+const quarrels = (p: Party) => grievances(p).filter((g) => !(g.why === 'doubt' && p.passing?.includes(g.m.id)));
+
 /** How many lines a talk should have. More people have more to say. */
 export const lengthOf = (members: number): [number, number] => {
   const n = Math.min(6, Math.max(1, members));
   return [22 + n * 9, 32 + n * 12];
 };
 
-const RULES = (leads: boolean, trouble: string[], members: number, restless: string[], lost: number, fresh: boolean) => `THE SCENE
+const RULES = (leads: boolean, trouble: string[], members: number, restless: string[], lost: number, fresh: boolean, passing: string[], leaving: string[]) => `THE SCENE
 It is the end of the day, and the group below has made camp. They sit around a small fire before they sleep. Write that talk as a scene for a visual novel: around ${lengthOf(members).join(' to ')} lines in total along any path, because ${members > 1 ? `${members} people besides the player sit here` : 'only one person sits here with the player'}.
 - Let the talk end when it is over, not when the lines are used up. Whatever somebody brings up gets an answer, a reaction or a silence that means something, and nothing important is left hanging in the middle. Then it winds down the way such an evening does. If everything has been said earlier, end it earlier: don't repeat what was said, don't go around in circles, and don't add small talk only to fill it.
 - Everybody in the group speaks, more than once. They interrupt, disagree, joke, go quiet and come back to things. Somebody who has little to say says little.
@@ -49,10 +53,11 @@ ${lost ? `- SOMEBODY HAS DIED, AND NOBODY HERE KNOWS WHO. They have all heard th
 - The player sits with them, and never speaks or acts by themself. Give the player 1 or 2 moments to choose something that matters, and perhaps 1 or 2 small ones where the options only change the next few lines and then come back together. Everything else is lines without options, so that the scene stays short enough to write.
 - ${leads ? 'THE PLAYER LEADS this group. The others can suggest what could be done tomorrow. They don\'t have to agree with each other. These are only suggestions: the player can do whatever they like tomorrow, and nobody may write as if something had been promised or decided. The player can say which idea they like, or that they will see tomorrow.' : 'The leader is one of your characters. The others may try to influence what the leader decides for tomorrow, and the player can too. By the end the leader has settled on something concrete.'}
 ${restless.length ? `- ${restless.join(' and ')} ${restless.length > 1 ? 'have' : 'has'} been thinking about going off alone from tomorrow on, without anything being wrong between them and the others. They are somebody who likes to do things their own way. Find a reason that follows from who they are, from what they want or from something on their sheet, and let them bring it up in their own way, honestly and without drama. The others react to it as people who will miss them, or who are worried. Give the player a real choice to let them go or to talk them out of it. Whether that works depends on who they are, on how close they are to the player and on what the player says, so not every attempt should. If they leave, it is on good terms: they say goodbye, and meeting again later would be welcome. Use "friendly":true for that.
+` : ''}${passing.length ? `- ${passing.join(' and ')} joined this group only because there is a way out now, without trusting the player: being with others seemed better than being alone. This is the elephant in the room, so it is talked about tonight, honestly or in a roundabout way, whatever suits them. The others have their own opinion about having them here, going by their sheets.${leaving.length ? ` ${leaving.join(' and ')} ${leaving.length > 1 ? 'wonder' : 'wonders'} whether staying is still worth it. Give the player a real choice to win them over or to let them go. Whether they stay depends on who they are and on what the player says. If they go, use {"do":"leave"}, with "friendly":true if they part on good terms.` : ' They stay for now, and don\'t leave tonight.'}
 ` : ''}${trouble.length ? `- THERE IS TENSION, and these are the only reasons for it:
 ${trouble.join('\n')}
-  Let it show as strongly as the numbers and memories on the sheets justify. It may stay at a remark, become an argument, or end with somebody walking out during or after the scene. Whoever speaks up says what it is really about. If two people can't go on together, the leader has to decide who stays and who goes. ${leads ? 'That is the player, so make it one of their choices.' : 'The leader may even decide that the player has to go.'} Nobody else has a reason to quarrel${restless.length ? '' : ' or leave'}.`
-    : `- Nobody here holds anything serious against anybody else. So there is no big argument, no accusation, no ultimatum, and nobody ${restless.length ? 'else ' : ''}leaves the group or threatens to. Don't invent a conflict to make the scene more exciting. Small disagreements, teasing, fear, grief and worries about what is coming are fine. A quiet, warm or sad evening is a good scene.`}`;
+  Let it show as strongly as the numbers and memories on the sheets justify. It may stay at a remark, become an argument, or end with somebody walking out during or after the scene. Whoever speaks up says what it is really about. If two people can't go on together, the leader has to decide who stays and who goes. ${leads ? 'That is the player, so make it one of their choices.' : 'The leader may even decide that the player has to go.'} Nobody else has a reason to quarrel${restless.length || leaving.length ? '' : ' or leave'}.`
+    : `- Nobody here holds anything serious against anybody else. So there is no big argument, no accusation, no ultimatum, and nobody ${restless.length || leaving.length ? 'else ' : ''}leaves the group or threatens to. Don't invent a conflict to make the scene more exciting. Small disagreements, teasing, fear, grief and worries about what is coming are fine. A quiet, warm or sad evening is a good scene.`}`;
 
 const SHAPE = (day: number, cast: string[], leader: string, player: string, leads: boolean) => `${FILE(`campfire-${day}.json`)}
 {"campfire":${day},"memory":"...","scene":{"start":{"lines":[[null,"..."],["${cast[0]}","..."],["${cast[1] ?? cast[0]}","..."]],"options":[{"say":"...","to":"one"},{"say":"...","to":"two"}]},"one":{"lines":[["${cast[0]}","..."]],"options":[{"say":"...","to":"end"}]},"two":{"lines":[["${cast[0]}","..."]],"options":[{"say":"...","to":"end"}]},"end":{"lines":[["${cast[0]}","..."]]${leads ? '' : `,"then":[{"do":"plan","who":"${leader}","text":"..."}]`}}}}
@@ -110,7 +115,7 @@ export function writeCamp(state: SocietyState, config: Config, p: Party, day: nu
     ...(others.length ? [`# WHO ISN'T HERE\n${lost ? `Counting everybody at the fire, ${lost === others.length ? (lost === 1 ? 'this person must be dead' : 'all of these must be dead') : `${lost} of these ${others.length} must be dead`}. Nobody at the fire has been told who or how, unless it says so here.` : 'All of these are still alive, going by the number in the dream.'}\n${others.join('\n')}`] : []),
     `# WHAT BECAME OF TODAY'S PLANS\n${plans.join('\n') || 'Nothing had been planned for today, and nothing worth mentioning was tried.'}`,
     `# WHAT THE PLAYER ALREADY KNOWS\nBesides what the people here have told them, which is on their sheets. The others only know that the player knows if they were part of it.\n${known.join('\n') || '- Nothing worth mentioning.'}`,
-    RULES(p.leader === p.player, grievances(p).slice(0, 5).map((g) => `  - ${code(g.m.id)} ${{ deed: 'can\'t get past what they know or believe about', anger: 'is openly angry with', neglect: 'blames the death or breakdown of somebody in the group, who wasn\'t looked after, on', doubt: 'has no trust left in' }[g.why]} ${code(g.id)}.`), p.members.length, (p.restless ?? []).map(code), lost, fresh), SHAPE(day, p.members.map((m) => code(m.id)), code(p.leader), code(p.player), p.leader === p.player),
+    RULES(p.leader === p.player, quarrels(p).slice(0, 5).map((g) => `  - ${code(g.m.id)} ${{ deed: 'can\'t get past what they know or believe about', anger: 'is openly angry with', neglect: 'blames the death or breakdown of somebody in the group, who wasn\'t looked after, on', doubt: 'has no trust left in' }[g.why]} ${code(g.id)}.`), p.members.length, (p.restless ?? []).filter((id) => !p.passing?.includes(id)).map(code), lost, fresh, (p.passing ?? []).map(code), (p.passing ?? []).filter((id) => p.restless?.includes(id)).map(code)), SHAPE(day, p.members.map((m) => code(m.id)), code(p.leader), code(p.player), p.leader === p.player),
   ].join('\n\n');
 }
 
@@ -195,7 +200,7 @@ export function plainCamp(state: SocietyState, p: Party, day: number, name: (id:
   if (back.length) scene.back = node(back, [{ say: '(Go on)', to: 'after' }]);
 
   // Whoever has had enough of somebody says so here. Without a real reason, nobody does.
-  const sour = grievances(p)[0];
+  const sour = quarrels(p)[0];
   const ask = away.length > lost ? away.filter((id) => id !== near?.id) : [];
   const wishes: [string, string, Wish][] = [
     ...(near && near.care >= 40 && ask.length ? [[`I want to know what happened to ${name(near.id)}. Somebody out there has to know something.`, `look for ${ask.slice(0, 2).map(name).join(' or ')} first and ask what happened to ${name(near.id)}`, 'explore'] as [string, string, Wish]] : []),
@@ -234,14 +239,17 @@ export function plainCamp(state: SocietyState, p: Party, day: number, name: (id:
         ...(loser === player ? [say(null, 'You take your things. Nobody stops you.')] : [say(loser, 'Unbelievable.'), say(null, `${gone} walks off without another word.`)])], loser === player ? [] : [{ say: '(Go on)', to: 'plan' }], [{ do: 'leave', who: loser, to: null, effect: {} }]);
     }
   }
-  scene.after ??= node([say(a.id, pick(['So. What do we do when the sun comes up?', 'Alright. We need a plan. I\'m not walking around blind again.']))], [{ say: '(Go on)', to: 'plan' }]);
+  // Somebody who only came along for the way out doesn't pretend otherwise.
+  const guest = members.find((m) => p.passing?.includes(m.id) && !p.restless?.includes(m.id) && m !== sour?.m);
+  const aside = guest ? [say(guest.id, pick(['Let\'s not pretend. I\'m here because there\'s a way out, and because it\'s worse alone. That\'s all this is.', 'You all know why I\'m sitting here. I don\'t have to trust anybody to walk through the same door.'])), ...(members.find((m) => m !== guest) ? [say(members.find((m) => m !== guest)!.id, 'At least you say it out loud.')] : [])] : [];
+  scene.after ??= node([...aside, say(a.id, pick(['So. What do we do when the sun comes up?', 'Alright. We need a plan. I\'m not walking around blind again.']))], [{ say: '(Go on)', to: 'plan' }]);
   // Somebody who would rather be on their own says so, and nobody has to be angry about it.
   const loner = sour ? undefined : members.find((m) => m.id !== leader && p.restless?.includes(m.id));
   if (loner) {
     const b = loner.bonds[player];
     const swayed = !!b && (b.trust + b.attachment) * 0.6 > (loner.independence ?? 50) - 10;
     scene.after.options = [{ say: '(Go on)', to: 'alone' }];
-    scene.alone = node([say(loner.id, pick(['Before we get to tomorrow, there is something I have to say. I think I\'ll go on alone from here. It isn\'t about any of you. I just work better that way.', 'I\'ve been thinking about it all day. I want to look around on my own for a while. You\'ve been good company. That\'s why I\'m telling you, and not just walking off.', 'Don\'t take this the wrong way, but I\'m not made for groups. I\'d like to head out on my own in the morning.']))],
+    scene.alone = node([say(loner.id, p.passing?.includes(loner.id) ? 'You know why I came along. There\'s a way out, and I didn\'t want to be alone. That doesn\'t mean I trust you. I\'ve been thinking about going on by myself in the morning.' : pick(['Before we get to tomorrow, there is something I have to say. I think I\'ll go on alone from here. It isn\'t about any of you. I just work better that way.', 'I\'ve been thinking about it all day. I want to look around on my own for a while. You\'ve been good company. That\'s why I\'m telling you, and not just walking off.', 'Don\'t take this the wrong way, but I\'m not made for groups. I\'d like to head out on my own in the morning.']))],
       [{ say: 'Stay. We\'re better off with you.', to: 'asked' }, { say: 'I get it. Look after yourself out there.', to: 'bye' }]);
     scene.asked = swayed ? node([say(loner.id, 'You really mean that, don\'t you? ...Alright. I\'ll stay. For now.')], [{ say: '(Go on)', to: 'plan' }], [{ do: 'bond', who: loner.id, to: player, effect: { attachment: 6, trust: 4 } }])
       : node([say(loner.id, 'That\'s kind of you. It really is. But I\'ve made up my mind. If we run into each other out there, I\'ll be glad to see you.'), say(null, `${name(loner.id)} shakes your hand, picks up their things and walks off along the trees.`)], [{ say: '(Go on)', to: 'plan' }], [{ do: 'bond', who: loner.id, to: player, effect: { attachment: 4 } }, { do: 'leave', who: loner.id, to: null, effect: {}, friendly: true }]);

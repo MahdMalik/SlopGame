@@ -1,5 +1,6 @@
 import * as Phaser from 'phaser';
-import { put } from '../data/storage.ts';
+import { list, put } from '../data/storage.ts';
+import { remember } from '../data/cast.ts';
 import { DAY_END, DAY_START, LAST_DAY, MAX_DAY, MAX_STUFF, SURVIVORS, clockText, SPECTATOR, completed, freshStory, intoWorld, oneOfEach, hostsOf, CLOCK } from '../data/types.ts';
 import type { Character, Pickup, Save, Snapshot, Story, Stuff } from '../data/types.ts';
 import { CANTEEN, FOODS, FOOD_IDS, MEDKIT, SIP, SODA, TORCH_TIME, TWO_HANDED, drink, eat, emptyBag, freshVitals, rest, stepVitals } from '../sim/survival.ts';
@@ -1766,7 +1767,7 @@ export class GameScene extends Phaser.Scene {
     this.paused = this.scripted = true;
     this.controls.release();
     const restless = society.restless(this.save.seed).filter((id) => members.some((m) => m.id === id));
-    const party = { members, leader: society.leader()?.id ?? this.save.playerId, player: this.save.playerId, restless };
+    const party = { members, leader: society.leader()?.id ?? this.save.playerId, player: this.save.playerId, restless, passing: members.filter((m) => society.passing(m)).map((m) => m.id) };
     const people = [...members.map((m) => society.who(m.id))];
     people.splice(Math.ceil(people.length / 2), 0, society.who(this.save.playerId));
     const over = () => {
@@ -2663,6 +2664,7 @@ export class GameScene extends Phaser.Scene {
       taken: () => this.taken,
       danger: (p) => bad(p) || this.pits.some((q) => dist(q, p) < q.r + 25),
       dying: (p) => this.day >= DOOM_DAY - 1 && bad(p, 70),
+      below: () => this.hazards.shadow,
       refuge: (p) => this.refuge(p),
       // Whoever has just gone through a door isn't here anymore, and where they stood in the room means nothing outside.
       fighter: (id) => {
@@ -3254,13 +3256,14 @@ export class GameScene extends Phaser.Scene {
     const p = this.player;
     if (this.eventT > EVENT_GAP - 8 || this.foes > 0 || p.state !== 'idle' || p.hidden) return;
     const inside = this.zone !== this.over;
-    if (inside ? !/^(in|depths):/.test(this.zone.id) || this.dreaming || this.boss || this.met : this.story.ship) return;
+    if (inside ? this.zone.id === 'void' || this.dreaming || this.boss || this.met : this.story.ship) return;
     if (this.society.state.minds.some((m) => this.society.run(m).foe === this.save.playerId)) return;
     const { x0, y0, x1, y1 } = this.view();
     const e = this.society.eventAt(p, (m) => !m.inside && m.x > x0 - 60 && m.x < x1 + 60 && m.y > y0 - 60 && m.y < y1 + 60, this.eventT > 0);
     if (!e) return;
-    const open = (q: Vec) => this.env.standable(q.x, q.y, 4) && this.env.depth(q.x, q.y) === 0 && !this.pits.some((c) => dist(c, q) < c.r + 40)
-      && !this.white.some((c) => dist(c, q) < c.r + 80) && (inside || this.deadAt(q, 5) <= 0) && ![...this.awake.values()].some((x) => dist(x.me, q) < 45);
+    // Craters, the hole and the dead land are outside, and places inside have coordinates of their own.
+    const open = (q: Vec) => this.env.standable(q.x, q.y, 4) && this.env.depth(q.x, q.y) === 0
+      && (inside || (!this.pits.some((c) => dist(c, q) < c.r + 40) && !this.white.some((c) => dist(c, q) < c.r + 80) && this.deadAt(q, 5) <= 0 && (this.over.hexes.at(q.x, q.y)?.biome ?? 'white') !== 'white')) && ![...this.awake.values()].some((x) => dist(x.me, q) < 45);
     const clear = (a: Vec, b: Vec) => this.env.clear(a, b);
     const stage = stageAt(p, e.cast.length, open, clear, this.aim) ?? (inside ? squeeze(p, e.cast.length, open, clear) : null);
     if (!stage) {

@@ -5,6 +5,7 @@ import type { Config, Save } from '../data/types.ts';
 import { button, h, show } from './dom.ts';
 import { controlsView } from './controls.ts';
 import { endingView } from './ending.ts';
+import { unsaved, withWritings } from '../data/cast.ts';
 import { charactersView } from './characters.ts';
 import { editConfig } from './editor.ts';
 import { exportButton, importButton } from './files.ts';
@@ -21,6 +22,13 @@ const page = (title: string, ...body: (Node | false)[]) => {
 };
 
 export function mainMenu() {
+  const crowd = h('span', { class: 'crowd' });
+  const amount = h('span', { class: 'dim' }, 'Make the people who play');
+  void list('characters').then((all) => {
+    if (!all.length) return;
+    amount.textContent = `${all.length} in your collection`;
+    crowd.replaceChildren(...all.slice(0, 7).map((c) => h('img', { src: portraitOf(c), alt: '' })));
+  });
   show(
     h('main', { class: 'title' },
       h('h1', {}, 'SLOPGAME'),
@@ -28,7 +36,7 @@ export function mainMenu() {
       h('nav', {},
         button('Create game', createGame, 'primary'),
         button('Load game', loadGame),
-        button('Characters', () => void charactersView(mainMenu)),
+        h('button', { type: 'button', class: 'roster-link', onclick: () => void charactersView(mainMenu) }, crowd, h('strong', {}, 'Characters'), amount),
         button('Configs', () => configs()),
         button('Controls', () => show(h('main', { class: 'page' }, controlsView(mainMenu)))))),
   );
@@ -51,6 +59,12 @@ function sampleConfig(): Config {
     { ...newOutsider(), name: 'Father Elm', description: 'Offers tea to every contestant.', trueRole: 'mastermind' },
   ];
   return c;
+}
+
+async function addSample() {
+  const c = sampleConfig();
+  for (const p of unsaved([c], await list('characters'))) await put('characters', p);
+  await put('configs', c);
 }
 
 function confirmDelete(what: string, store: 'configs' | 'saves', id: string, then: () => void) {
@@ -79,7 +93,7 @@ async function configs() {
     !all.length && h('p', {}, 'No configs yet. Make one, or start from the sample cast.'),
     h('footer', {},
       button('New config', () => editConfig(newConfig(), configs), 'primary'),
-      button('Add sample cast', () => void put('configs', sampleConfig()).then(configs)),
+      button('Add sample cast', () => void addSample().then(configs)),
       ...importButton('config', configs),
       button('Back', mainMenu)));
 }
@@ -91,7 +105,7 @@ async function createGame() {
     !all.length && h('p', {}, 'You need a config first. Make one, or start from the sample cast.'),
     h('footer', {},
       button('New config', () => editConfig(newConfig(), createGame), all.length ? '' : 'primary'),
-      button('Add sample cast', () => void put('configs', sampleConfig()).then(createGame)),
+      button('Add sample cast', () => void addSample().then(createGame)),
       button('Back', mainMenu)));
 }
 
@@ -102,7 +116,7 @@ function pickPlayer(config: Config) {
   const cheats = h('input', { type: 'checkbox', onchange: () => { items.disabled = spawner.disabled = !cheats.checked; } });
   const begin = async (playerId: string) => {
     const save: Save = {
-      id: newId(), name: name.value.trim() || config.name, config: structuredClone(config), playerId,
+      id: newId(), name: name.value.trim() || config.name, config: { ...structuredClone(config), contestants: withWritings(config.contestants, await list('characters')) }, playerId,
       seed: Math.floor(Math.random() * 2 ** 31), seenIntro: false, now: null, dayStart: null,
       cheats: cheats.checked, startItems: cheats.checked && items.checked, spawner: cheats.checked && spawner.checked, updatedAt: 0,
     };

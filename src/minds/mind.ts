@@ -129,6 +129,8 @@ export interface Mind {
   slots: Slot[];
   /** 0 can't bear to be alone, 100 only puts up with company. Null until somebody has decided it. */
   independence: number | null;
+  /** How much evil in others they put up with, whatever they do themselves. 0 can't stand it, 100 respects it. Never changes. Null until Claude has decided it. */
+  tolerance: number | null;
   review: Review[]; // what became of yesterday's plan
   /** How likely they are to look into a body they come across. */
   curiosity: number;
@@ -293,12 +295,17 @@ const EASE = 0.6; // how much of what should make somebody like you gets through
 export const warmth = (now: number, gain: number) => gain * EASE * (1 - now / 140);
 
 /** Moves a bar and lets the relationship follow it. Being liked takes time, and losing it doesn't. */
+/** How much of a crime somebody holds against whoever did it, from 1 (all of it) down to 0 (nothing, they respect it). */
+export const scornOf = (tolerance: number) => clamp((75 - tolerance) / 30, 0, 1);
+/** The most guilt that somebody like this ever holds against anybody. */
+export const heldAgainst = (tolerance: number, guilt: number) => Math.min(guilt, 20 + 80 * scornOf(tolerance));
+
 export function nudge(b: Bond, change: Partial<Record<Bar, number>>) {
   for (const k of BARS) {
     const by = change[k] ?? 0;
     b[k] = clamp(b[k] + (by > 0 && (k === 'trust' || k === 'attachment') ? warmth(b[k], by) : by), 0, 100);
   }
-  if ((b.aggression >= 85 && b.attachment < 60) || (b.guilt >= 85 && b.attachment < 70)) b.relation = 'hostile';
+  if ((b.aggression >= 85 && b.attachment < 60) || ((change.guilt ?? 0) > 0 && b.guilt >= 85 && b.attachment < 70)) b.relation = 'hostile';
   else if (b.relation === 'hostile') {
     if (b.guilt < 45 && b.aggression < 45 && b.trust > 50) b.relation = 'neutral';
   } else if (b.relation === 'neutral') {
@@ -307,12 +314,19 @@ export function nudge(b: Bond, change: Partial<Record<Bar, number>>) {
 }
 
 /** Whether they would go somewhere with this person right now. Loners take more convincing. */
-/** `hope` is what a way out of here adds, if whoever asks has one to offer. */
-export function willing(b: Bond | undefined, independence: number | null = null, hope = 0) {
-  if (!b || b.relation === 'hostile') return false;
-  const bonus = { ally: 30, friendly: 10, neutral: 0 }[b.relation];
-  return b.trust * 0.6 + b.attachment * 0.5 - b.guilt * 0.5 - b.aggression * 0.3 + bonus - Math.max(0, (independence ?? 0) - 60) * 0.3 + hope >= 35;
+/**
+ * `hope` is what a way out of here adds, if whoever asks has one to offer. Then it is better to be with people than without
+ * them, so distrust hardly counts anymore. What somebody has done still does. `others` is what they make of the rest of the group.
+ */
+export function willing(real: Bond | undefined, independence: number | null = null, hope = 0, others = 0) {
+  if (!real || real.relation === 'hostile') return false;
+  const b = hope > 0 ? eased(real) : real;
+  const bonus = { ally: 30, friendly: 10, neutral: 0 }[real.relation];
+  return b.trust * 0.6 + b.attachment * 0.5 - b.guilt * 0.5 - b.aggression * 0.3 + bonus - Math.max(0, (independence ?? 0) - 60) * 0.3 + hope + others * (hope > 0 ? 0.4 : 1) >= 35;
 }
+
+/** How somebody looks at a person who can get them out of here. */
+export const eased = (b: Bond): Bond => ({ ...b, trust: Math.max(35, b.trust), aggression: b.aggression * 0.3 });
 
 export function remember(m: Mind, day: number, at: number, text: string, weight: number) {
   if (m.today.some((n) => n.text === text && at - n.at < 60)) return;
@@ -607,6 +621,7 @@ export function readSociety(v: unknown, ids: string[], player: string | null = n
       food: num(m.food, 0, 100, 100), water: num(m.water, 0, 100, 100), mind: num(m.mind, 0, 100, 100), temp: num(m.temp, -100, 100, 0),
       moral: num(m.moral, 0, 100, 60), dusk: num(m.dusk, 0, 100, 60), gained: num(m.gained, 0, 100, 0), charm: Array.isArray(m.charm) ? [num(m.charm[0], 0, 9999, 0), num(m.charm[1], 0, 100, 0)] : [0, 0], taste: readTaste(m.taste), foods: Math.round(num(m.foods, 0, 99, 0)), drinks: Math.round(num(m.drinks, 0, 9, 0)), cures: Math.round(num(m.cures, 0, 9, 0)), medkits: Math.round(num(m.medkits, 0, 9, 0)), infected: typeof m.infected === 'number' ? num(m.infected, 1, 999, 200) : null, slots: readSlots(m.slots),
       independence: typeof m.independence === 'number' ? num(m.independence, 0, 100, 50) : null,
+      tolerance: typeof m.tolerance === 'number' ? num(m.tolerance, 0, 100, 30) : null,
       review: list(m.review, 8).filter(isObj).map((x) => ({ what: text(x.what, 200), how: text(x.how, 200), dark: x.dark === true })).filter((x) => x.what),
       unfazed: m.unfazed === true, judged: m.judged === true,
       curiosity: num(m.curiosity, 0, 100, 50), asked: m.asked === true, iq: num(m.iq, IQ[0], IQ[1], 100), rated: m.rated === true, set: m.set === true, scenes: readScenes(m.scenes),

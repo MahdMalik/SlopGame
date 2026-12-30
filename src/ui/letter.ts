@@ -60,7 +60,7 @@ export function letterView(l: Letter): HTMLElement {
     const view: HTMLElement = exchangeView({
       title: 'Meet the contestants',
       intro: `This happens once per game. ${missing.length ? `Claude writes how ${missing.map((m) => nameOf(m.id)).join(', ')} talk and act under pressure${l.player && !state.lore ? ', and the notes that lie around the map' : ''}.${first ? ' It also writes the scene the game opens with, where they all meet.' : ''} Your characters remember it for other games.`
-        : `Everybody here has been written for before, so Claude only writes the scene where they all meet${l.player && !state.lore ? ' and the notes that lie around the map' : ''}.`}${missing.length && missing.length < raw.length ? ` ${raw.length - missing.length} others are ready from earlier games.` : ''} The daily prompts after this are shorter.${done ? ` ${done} of ${sane} done.` : ''}`,
+        : `Everybody here has been written for before, so Claude only writes the scene where they all meet${l.player && !state.lore ? ' and the notes that lie around the map' : ''}.`}${missing.length && missing.length < raw.length ? ` Already written in earlier games: ${raw.length - missing.length}.` : ''} The daily prompts after this are shorter.${done ? ` ${done} of ${sane} done.` : ''}`,
       prompt: writeSetup(state, config, l.player, raw, l.places, first, known), sample: '{"setup":true\u2026',
       use: (text) => {
         const r = readSetup(text, state, config, l.player);
@@ -103,6 +103,7 @@ export function letterView(l: Letter): HTMLElement {
         const s = readSetup(text, state, config);
         applySetup(state, s);
         l.used((x) => applySetup(x, s));
+        l.keep(s.people);
         return after(s.problems, [], '');
       }
       const r = readReply(text, state, config, day, l.player);

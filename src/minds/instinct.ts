@@ -20,6 +20,8 @@ const STRANGE = /monster|demon|devil|magic|wizard|witch|sorcer|vampire|werewol|g
 const KIND = /kind|protect|help|hero|brave|justice|caring|honou?r|loyal|teacher|nurse|doctor|gentle|good/i;
 const CRUEL = /cruel|evil|ruthless|psycho|selfish|greedy|hate/i;
 
+const RIGHTEOUS = /righteous|justice|just world|honou?r|judg|\bpur(?:e|ity|ge)|holy|vigilante|divine|punish|\bsins?\b|police|\bcops?\b|principle/i;
+
 const CLEVER = /clever|smart|genius|brilliant|intelligen|detective|doctor|scien|professor|engineer|strateg|calculat|mastermind|cunning/i;
 const DIM = /stupid|dumb|dim-?wit|idiot|simple-minded|slow-witted|airhead|naive|gullible|not (?:very |too )?(?:bright|smart)|childish/i;
 
@@ -51,7 +53,7 @@ export function tasteOf(c: Character, seed: number): WeaponId[] {
   return [...new Set([...liked, ...rng.shuffle([...ALL_WEAPONS]), 'fists' as const])];
 }
 
-export interface Nature { moral: number; iq: number; curiosity: number; nerve: number; snap: number; hero: number; breaks: Break; independence: number; unfazed: boolean }
+export interface Nature { moral: number; iq: number; curiosity: number; nerve: number; snap: number; hero: number; breaks: Break; independence: number; tolerance: number; unfazed: boolean }
 /** A rough reading of somebody's description, the same every time. */
 export function natureOf(c: Character, seed: number): Nature {
   const rng = new Rng(seed, `nature:${c.id}`);
@@ -69,7 +71,8 @@ export function natureOf(c: Character, seed: number): Nature {
   const [rampage, run, end] = [1 + 1.6 * has(FIERCE) + has(CRUEL), 1 + 1.4 * has(TIMID), 0.7 + 0.5 * has(COLD)];
   const roll = rng.next() * (rampage + run + end);
   const independence = fit(new Rng(seed, `alone:${c.id}`).range(25, 60) + 32 * has(SOLO) - 18 * has(CLINGY) - 10 * has(TIMID) + 8 * has(COLD));
-  return { ...nature, independence, unfazed: has(STRANGE) > 0, breaks: roll < rampage ? 'rampage' : roll < rampage + run ? 'run' : 'end' };
+  const tolerance = fit(new Rng(seed, `tolerance:${c.id}`).range(15, 42) + 45 * has(CRUEL) + 14 * has(COLD) - 10 * has(KIND) - 45 * has(RIGHTEOUS));
+  return { ...nature, independence, tolerance, unfazed: has(STRANGE) > 0, breaks: roll < rampage ? 'rampage' : roll < rampage + run ? 'run' : 'end' };
 }
 
 const TIMID_LINES: Partial<Mind['lines']> = {

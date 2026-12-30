@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyOf, drawCast, isBlank, unsaved } from '../src/data/cast.ts';
+import { copyOf, drawCast, isBlank, refresh, remember, unsaved, withWritings } from '../src/data/cast.ts';
 import { fromFile, toFile } from '../src/data/transfer.ts';
 import { SPECTATOR, newCharacter, newConfig, newOutsider } from '../src/data/types.ts';
 import type { Config, Save, SavedCharacter } from '../src/data/types.ts';
@@ -45,6 +45,35 @@ test('a character survives a file round trip', () => {
   assert.deepEqual([got.name, got.description, got.image], [c.name, c.description, null]);
   assert.notEqual(got.id, c.id);
   assert.throws(() => fromFile('config', toFile('character', c)), /This is a character/);
+});
+
+test('what Claude wrote stays with a character for the next game', () => {
+  const c = cast();
+  const [me, jonas, ivy] = c.contestants.map((x) => x.id);
+  const wrote = { iq: 120, morality: 30, weapons: ['bow'], lines: { creature: 'What is THAT?' }, scenes: { attacking: { says: 'Hah!', options: [] } } };
+  const reply = readSetup(JSON.stringify({ setup: true, characters: { c2: wrote } }), society(c, me), c, me);
+  const pool: SavedCharacter[] = [{ ...c.contestants[1], id: 'other', updatedAt: 5 }]; // the same person, saved from another config
+  const [kept, ...none] = remember(reply.people, c.contestants, pool, true);
+  assert.deepEqual([kept.id, none.length], ['other', 0]);
+  assert.equal(remember(reply.people, c.contestants, [], true)[0].id, jonas);
+  assert.deepEqual(remember(reply.people, c.contestants, [kept], false), [], 'a watched game has less in it');
+  assert.deepEqual(remember(reply.people, c.contestants, [{ ...kept, id: jonas, description: 'New.' }], true), []);
+  assert.equal(fromFile('character', toFile('character', kept)).writing!.lines.creature, 'What is THAT?');
+
+  const next = { ...c, contestants: withWritings(c.contestants, [kept]) };
+  assert.deepEqual(next.contestants.map((x) => !!x.writing), [false, true, false]);
+  const w = next.contestants[1].writing!;
+  const some = writeSetup(society(next, me), next, me, undefined, [], true, { [jonas]: w });
+  assert.match(some, /exactly these characters: c3\./);
+  assert.match(some, /WHO IS WRITTEN ALREADY[^]*c2 Jonas[^]*What is THAT/);
+  const rest = writeSetup(society(next, me), next, me, undefined, ['forest'], true, { [jonas]: w, [ivy]: w });
+  assert.match(rest, /THE OPENING SCENE[^]*c2, c3 are done already/);
+  assert.doesNotMatch(rest, /"characters":|"curiosity"|WHEN SOMEBODY'S MIND|undefined|false/);
+  const only = readSetup(JSON.stringify({ setup: true, notes: [{ title: 'N', text: 'Rain.', place: 'forest' }] }), society(next, me), next, me);
+  assert.deepEqual([Object.keys(only.people), only.notes.length], [[], 1]);
+
+  const changed = refresh([c, cast()], { ...c.contestants[2], description: 'Hates tea.' });
+  assert.deepEqual([changed.length, c.contestants[2].description], [1, 'Hates tea.']);
 });
 
 test('the setup asks for the opening scene once, and reads it', () => {

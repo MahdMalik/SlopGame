@@ -1,7 +1,7 @@
 // The daily letter: one prompt to paste into Claude, and the reply turned back into plans.
 import { DAY_END, DAY_START, clockText, hostsOf } from '../data/types.ts';
 import type { Character, Config } from '../data/types.ts';
-import { BARS, BREAKS, IQ, LINES, OUTCOMES, TAKES, bandOf, decay, isObj, missing, readAnswers, readBond, readEvent, readLines, readMusings, readNotes, readScenes, readStep, readTalk, readTaste, schedule, stranger, toll } from './mind.ts';
+import { BARS, BREAKS, IQ, LINES, OUTCOMES, TAKES, bandOf, decay, isObj, heldAgainst, missing, readAnswers, readBond, readEvent, readLines, readMusings, readNotes, readScenes, readStep, readTalk, readTaste, schedule, stranger, toll } from './mind.ts';
 import type { Act, Answers, Bond, Break, EventPlace, GameEvent, LineId, LoreNote, Camp, Mind, SocietyState, Step, Take, Talk } from './mind.ts';
 import { placeName } from './events.ts';
 import { openingNotes, openingRules, openingShape, readOpening } from './opening.ts';
@@ -17,14 +17,14 @@ const SWAY = 30; // the most one answer can move a bar
 
 const DRIFT = 15; // the most somebody's independence can move in one night
 
-export interface Day { unfazed: boolean | null; independence: number | null; curiosity: number | null; iq: number | null; hero: number | null; breaks: Break | null; bonds: Record<string, Bond>; plan: Step[]; talk: Talk; lines: Record<LineId, string>; musings: string[]; alone: boolean; moral: number | null; answers: Record<string, Answers> }
+export interface Day { unfazed: boolean | null; tolerance: number | null; independence: number | null; curiosity: number | null; iq: number | null; hero: number | null; breaks: Break | null; bonds: Record<string, Bond>; plan: Step[]; talk: Talk; lines: Record<LineId, string>; musings: string[]; alone: boolean; moral: number | null; answers: Record<string, Answers> }
 export interface Reply { days: Record<string, Day>; events: GameEvent[]; notes: LoreNote[]; problems: string[] }
 
 /** What Claude writes once: everything that stays the same all game. */
 const share = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(Math.max(0, Math.min(100, v))) : null);
 const readIq = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(Math.max(IQ[0], Math.min(IQ[1], v))) : null);
 
-export interface Setup { unfazed: boolean | null; independence: number | null; curiosity: number | null; iq: number | null; breaks: Break | null; seat: Take | null; lines: Record<LineId, string>; scenes: Talk; taste: WeaponId[]; moral: number | null }
+export interface Setup { unfazed: boolean | null; tolerance: number | null; independence: number | null; curiosity: number | null; iq: number | null; breaks: Break | null; seat: Take | null; lines: Record<LineId, string>; scenes: Talk; taste: WeaponId[]; moral: number | null }
 /** The same, kept with a character for later games. full: it was written for a game with a player, so nothing is missing. */
 export interface Writing extends Setup { full: boolean }
 export interface SetupReply { people: Record<string, Setup>; notes: LoreNote[]; intro: Camp | null; problems: string[] }
@@ -51,6 +51,7 @@ Behind it are four secret bars from 0 to 100:
 - trust: how sure they are that this person won't kill them
 - guilt: how likely they think it is that this person has been killing contestants
 - aggression: how likely they are to turn on this person. High for low trust with high guilt, or for an easy target they feel nothing for. Some people snap as the days go by.
+Everybody has a tolerance for evil in others from 0 to 100, which never changes and is separate from their own morality. For somebody with a high one, a killing is no reason for guilt, distrust or hostility by itself, and may even earn respect, unless they loved the victim. The game keeps their guilt bars low. Somebody with a low one doesn't get over it, even if they have done the same.
 Bars move by a believable amount from day to day. Killing somebody they love needs a very good reason.`;
 
 const SPEECH = `What a contestant says in "says" is normally short, but there is no need to cut it down when they have a lot to say, for example when they are explaining something or telling the player what they know. It can then run to several paragraphs (up to 4000 characters), separated with \\n\\n inside the text. Don't make it long for its own sake.`;
@@ -92,12 +93,12 @@ const PLANS = `WHAT THEY CAN PLAN (3 to 6 steps, in order. Walking to another re
 They also have a body to look after. The game makes them stop for food, water, warmth or rest when one of those gets too low, so only plan for it when it matters to the story. Everybody carries a single weapon and only swaps it for one they like better.
 A contestant who settled on a plan around the campfire keeps to it today, unless they were lying. When the player leads the group, ideas from the campfire were only suggestions: the player decides, and the game itself keeps track of whether they listened. How somebody feels about being listened to or ignored depends on who they are.
 Every step can have "until":"14:30" (24-hour clock, days run from 08:00 to 24:00). A step ends when it is done, at that time, or after "count" times.
-Approaching ANOTHER CONTESTANT: decide how it goes. Add "outcome": ${OUTCOMES.map((o) => `"${o}"`).join(' | ')}, "line" (what they say) and "reply" (the answer they get). When the conversation is worth hearing, use "says" instead of those two: a list of 3 to 6 short lines in the order they are spoken, each as [who, what they say]. The player may be standing close enough to listen in.
+Approaching ANOTHER CONTESTANT: decide how it goes. Add "outcome": ${OUTCOMES.map((o) => `"${o}"`).join(' | ')}, "line" (what they say) and "reply" (the answer they get). When the conversation is worth hearing, use "says" instead of those two: a list of 3 to 6 short lines in the order they are spoken, each as [who, what they say]. The player may be standing close enough to listen in. Whoever is asked to join a group considers everybody in it, not only the one who asks.
 Approaching THE PLAYER: never decide what the player does. Add "talk", a conversation written for that moment. All of its options answer what this character came to say. The game adds the option to walk away, and holds it against the player if the matter was important.`;
 
 /** Only once there is a way out for somebody. */
 const WAY_OUT = `A WAY OUT CHANGES MINDS
-There is a way to leave now. Whoever can offer somebody a place on the way out is hard to turn down: most people would go along, also those who would have said no yesterday, and people who lead a group think the same way about letting somebody in who brings it. What stands against it is hatred, a strong suspicion, or that there aren't enough seats. It also makes people think about who they would take along, and who they would leave behind.`;
+There is a way to leave now. Whoever can offer somebody a place on the way out is hard to turn down: most people would go along, also those who would have said no yesterday, and people who lead a group think the same way about letting somebody in who brings it. Not trusting them is no reason to say no: for now it seems better to be with others than alone, and they can still leave at night. What stands against it is hatred, something terrible they did, or that there aren't enough seats. It also makes people think about who they would take along, and who they would leave behind.`;
 
 /** Only for days on which somebody knows about the plane. */
 const PLANE = (places: EventPlace[]) => {
@@ -207,14 +208,16 @@ export const FILE = (name: string) => `ANSWER WITH A DOWNLOADABLE FILE named ${n
 
 const RATE = '"iq" (100 is average, most people are between 85 and 115) is how clever this character is in practice: whether they think before they act, choose their moment and notice when somebody lies. Judge it from what they do in their story, not from how they talk, and use the whole range when it fits.';
 
+const TOLERANCE = '"tolerance" (0 to 100) is how much evil this character puts up with in others. It says nothing about how good they are themselves: somebody cruel who believes they are in the right can despise cruelty in anybody else, and somebody harmless can shrug it off. Near 0 they can\'t forgive it, most ordinary people are between 10 and 40, around 60 it hardly bothers them, and from 75 on they respect somebody who kills without a good reason. Judge it from how they treat such people in their story.';
+
 const UNFAZED = '"unfazed" is true if creatures like the ones here (walking dead, mutants, giant wolves and the like) wouldn\'t shake this character, because their own world is full of such things or because they have been through worse. For everybody who comes from a normal life it is false.';
 
-const SHAPE = (day: number, codes: string[], events: boolean, group: string[], talks: boolean, unrated: string[], deaths: string[] = [], unjudged: string[] = []) => `${FILE(`day-${day}.json`)}
+const SHAPE = (day: number, codes: string[], events: boolean, group: string[], talks: boolean, unrated: string[], deaths: string[] = [], unjudged: string[] = [], unweighed: string[] = []) => `${FILE(`day-${day}.json`)}
 {"day":${day},${events ? `
 "events":[{"title":"...","memory":"...",${group.length ? `"group":true,"at":"HH:MM","cast":[${[...group, ...codes.filter((c) => !group.includes(c)).slice(0, 1)].map((c) => `"${c}"`).join(',')}]` : `"place":"...","from":"10:00","until":"18:00","cast":["${codes[0]}","${codes[1] ?? codes[0]}"]`},"scene":{"start":{"lines":[[null,"..."],["${codes[0]}","..."]],"options":[{"say":"...","to":"more"}]},"more":{"lines":[["${codes[0]}","..."]],"then":[]}}}],
 "notes":[{"by":"${codes[0]}","title":"...","text":"..."}],
 ` : ''}"characters":{"${codes[0]}":{
-${unrated.length ? '  "iq":100,\n' : ''}${unjudged.length ? '  "unfazed":false,\n' : ''}  "hero":40,
+${unrated.length ? '  "iq":100,\n' : ''}${unjudged.length ? '  "unfazed":false,\n' : ''}${unweighed.length ? '  "tolerance":30,\n' : ''}  "hero":40,
   "independence":50,
 ${day > 1 ? '  "morality":60,\n' : ''}  "bonds":{"c1":["friendly",20,60,0,5]},
   "plan":[{"do":"gather","what":"weapon","until":"11:00"},{"do":"bunker"}],
@@ -223,7 +226,7 @@ ${deaths.length ? `  "asked":{"${deaths[0]}":{"where":"...","who":"...","weapon"
 }}}
 - Include exactly these characters: ${codes.join(', ')}.
 - "bonds" are [relationship, ${BARS.join(', ')}]. List only the people whose entry should change. Anyone you leave out stays as shown, or a neutral stranger.${day > 1 ? ` Attachment and trust grow slowly. The game lets them rise by at most ${GROWTH} overnight, and even that takes something important that happened between the two. They can fall as far as they should. "friendly" is for people who have really earned it.` : ''}
-${unrated.length ? `- ${RATE} It stays the same all game. Only needed for ${unrated.join(', ')}.\n` : ''}${unjudged.length ? `- ${UNFAZED} It stays the same all game. Only needed for ${unjudged.join(', ')}.\n` : ''}- "hero" (0 to 100) is how likely they are to step in today when they see people fighting, or somebody in trouble with a creature. It depends on who they are and on the state they are in, so it can change from day to day. People with a low one may walk on, or use the chance to attack.
+${unrated.length ? `- ${RATE} It stays the same all game. Only needed for ${unrated.join(', ')}.\n` : ''}${unjudged.length ? `- ${UNFAZED} It stays the same all game. Only needed for ${unjudged.join(', ')}.\n` : ''}${unweighed.length ? `- ${TOLERANCE} It stays the same all game. Only needed for ${unweighed.join(', ')}.\n` : ''}- "hero" (0 to 100) is how likely they are to step in today when they see people fighting, or somebody in trouble with a creature. It depends on who they are and on the state they are in, so it can change from day to day. People with a low one may walk on, or use the chance to attack.
 - "independence" is where it stands this morning, at most 15 away from the number on their sheet. Leave it out if it hasn't changed.
 ${day > 1 ? '- "morality" is what is left of it after last night, within the range on their sheet.\n' : ''}${talks ? '- "talk" is the conversation they have when the player walks up to them today, in 2 to 6 nodes. Every node name is used once per character.\n' : '- There is no "talk", because nobody plays.\n'}${talks && deaths.length ? `- "asked" is what they answer when the player questions them about a death. Write it for ${deaths.join(', ')}, and leave out the dead that this character has nothing particular to say about: the game has plain answers for those. "where" is where they were when it happened, "who" is who they think did it, "weapon" is what they know about the murder weapon, and "accused" is how they react when the player says they did it. Answer from what is on their sheet. They may tell the truth, hold something back, protect somebody or lie, and a killer has every reason to lie. But if the player watched them do it, they don't deny it. Somebody who doesn't know about the death yet hears of it with that question.\n` : ''}- "musings" are 3 to 5 short things they mutter to themselves today, about this place, home, or whatever is on their mind.
 - Every group has one leader, and everybody else follows that person. When somebody in a group agrees to team up with an outsider, or two groups want to merge, the leaders have the last word, and the game decides that.
@@ -241,6 +244,7 @@ ${intro[0]}` : ''}${notes ? `
   "independence":50,
   "unfazed":false,
   "morality":65,
+  "tolerance":30,
   "weapons":["...","..."],
   "breaks":"${BREAKS.join('" | "')}",
   "seat":"${TAKES.join('" | "')}",
@@ -255,6 +259,7 @@ ${intro?.[1] ?? ''}- Everything in "scenes" stands side by side on one level, th
 - "independence" (0 to 100) is how much this character wants to go their own way instead of staying with others. Near 0 they can't stand being alone, around 50 they stay as long as it does them good, and near 100 company is something they put up with. Judge it from how they live and what they do in their story, and use the whole range.
 - ${UNFAZED}
 - "morality" (0 to 100) is how much keeps this character from killing somebody innocent to survive, on the first day. Most people are between 50 and 80. It will sink as the week goes on.
+- ${TOLERANCE} It never changes.
 - "weapons" are the weapons this character would want, best first, out of: ${ALL_WEAPONS.join(', ')}, fists. Judge from who they are, what they know how to use and what they would dare to use. They never pick up anything that comes after "fists", so somebody who only fights with bare hands has just ["fists"].
 - "breaks" is how this character would break if their sanity reached 0.
 - "seat" is their first instinct if there were a way out of here, and one seat too few: "accept" (they stay behind), "beg" or "grab" (they fight for it). What happens to them during the week can still change it.
@@ -284,7 +289,7 @@ export function sheet(m: Mind, who: Character, config: Config, state: SocietySta
   const own = (b: SocietyState['bodies'][number]) => (b.misled.includes(m.id) ? `examined it. They believe somebody murdered them${b.weapon && b.weapon !== 'fists' ? ` with a ${b.weapon}` : ''}` : 'examined it. They took their own life');
   const bodies = state.bodies.filter((b) => b.found.includes(m.id));
   const out = [`## ${label(m.id)}`, who.description.trim() || 'No description. Make up a personality and keep to it.'];
-  out.push(`Health ${Math.round(m.hp)}, food ${Math.round(m.food)}, water ${Math.round(m.water)}, sanity ${Math.round(m.mind)}, morality ${Math.round(m.moral)}${day > 1 ? ` (it was ${Math.round(m.dusk)} last night, and must now be between ${Math.max(0, Math.round(m.dusk - decay(day)[1]))} and ${Math.max(0, Math.round(m.dusk - decay(day)[0]))})` : ''}, carries ${m.slots.map((s) => s.id).join(' and ')}${m.foods ? `, ${m.foods} spare food` : ''}${m.infected !== null ? ', is infected and dies of it soon without a cure' : ''}${state.key === m.id ? ', and the key to the tower' : ''}.${m.independence === null ? '' : ` Independence ${Math.round(m.independence)}.`}${m.asked ? ` Curiosity ${m.curiosity}.` : ''}${m.rated ? ` IQ ${m.iq}.` : ''}`);
+  out.push(`Health ${Math.round(m.hp)}, food ${Math.round(m.food)}, water ${Math.round(m.water)}, sanity ${Math.round(m.mind)}, morality ${Math.round(m.moral)}${day > 1 ? ` (it was ${Math.round(m.dusk)} last night, and must now be between ${Math.max(0, Math.round(m.dusk - decay(day)[1]))} and ${Math.max(0, Math.round(m.dusk - decay(day)[0]))})` : ''}, carries ${m.slots.map((s) => s.id).join(' and ')}${m.foods ? `, ${m.foods} spare food` : ''}${m.infected !== null ? ', is infected and dies of it soon without a cure' : ''}${state.key === m.id ? ', and the key to the tower' : ''}.${m.independence === null ? '' : ` Independence ${Math.round(m.independence)}.`}${m.tolerance === null ? '' : ` Tolerance for evil in others ${Math.round(m.tolerance)}.`}${m.asked ? ` Curiosity ${m.curiosity}.` : ''}${m.rated ? ` IQ ${m.iq}.` : ''}`);
   if (m.withPlayer) out.push(m.withPlayer === 'follows' ? 'Is travelling with the player, following them.' : 'Is leading the player around.');
   if (m.party) out.push(`Is following ${label(m.party)}.`);
   out.push(`Thinks these are alive: ${Object.keys(m.bonds).map((id) => codeOf(config, id)).join(', ') || 'nobody'}.${bonds.length < Object.keys(m.bonds).length ? ' Anyone not listed below is a neutral stranger.' : ''}`);
@@ -378,7 +383,7 @@ export function writeLetter(state: SocietyState, config: Config, player: string 
     ...(day === 1 && people.some((m) => m.past.length) ? ['They have all just heard this and walked off, a few minutes ago. What was said there is how their day starts: whoever agreed to something keeps to it or has a reason not to, and nobody introduces themselves to the player as if they had never met.'] : []),
     ...(player ? [] : [WATCHING]),
     ...(events ? [EVENTS(places, state.told, day, group.map((id) => codeOf(config, id)), outsiders), LEFT_BEHIND(day, state.notes.filter((n) => n.from).map((n) => `${codeOf(config, n.by!)}: ${n.title}`))] : []),
-    SHAPE(day, people.map((m) => codeOf(config, m.id)), events, group.map((id) => codeOf(config, id)), !!player, people.filter((m) => !m.rated).map((m) => codeOf(config, m.id)), deaths, people.filter((m) => !m.judged).map((m) => codeOf(config, m.id))),
+    SHAPE(day, people.map((m) => codeOf(config, m.id)), events, group.map((id) => codeOf(config, id)), !!player, people.filter((m) => !m.rated).map((m) => codeOf(config, m.id)), deaths, people.filter((m) => !m.judged).map((m) => codeOf(config, m.id)), people.filter((m) => m.tolerance === null).map((m) => codeOf(config, m.id))),
   ].join('\n\n');
 }
 
@@ -471,6 +476,7 @@ export function readReply(text: string, state: SocietyState, config: Config, day
     if (!talk && player) complain('there is no conversation, so they keep the built-in one');
     days[m.id] = {
       unfazed: typeof v.unfazed === 'boolean' ? v.unfazed : null,
+      tolerance: share(v.tolerance),
       independence: share(v.independence),
       iq: readIq(v.iq),
       curiosity: typeof v.curiosity === 'number' ? Math.round(Math.max(0, Math.min(100, v.curiosity))) : null,
@@ -513,6 +519,7 @@ export function readSetup(text: string, state: SocietyState, config: Config, pla
     if (!Object.keys(scenes).length) complain('there are no scenes, so they keep the built-in ones');
     people[m.id] = {
       unfazed: typeof v.unfazed === 'boolean' ? v.unfazed : null,
+      tolerance: share(v.tolerance),
       independence: share(v.independence),
       iq: readIq(v.iq),
       curiosity: typeof v.curiosity === 'number' ? Math.round(Math.max(0, Math.min(100, v.curiosity))) : null,
@@ -532,7 +539,7 @@ export function readWriting(v: unknown): Writing | null {
   const scenes = readScenes(v.scenes, () => {}, SWAY);
   if (!Object.keys(scenes).length) return null;
   return {
-    unfazed: typeof v.unfazed === 'boolean' ? v.unfazed : null, independence: share(v.independence), iq: readIq(v.iq), curiosity: share(v.curiosity),
+    unfazed: typeof v.unfazed === 'boolean' ? v.unfazed : null, tolerance: share(v.tolerance), independence: share(v.independence), iq: readIq(v.iq), curiosity: share(v.curiosity),
     breaks: BREAKS.find((b) => b === v.breaks) ?? null, seat: TAKES.find((t) => t === v.seat) ?? null, lines: readLines(v.lines), scenes, taste: readTaste(v.taste), moral: share(v.moral), full: v.full === true,
   };
 }
@@ -566,6 +573,7 @@ export function applySetup(state: SocietyState, reply: SetupReply) {
       m.asked = true;
     }
     judge(m, d.unfazed);
+    m.tolerance ??= d.tolerance;
     if (d.independence !== null && !m.set) m.independence = d.independence;
     if (d.breaks) m.breaks = d.breaks;
     if (d.seat) m.seat = d.seat;
@@ -605,6 +613,7 @@ export function applyReply(state: SocietyState, reply: Reply, day: number) {
       m.asked = true;
     }
     judge(m, d.unfazed);
+    m.tolerance ??= d.tolerance;
     if (d.hero !== null) m.hero = d.hero;
     // Reading the same reply twice may not move it twice as far, so only the first one counts.
     if (d.independence !== null && m.planned !== day) m.independence = m.independence === null ? d.independence : Math.max(m.independence - DRIFT, Math.min(m.independence + DRIFT, d.independence));
@@ -615,7 +624,7 @@ export function applyReply(state: SocietyState, reply: Reply, day: number) {
     const rise = day < 2 ? 100 : m.planned === day ? 0 : GROWTH;
     for (const [id, b] of Object.entries(d.bonds)) {
       const old = m.bonds[id];
-      if (old) m.bonds[id] = { ...b, trust: Math.min(b.trust, old.trust + rise), attachment: Math.min(b.attachment, old.attachment + rise) };
+      if (old) m.bonds[id] = { ...b, guilt: m.tolerance === null || b.relation === 'hostile' ? b.guilt : heldAgainst(m.tolerance, b.guilt), trust: Math.min(b.trust, old.trust + rise), attachment: Math.min(b.attachment, old.attachment + rise) };
     }
     m.plan = structuredClone(d.plan);
     m.step = 0;

@@ -82,7 +82,7 @@ export function sceneOf(id: SceneId, nerve: number, why?: Bond): Talk {
     return {
       attacking: { says, options: [
         say('Stand down. Nobody has to die here.', 'calm', {}, { act: 'stand_down', found: 'no' }),
-        say('I\'m with you. Let\'s finish {other}.', 'joined', {}, { act: 'side', found: 'alone' }),
+        say('I got you. Let\'s finish {other}.', 'joined', {}, { act: 'side', found: 'alone' }),
       ] },
       calm: { says: 'What am I even doing? Yesterday I\'d never have\u2026 Fine. {other} can go.', options: [say('Good. Breathe.', null, { trust: 4 })] },
       no: { says: 'You don\'t get to decide that. Move!', options: [say('Your funeral.')] },
@@ -97,6 +97,14 @@ export function sceneOf(id: SceneId, nerve: number, why?: Bond): Talk {
     joined: { says: 'Thank you. I won\'t forget this. Now watch out!', options: [say('Go!')] },
     alone: { says: 'How do I know you\'re not next in line to stab me? Stay back!', options: [say('Fine.')] },
   };
+}
+
+/** Somebody in a fight can always be joined, whoever started it, even if what Claude wrote for them only lets you talk them out of it. */
+export function joinable(talk: Talk, id: SceneId, nerve: number): Talk {
+  if ((id !== 'attacking' && id !== 'attacked') || !talk[id] || talk[id].options.some((o) => o.act === 'side')) return talk;
+  const plain = sceneOf(id, nerve);
+  const side = plain[id].options.find((o) => o.act === 'side')!;
+  return { ...talk, [id]: { ...talk[id], options: [...talk[id].options, { ...side, to: 'side_joined', found: 'side_alone' }] }, side_joined: plain.joined, side_alone: plain.alone };
 }
 
 const EARLY = {
