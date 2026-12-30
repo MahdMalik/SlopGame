@@ -9,6 +9,7 @@ import type { Bag, Vitals } from '../sim/survival.ts';
 import { MAX_CRATERS } from '../world/doom.ts';
 import { INFECTION_TIME } from '../sim/world.ts';
 import { readEnding } from '../minds/ending.ts';
+import { readWriting } from '../minds/letter.ts';
 import { CROSSINGS, MAX_BIOMES, MIN_BIOMES, MUSIC_IDS, defaultWorld, halve } from '../world/biomes.ts';
 import type { WorldOptions } from '../world/biomes.ts';
 import type { Slot } from '../sim/world.ts';
@@ -49,9 +50,10 @@ function character(v: unknown): Character {
   const image = c.image ?? null;
   // Only embedded pictures, so a shared file can't make the game load something from the web.
   if (image !== null && !(typeof image === 'string' && /^data:image\/[a-z+]+;base64,[\w+/=]+$/.test(image))) fail('a picture is unreadable');
+  const writing = readWriting(c.writing);
   return {
     id: name(c.id, 100, 'a character has no id'), name: name(c.name, 40, 'a character has no name'),
-    description: str(c.description, 5000, 'a description is missing'), image: image as string | null,
+    description: str(c.description, 5000, 'a description is missing'), image: image as string | null, ...(writing ? { writing } : {}),
   };
 }
 

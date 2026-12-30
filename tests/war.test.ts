@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { fromFile, toFile } from '../src/data/transfer.ts';
 import { completed, freshStory, newCharacter, newConfig } from '../src/data/types.ts';
 import type { Save, Snapshot } from '../src/data/types.ts';
+import { keepClear } from '../src/sim/ai.ts';
 import { wake } from '../src/sim/enemies.ts';
 import { FACTION_IDS, factionOf, teamOf } from '../src/sim/factions.ts';
 import { emptyBag, freshVitals } from '../src/sim/survival.ts';
@@ -187,4 +188,36 @@ test('raids walk from one base to another, and often past the player', () => {
     return close.size;
   };
   assert.ok(passes(true) > passes(false), `${passes(true)} ${passes(false)}`);
+});
+
+test('explosives and traps do nothing to people their owner has no fight with', () => {
+  for (const kind of ['grenade', 'mine', 'beartrap'] as const) for (const safe of [true, false]) {
+    const d = duel(260);
+    d.w.harmless = (owner, f) => owner === 'p1' && f === d.b && safe;
+    d.w.place(d.a, kind, 'over', 'p1', d.b);
+    run(d.w, 1.5);
+    if (kind !== 'grenade') {
+      d.w.fighters.splice(d.w.fighters.indexOf(d.a), 1); // whoever laid it is gone
+      Object.assign(d.b, { x: 1000 });
+      run(d.w, 0.8);
+    } else run(d.w, 1);
+    assert.equal(d.b.hp === 100 && d.b.state !== 'stun', safe, `${kind} ${safe}`);
+  }
+});
+
+test('nobody walks into the grenade they threw themselves', () => {
+  for (const [gap, roll] of [[190, false], [260, true], [400, false], [60, false]] as const) for (const clear of [true, false]) {
+    const { w, a, b } = duel(gap);
+    w.place(a, 'grenade', 'over', 'a', b);
+    let boom = false;
+    for (let t = 0; t < 1.6; t += DT) { // straight at the other one, who stays where they are
+      const i = { ...idleIntent(0), mx: 1, roll: roll && once(t, 0.5) ? 0 : null };
+      w.step(DT, new Map([[a.id, clear ? keepClear(w, a, i) : i]]));
+      boom ||= w.events.some((e) => e.type === 'boom');
+    }
+    assert.ok(boom);
+    if (clear) assert.equal(a.hp, 100, `${gap}`);
+    else if (gap < 300) assert.ok(a.hp < 100, `${gap}: it would have hit them`);
+    assert.ok(b.hp < 100);
+  }
 });

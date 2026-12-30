@@ -3,6 +3,21 @@ import type { Step } from './mind.ts';
 
 interface Mood { day: number; line: string; reply: string; yes: boolean; cold: boolean; victim: string | null; weapon: string | null; pick: <T>(list: readonly T[]) => T }
 
+interface Doubt { name: string; weapon: string | null; known: boolean; honest: boolean; fair: boolean; sure: boolean; attack: boolean; pick: <T>(list: readonly T[]) => T }
+
+/** Three lines: the question, the answer, and what they make of it. */
+export function confrontation({ name, weapon, known, honest, fair, sure, attack, pick }: Doubt): string[] {
+  return [
+    known ? pick([`I know you killed ${name}. I want to hear why.`, `You killed ${name}. Don't tell me you didn't.`])
+      : weapon ? `Hold on. ${name} was killed with a ${weapon}, and you're carrying one. Was it you?` : pick([`Hold on. ${name} is dead, and you were close by. Was it you?`, `I need to ask you something. Did you kill ${name}?`]),
+    honest ? (fair ? pick([`${name} came at me first. I didn't have a choice.`, 'Yes. But I didn\'t start it.']) : pick(['Yes. It was me.', `I did. I can't take it back.`]))
+      : pick(['No. I had nothing to do with it.', `What? No! I didn't touch ${name}.`, 'It wasn\'t me. I don\'t know who it was.']),
+    attack ? pick(['Then you leave me no choice.', 'I\'ve heard enough.'])
+      : sure ? (honest ? pick(['Okay. Thank you for telling me the truth.', 'I might have done the same.']) : pick(['Alright. I believe you. I had to ask.', 'Okay. I\'m sorry. I had to know.']))
+        : honest ? pick(['Stay away from us.', 'I don\'t want you anywhere near me.']) : pick(['I don\'t believe you. Keep your distance.', 'I\'ll be watching you.']),
+  ];
+}
+
 /** Lines that take turns, starting with the one who walked up. */
 export function chatter(about: Step['about'], t: Mood): string[] {
   const { pick, yes, cold } = t;

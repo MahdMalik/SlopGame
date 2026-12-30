@@ -8,6 +8,7 @@ import type { Bag, Vitals } from '../sim/survival.ts';
 import type { WorldOptions } from '../world/biomes.ts';
 import type { Camp, SocietyState } from '../minds/mind.ts';
 import type { Ending } from '../minds/ending.ts';
+import type { Writing } from '../minds/letter.ts';
 
 export const MAX_CONTESTANTS = 20;
 export const SPECTATOR = 'spectator'; // the player id of a game you only watch
@@ -34,6 +35,7 @@ export interface Character {
   name: string;
   description: string;
   image: string | null; // data URL
+  writing?: Writing; // what Claude once wrote for them. Copies in configs go without it
 }
 
 /** A character you keep for later, outside of any config. */

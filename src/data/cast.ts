@@ -1,4 +1,5 @@
 // The characters you keep, separate from any config: putting them into one, and picking a random cast.
+import type { Setup } from '../minds/letter.ts';
 import type { Character, Config, SavedCharacter } from './types.ts';
 
 /** A copy to put somewhere else. It keeps its id, so the game can tell who is already in. */
@@ -27,4 +28,31 @@ export function unsaved(configs: Config[], pool: Character[]): SavedCharacter[] 
     known.add(key(c));
     return true;
   }).map((c) => ({ ...copyOf(c), updatedAt: 0 }));
+}
+
+/** Whether two copies are still the same person. After a rewrite they aren't, and what was written for one doesn't fit the other. */
+const same = (a: Character, b: Character) => a.name.trim().toLowerCase() === b.name.trim().toLowerCase() && a.description.trim() === b.description.trim();
+const original = (c: Character, pool: SavedCharacter[]) => pool.find((p) => p.id === c.id && same(p, c)) ?? pool.find((p) => same(p, c));
+
+/** The cast for a new game, with whatever Claude wrote for each of them before. */
+export const withWritings = (cast: Character[], pool: SavedCharacter[]): Character[] => cast.map((c) => {
+  const writing = original(c, pool)?.writing;
+  return { ...copyOf(c), ...(writing ? { writing: structuredClone(writing) } : {}) };
+});
+
+/** What has to be stored so that the characters remember what was just written for them. Somebody who isn't in the collection yet joins it. */
+export function remember(people: Record<string, Setup>, cast: Character[], pool: SavedCharacter[], full: boolean): SavedCharacter[] {
+  return cast.flatMap((c) => {
+    const w = people[c.id];
+    if (!w || !Object.keys(w.scenes).length) return [];
+    const kept = original(c, pool);
+    if (kept?.writing?.full && !full) return []; // a game somebody only watched needs less
+    if (!kept && pool.some((p) => p.id === c.id)) return []; // they have been rewritten since
+    return [{ ...(kept ?? { ...copyOf(c), updatedAt: 0 }), writing: { ...structuredClone(w), full } }];
+  });
+}
+
+/** Puts the newest version of a character into every config that has them, and gives the configs that changed. */
+export function refresh(configs: Config[], c: Character): Config[] {
+  return configs.filter((k) => [...k.contestants, ...k.others].filter((x) => x.id === c.id).map((x) => Object.assign(x, copyOf(c))).length > 0);
 }

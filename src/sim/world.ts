@@ -203,6 +203,8 @@ export class World {
   env: Env | null;
   /** People choose who they fight. Says when an attack should pass somebody by. */
   spares: ((a: Fighter, b: Fighter) => boolean) | null = null;
+  /** The same for whatever somebody threw or laid, also when they are long gone. `owner` is the person. */
+  harmless: ((owner: string, b: Fighter) => boolean) | null = null;
   private nextId = 1;
 
   constructor(width: number, height: number, env: Env | null = null) {
@@ -577,7 +579,7 @@ export class World {
     for (const g of [...this.gadgets]) {
       g.t += dt;
       const owner = this.get(g.by);
-      const on = (r: number) => this.fighters.find((f) => solid(f) && !f.fixed && dist(f, g) < r && this.foes(owner, g.team, f));
+      const on = (r: number) => this.fighters.find((f) => solid(f) && !f.fixed && dist(f, g) < r && this.foes(owner, g.team, f) && !this.passes(g, f));
       if (g.kind === 'grenade') {
         if (g.t < THROW.flight) {
           const to = { x: g.x + g.vx * dt, y: g.y + g.vy * dt };
@@ -605,12 +607,14 @@ export class World {
     if (spent.size) this.gadgets = this.gadgets.filter((g) => !spent.has(g));
   }
 
-  /** Hurts everybody who isn't behind something, whoever threw it included. */
+  private passes(g: Gadget, f: Fighter) { return !!g.owner && !!this.harmless?.(g.owner, f); }
+
+  /** Hurts everybody who isn't behind something, whoever threw it included. Only people they have no fight with are safe. */
   private explode(g: Gadget, r: number, damage: number) {
     this.events.push({ type: 'boom', id: g.by, x: g.x, y: g.y, r });
     for (const f of this.fighters) {
       const d = dist(f, g);
-      if (!solid(f) || d > r + RADIUS || !this.sees(g, f)) continue;
+      if (!solid(f) || d > r + RADIUS || !this.sees(g, f) || this.passes(g, f)) continue;
       const k = 1 - 0.65 * clamp(d / r, 0, 1);
       this.hurt(f, g.by, Math.round(damage * k), Math.atan2(f.y - g.y, f.x - g.x), 700 * k);
     }

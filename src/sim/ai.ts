@@ -1,7 +1,7 @@
 // Enemy AI. Each enemy has a Brain with its own playstyle and its own Memory of the player.
 // Memory only fills from things that enemy saw, so a fresh enemy knows nothing.
 // The Squad hands out attack turns and flanking positions. It never shares memories.
-import { BOW, GUNS, MELEE, isGun, isMelee } from './weapons.ts';
+import { BLASTS, BOW, GUNS, MELEE, THROW, isGun, isMelee } from './weapons.ts';
 import type { AttackKind, WeaponId } from './weapons.ts';
 import { angleTo, clamp, dist, pointSegDist, wrap } from './geometry.ts';
 import { RADIUS, attackOf, idleIntent, phaseOf, weaponOf } from './world.ts';
@@ -906,4 +906,25 @@ export class Squad {
     const behind = Math.abs(wrap(angleTo(p, b.me) - p.facing)) > 1.7;
     return b.style.aggression - b.style.patience * 0.4 + (behind && busy ? 1.5 : 0) - dist(b.me, p) / 250 + (b === this.front ? 0.3 : 0);
   }
+}
+
+/** Whoever threw a grenade stays out of its reach until it has gone off, whatever else they were about to do. */
+export function keepClear(world: World, f: Fighter, i: Intent): Intent {
+  for (const g of world.gadgets) {
+    if (g.kind !== 'grenade' || g.by !== f.id) continue;
+    const left = Math.max(0, THROW.flight - g.t);
+    const at = { x: g.x + g.vx * left, y: g.y + g.vy * left }; // where it will lie
+    const reach = BLASTS.grenade.r + RADIUS + 25;
+    const d = dist(f, at);
+    const out = angleTo(at, f);
+    if (d < reach) {
+      const free = [0, 0.7, -0.7, 1.3, -1.3].map((t) => out + t).find((a) => world.sees(f, { x: f.x + Math.cos(a) * 90, y: f.y + Math.sin(a) * 90 })) ?? out;
+      Object.assign(i, { mx: Math.cos(free), my: Math.sin(free), attack: null, hold: false, block: false, roll: f.rollCd <= 0 ? free : null });
+      continue;
+    }
+    const inward = -(i.mx * Math.cos(out) + i.my * Math.sin(out));
+    if (d < reach + 60 && inward > 0) Object.assign(i, { mx: i.mx + inward * Math.cos(out), my: i.my + inward * Math.sin(out) }); // around it, not into it
+    if (i.roll !== null && dist({ x: f.x + Math.cos(i.roll) * 150, y: f.y + Math.sin(i.roll) * 150 }, at) < reach) i.roll = null;
+  }
+  return i;
 }

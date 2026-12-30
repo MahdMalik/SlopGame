@@ -213,12 +213,13 @@ export function instinct(m: Mind, who: Character, seed: number, day: number, pla
   m.hero = Math.round(Math.max(0, Math.min(100, nature.hero + (new Rng(seed, `hero:${day}:${m.id}`).next() - 0.5) * 30 - (m.mind < 40 ? 12 : 0) - cold * 25)));
   const plan: Step[] = [];
   if (m.taste[0] !== 'fists' && m.slots.every((s) => s.id === 'fists')) plan.push(step('gather', { what: 'weapon', until: 720 }));
-  const body = bodies.find((b) => m.dead.includes(b.id) && !b.examined.includes(m.id));
+  const body = bodies.find((b) => m.dead.includes(b.id) && b.found.includes(m.id) && !m.noticed.includes(`killer:${b.id}`) && !b.examined.includes(m.id));
   if (body && rng.next() * 100 < m.curiosity) plan.push(step('investigate', { who: body.id, until: 840 }));
   if (missing(m, alive) && rng.next() * 100 < m.curiosity) plan.push(step('search', { until: 900 }));
   plan.push(step('gather', { what: 'lowest', count: 2, until: 960 }));
   const enemy = others.filter(([, b]) => b.relation === 'hostile').sort((a, b) => b[1].guilt + b[1].aggression - a[1].guilt - a[1].aggression)[0];
-  if (enemy && nature.nerve > 40) plan.push(step('hunt', { who: enemy[0], why: enemy[1].guilt > 60 ? 'justice' : 'grudge', until: 1140 }));
+  // A suspicion alone is something to ask about first. That happens when they meet.
+  if (enemy && nature.nerve > 40 && (enemy[1].aggression >= 60 || nature.snap >= 50 || m.mind < 30 || m.moral < 20)) plan.push(step('hunt', { who: enemy[0], why: enemy[1].guilt > 60 ? 'justice' : 'grudge', until: 1140 }));
   else if (day > 1 && nature.snap > 38 - heat * 8 - cold * 40 && others.length && rng.chance(Math.min(0.9, 0.22 * heat * (1 + cold)))) plan.push(step('hunt', { who: rng.pick(others.some(([, b]) => b.relation !== 'ally') && m.moral > 20 ? others.filter(([, b]) => b.relation !== 'ally') : others)[0], why: 'game', until: 1140 }));
   const calm = others.filter(([, b]) => b.relation !== 'hostile');
   if (calm.length && rng.chance(0.75)) {

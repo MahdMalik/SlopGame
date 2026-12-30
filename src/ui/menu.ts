@@ -111,7 +111,7 @@ function pickPlayer(config: Config) {
   };
   page('Who are you?',
     h('label', { for: 'save-name' }, 'Save name', name),
-    h('label', { class: 'check' }, cheats, 'Cheats: full heal, super speed, skipping days and jumping on the map. You can change this later in the pause menu'),
+    h('label', { class: 'check' }, cheats, 'Cheats: full heal, super speed, skipping days and jumping on the map. You can only choose this now'),
     h('label', { class: 'check sub' }, items, 'Starting items: every weapon and some supplies in a ring around the start'),
     h('label', { class: 'check sub' }, spawner, 'Enemy spawner: enemies keep appearing near you'),
     h('div', { class: 'cast' }, ...config.contestants.map((c) =>

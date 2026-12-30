@@ -85,6 +85,14 @@ class Region {
     return null;
   }
 
+  /** More to eat and drink. Comes after everything else is in place, so older saves only gain something. */
+  extras(seed: number) {
+    if (this.hex.biome === 'white') return;
+    this.rng = new Rng(seed, `extra${this.hex.index}`);
+    let n = 0;
+    this.scatter(this.hex.biome === 'ocean' ? 7_000_000 : 3_500_000, 30, (p) => this.b.loot.push({ id: `x${this.hex.index}.l${n++}`, ...p, item: this.rng.weighted<LootId>({ soda: 6, canteen: 1, bread: 2, beans: 1 }) }));
+  }
+
   /** Scatters something with one per `per` square pixels. */
   scatter(per: number, r: number, fn: (p: Vec) => void) {
     for (let i = Math.round(this.area / per); i > 0; i--) {
@@ -810,6 +818,7 @@ export function makeOverworld(seed: number, options: WorldOptions): Overworld {
   const { plane, parts } = wreck(new Rng(seed, 'plane'), regions, camps, b);
   const study = towers.length ? signalHome(new Rng(seed, 'study'), buildings, b) : null;
   const switchAt = pickLever(new Rng(seed, 'lever'), hexes, buildings, b.portals);
+  regions.forEach((r) => r.extras(seed));
   return {
     ...b.finish('over', 'Outside', { outdoor: true }),
     hexes, buildings, start, arrive, water, sinkholes, tunnelDoors, pit, middle, safe, switchAt, camps, study, plane, parts,

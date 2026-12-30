@@ -10,7 +10,7 @@ interface Fire {
   people: Character[]; // the player included
   you: string;
   sound: (who: string | null) => void;
-  done: (results: Result[], said: string[]) => void;
+  done: (results: Result[], said: string[], lines: { who: string | null; text: string }[]) => void; // `lines` is everything that was said out loud
 }
 
 const GROUND = 0.5; // where the trees end and the ground begins, as a share of the height
@@ -115,9 +115,11 @@ export function campfireView(f: Fire): { el: HTMLElement; next: () => void } {
     slot.querySelector('button')?.focus();
     next = answers.length === 1 ? answers[0][1] : () => {}; // Escape never chooses for you
   };
-  const finish = () => f.done(results, said);
+  const lines: { who: string | null; text: string }[] = [];
+  const finish = () => f.done(results, said, lines);
   const open = (node: EventNode) => {
     results.push(...node.then);
+    lines.push(...node.lines.map((l) => ({ who: l.who, text: l.says })));
     leaving.forEach((id) => gone.add(id));
     leaving = node.then.filter((t) => t.do === 'leave').map((t) => t.who);
     const pages = node.lines.flatMap((l) => pagesOf(l.says).map((text) => ({ who: l.who, text })));

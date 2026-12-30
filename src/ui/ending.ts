@@ -2,7 +2,7 @@
 import { portraitOf } from '../data/portraits.ts';
 import { SPECTATOR, clockText } from '../data/types.ts';
 import type { Config } from '../data/types.ts';
-import { KIND_NAMES, readEpilogue } from '../minds/ending.ts';
+import { KIND_NAMES, readEpilogue, withWorld } from '../minds/ending.ts';
 import type { Ending } from '../minds/ending.ts';
 import { button, h } from './dom.ts';
 import { exchangeView } from './exchange.ts';
@@ -24,7 +24,7 @@ export function endingView(v: View): HTMLElement {
   const minor = h('input', { type: 'checkbox', onchange: () => draw() });
   const line = h('div', { class: 'timeline' });
   const ask = () => box.replaceWith(exchangeView({
-    title: 'The epilogue', intro: 'Claude can write how the story ends, and what became of everyone.', prompt: ending.prompt, sample: '{"epilogue":true\u2026',
+    title: 'The epilogue', intro: 'Claude can write how the story ends, and what became of everyone.', prompt: withWorld(ending), sample: '{"epilogue":true\u2026',
     use: (text) => {
       Object.assign(ending, readEpilogue(text, config));
       v.changed();

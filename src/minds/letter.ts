@@ -25,6 +25,8 @@ const share = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Mat
 const readIq = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(Math.max(IQ[0], Math.min(IQ[1], v))) : null);
 
 export interface Setup { unfazed: boolean | null; independence: number | null; curiosity: number | null; iq: number | null; breaks: Break | null; seat: Take | null; lines: Record<LineId, string>; scenes: Talk; taste: WeaponId[]; moral: number | null }
+/** The same, kept with a character for later games. full: it was written for a game with a player, so nothing is missing. */
+export interface Writing extends Setup { full: boolean }
 export interface SetupReply { people: Record<string, Setup>; notes: LoreNote[]; intro: Camp | null; problems: string[] }
 
 /** Short names for everyone, because two contestants can share a name. */
@@ -121,6 +123,8 @@ Suspicious answers raise guilt, kind ones raise trust. Liking somebody takes day
 - What a sheet lists under "Has already told the player" has been said. They both know it, so nobody presents it as news again or acts as if the player had never heard it. They can build on it, refer back to it or add what is new since then.`;
 
 const SETUP = `You are preparing the contestants of a battle royale video game. You do this once, before the game starts. Every morning after this you will decide what they do that day, in another chat. Now you only write what stays the same all game: who they are under pressure. Stay true to each character's description. People can be kind, petty, scared, funny or cruel, and no two should sound alike.`;
+
+const REST = `You are preparing a battle royale video game. You do this once, before the game starts. Every morning after this you will decide what the contestants do that day, in another chat. Stay true to each character's description. People can be kind, petty, scared, funny or cruel, and no two should sound alike.`;
 
 const BREAKING = `WHEN SOMEBODY'S MIND GIVES OUT
 Everybody has a sanity from 0 to 100. Fear, violence, loss and time in this place wear it down. At 0 they break for good, and the game takes over from there. You decide in advance how each of them would break, in "breaks":
@@ -255,8 +259,15 @@ ${intro?.[1] ?? ''}- Everything in "scenes" stands side by side on one level, th
 - "breaks" is how this character would break if their sanity reached 0.
 - "seat" is their first instinct if there were a way out of here, and one seat too few: "accept" (they stay behind), "beg" or "grab" (they fight for it). What happens to them during the week can still change it.
 - "lines" are short things they shout or say: threat (attacking), join_yes and join_no (asked to follow the player), lead_yes and lead_no (the player asks to follow them), goodbye (the player goes their own way, on good terms), dumped (the player tells them "I'm done with you" and leaves them), out (they saw the player kill somebody and leave), body (they notice a body and go to look), ignore (they notice a body and walk on), creature (they see a kind of creature for the first time), busy (the player talks to them while they fight a creature), provoked (the player attacks them, and they were no more than strangers), betrayed (the player attacks them, and they were close), expected (the player attacks them, and they never trusted the player), hurt (badly wounded by the player), hero (coming between two people who fight), assist (running to help somebody), cover (fighting a creature that is after the player, to protect them), away (the player comes near after they had a fight, and they want nothing to do with them), done (they have nothing left to talk about today), key_dodge (the player asks who has the key to the tower, and they won't say, and wonder why the player asks), key_unknown (they claim not to know who has the key. It is used both when that is true and when it is a lie, so it must not give anything away), and five for when there are more people than seats on the way out: seat_stay (they stay behind), seat_beg (they beg for a seat), seat_take (they are about to fight for one), seat_give (they give up their own seat for somebody they love, who is told by name right before it) and seat_stop (they try to stop two others who fight over a seat).
+- The game keeps what you write for a character, and uses it again when they enter another game with other people. So "lines" and "scenes" never mention anybody else who is here, and assume nothing about who the player is.
 - Keep the "lines" and the player's options under 160 characters each.
 - Write compact JSON without indentation or line breaks, so that everybody fits in one reply.`;
+
+/** Everybody has been written for in an earlier game, so only what belongs to this one is missing. */
+const REST_SHAPE = (codes: string[], notes: boolean, intro: [string, string] | null) => `${FILE('setup.json')}
+{"setup":true,${[intro?.[0].replace(/,$/, ''), notes && '"notes":[{"by":"...","title":"...","text":"...","place":"..."}]'].filter(Boolean).join(',\n')}}
+${intro?.[1] ?? ''}- Don't write "characters". ${codes.join(', ')} are done already.
+- Write compact JSON without indentation or line breaks.`;
 
 const pace = (alive: number, day: number) => {
   const n = Math.round(toll(alive, day));
@@ -290,7 +301,11 @@ export function sheet(m: Mind, who: Character, config: Config, state: SocietySta
   }
   const heard = state.heard.filter((x) => x.by === m.id).slice(player ? -7 : -3);
   if (heard.length) out.push('Has already told the player:', ...heard.map((x) => `- Day ${x.day}, ${x.text}`));
-  if (m.dead.length) out.push(`Knows these are dead: ${m.dead.map(label).join(', ')}.`);
+  const was = (id: string) => {
+    const l = m.lost[id];
+    return l && (l.with !== undefined || l.relation !== 'neutral' || l.attachment >= 25) ? ` [${l.relation} to them at the end, attachment ${l.attachment}${l.with === undefined ? '' : `, travelled in the same group until day ${Math.floor(l.with / 1440)}, ${clockText(l.with % 1440)}`}]` : '';
+  };
+  if (m.dead.length) out.push(`Knows these are dead: ${m.dead.map((id) => `${label(id)}${m.when[id] ? ` (they think on day ${Math.floor(m.when[id].at / 1440)})` : ''}${was(id)}`).join(', ')}.`);
   for (const b of bodies) out.push(`- The body of ${label(b.id)}: ${!b.examined.includes(m.id) ? 'saw it, but hasn\'t examined it' : b.bones ? 'only a skull in their clothes, at the edge of the white' : b.own ? own(b) : b.weapon ? `examined it. The murder weapon was a ${b.weapon === 'fists' ? 'pair of bare hands' : b.weapon}` : 'examined it. No person did this'}.`);
   // Where they were matters once somebody asks.
   for (const v of recent(state)) {
@@ -299,7 +314,7 @@ export function sheet(m: Mind, who: Character, config: Config, state: SocietySta
   }
   for (const b of state.bodies) if (player && b.by === m.id && b.saw.includes(player)) out.push(`- The player watched them kill ${label(b.id)}, and they know it.`);
   for (const i of state.ideas) if (i.who === m.id) out.push(`Suggested to the player for today: ${i.text} ${i.backed ? 'The player said they liked the idea' : 'The player made no promise'}${i.state === 'done' ? ', and has done it' : i.state === 'broken' ? ', and went against it' : ', and hasn\'t done it yet'}.`);
-  if (m.inside?.startsWith('depths')) out.push('Is down in the depths already.');
+  if (m.inside?.startsWith('depths')) out.push('Is down in the depths already, and stays there unless hunger or thirst drive them out. They only meet people who are down there, too.');
   if (m.past.length) out.push('Remembers:', ...m.past.map((n) => `- Day ${n.day}, ${clockText(n.at)}: ${n.text}`));
   else out.push('Has no memories of the game yet. It is just starting.');
   return out.join('\n');
@@ -321,17 +336,25 @@ export const world = (config: Config) => {
 export const entrants = (config: Config, player: string | null) => config.contestants.map((c) => `- ${codeOf(config, c.id)} ${c.name}${c.id === player ? ' (THE PLAYER, played by a human)' : ''}`).join('\n');
 export const aboutGame = (config: Config) => `${PLACE}\n${world(config)}`;
 
-/** The prompt for everything that only has to be written once. */
-export function writeSetup(state: SocietyState, config: Config, player: string | null, people = unset(state), places: EventPlace[] = [], intro = false): string {
+/** A few things they have said, so that they still sound like themselves. */
+const sample = (w: Writing) => {
+  const said = (['join_no', 'creature', 'body', 'threat'] as const).map((k) => w.lines[k]).filter((x, i) => x && x !== LINES[(['join_no', 'creature', 'body', 'threat'] as const)[i]]);
+  return said.length ? `\nHow they talk: ${said.map((x) => JSON.stringify(x)).join(' ')}` : '';
+};
+
+/** The prompt for everything that only has to be written once. `known` is what earlier games left for somebody. */
+export function writeSetup(state: SocietyState, config: Config, player: string | null, people = unset(state), places: EventPlace[] = [], intro = false, known: Record<string, Writing> = {}): string {
   const notes = !!player && places.length > 0 && !state.lore;
+  const asked = people.filter((m) => !known[m.id]);
+  const done = notes || intro ? people.filter((m) => known[m.id]) : [];
+  const who = (id: string) => config.contestants.find((x) => x.id === id)!;
+  const opening: [string, string] | null = intro ? [openingShape(config, player), openingNotes(player)] : null;
   return [
-    `${SETUP}\n\n${PLACE}`, `# THE GAME\n${world(config)}`, `# EVERYONE WHO ENTERED\n${entrants(config, player)}`,
-    `# WHO YOU WRITE FOR\n${people.map((m) => {
-      const c = config.contestants.find((x) => x.id === m.id)!;
-      return `## ${codeOf(config, m.id)} ${c.name}\n${c.description.trim() || 'No description. Make up a personality.'}`;
-    }).join('\n\n')}`,
-    SEEING, VOICE, BREAKING, SCENE_RULES(!!player), ...(notes ? [NOTES(places, config)] : []), ...(intro ? [openingRules(config, player)] : []),
-    SETUP_SHAPE(people.map((m) => codeOf(config, m.id)), notes, !!player, intro ? [openingShape(config, player), openingNotes(player)] : null),
+    `${asked.length ? SETUP : REST}\n\n${PLACE}`, `# THE GAME\n${world(config)}`, `# EVERYONE WHO ENTERED\n${entrants(config, player)}`,
+    ...(asked.length ? [`# WHO YOU WRITE FOR\n${asked.map((m) => `## ${codeOf(config, m.id)} ${who(m.id).name}\n${who(m.id).description.trim() || 'No description. Make up a personality.'}`).join('\n\n')}`] : []),
+    ...(done.length ? [`# WHO IS WRITTEN ALREADY\nYou wrote these for an earlier game, and the game still has it. They take part in ${[intro && 'the opening scene', notes && 'the notes'].filter(Boolean).join(' and ')} like everybody else, and sound the way they did then.\n${done.map((m) => `## ${codeOf(config, m.id)} ${who(m.id).name}\n${who(m.id).description.trim() || 'No description.'}${sample(known[m.id])}`).join('\n\n')}`] : []),
+    ...(asked.length ? [SEEING] : []), VOICE, ...(asked.length ? [BREAKING, SCENE_RULES(!!player)] : []), ...(notes ? [NOTES(places, config)] : []), ...(intro ? [openingRules(config, player)] : []),
+    asked.length ? SETUP_SHAPE(asked.map((m) => codeOf(config, m.id)), notes, !!player, opening) : REST_SHAPE(done.map((m) => codeOf(config, m.id)), notes, opening),
   ].join('\n\n');
 }
 
@@ -468,12 +491,13 @@ export function readReply(text: string, state: SocietyState, config: Config, day
 /** Reads the reply to the setup prompt. */
 export function readSetup(text: string, state: SocietyState, config: Config, player: string | null = null): SetupReply {
   const { raw, cut } = parse(text);
-  if (!isObj(raw) || !isObj(raw.characters)) throw new Error('The reply has no "characters" in it. Is it the right file or text?');
+  const rest = isObj(raw) && raw.setup === true && (isObj(raw.intro) || Array.isArray(raw.notes)); // everybody was written for before
+  if (!isObj(raw) || (!isObj(raw.characters) && !rest)) throw new Error('The reply has no "characters" in it. Is it the right file or text?');
   if (raw.setup !== true) throw new Error('That looks like the plan for a day. This step needs the setup file.');
   const id = idOf(config);
   const problems: string[] = cut ? ['The reply was cut off or broken partway. Everybody before that point was used.'] : [];
   const people: SetupReply['people'] = {};
-  for (const [code, v] of Object.entries(raw.characters).slice(0, config.contestants.length + 20)) {
+  for (const [code, v] of Object.entries(isObj(raw.characters) ? raw.characters : {}).slice(0, config.contestants.length + 20)) {
     const m = state.minds.find((x) => x.id === id(code) && !x.mad);
     if (!m) {
       problems.push(`${code.slice(0, 20)} isn't somebody Claude can write for.`);
@@ -496,8 +520,21 @@ export function readSetup(text: string, state: SocietyState, config: Config, pla
       taste: readTaste(v.weapons), moral: typeof v.morality === 'number' && Number.isFinite(v.morality) ? Math.max(0, Math.min(100, v.morality)) : null,
     };
   }
-  if (!Object.keys(people).length) throw new Error(`Nothing in that reply could be used. ${problems.slice(0, 3).join(' ')}`);
-  return { people, notes: unread(raw.notes, config), intro: readOpening(raw.intro, config, player), problems };
+  const notes = unread(raw.notes, config);
+  const intro = readOpening(raw.intro, config, player);
+  if (!Object.keys(people).length && !(rest && (intro || notes.length))) throw new Error(`Nothing in that reply could be used. ${problems.slice(0, 3).join(' ')}`);
+  return { people, notes, intro, problems };
+}
+
+/** Reads what was kept with a character, from a file. */
+export function readWriting(v: unknown): Writing | null {
+  if (!isObj(v) || !isObj(v.lines)) return null;
+  const scenes = readScenes(v.scenes, () => {}, SWAY);
+  if (!Object.keys(scenes).length) return null;
+  return {
+    unfazed: typeof v.unfazed === 'boolean' ? v.unfazed : null, independence: share(v.independence), iq: readIq(v.iq), curiosity: share(v.curiosity),
+    breaks: BREAKS.find((b) => b === v.breaks) ?? null, seat: TAKES.find((t) => t === v.seat) ?? null, lines: readLines(v.lines), scenes, taste: readTaste(v.taste), moral: share(v.moral), full: v.full === true,
+  };
 }
 
 const unread = (v: unknown, config: Config) => readNotes(v).map((n) => ({ ...n, by: (n.by && idOf(config)(n.by)) ?? n.by, from: null, x: null, y: null, read: false }));

@@ -13,8 +13,9 @@ import { grievances, lengthOf, plainCamp, readCampReply, writeCamp } from '../sr
 import type { GameEvent, Mind, Step } from '../src/minds/mind.ts';
 import { step } from '../src/minds/instinct.ts';
 import { Society, TICK, beyond, freshSociety } from '../src/minds/society.ts';
+import { tells } from '../src/minds/hearsay.ts';
 import type { Host, PlayerView } from '../src/minds/society.ts';
-import { isAt, nearestPlace, placesOf, plotsFor, stageAt } from '../src/minds/events.ts';
+import { isAt, nearestPlace, placesOf, plotsFor, squeeze, stageAt } from '../src/minds/events.ts';
 import { SCENES, fill, musings, pagesOf, sceneOf } from '../src/minds/scenes.ts';
 import { World } from '../src/sim/world.ts';
 import { Squad } from '../src/sim/ai.ts';
@@ -737,6 +738,186 @@ test('people talk differently in a fight, and can be stopped or joined', () => {
   assert.equal(w.soc.side(w.m('p4'), 'p3'), false, 'nobody teams up with a known killer');
 });
 
+test('a fight you stopped stays stopped, and the group stays together', () => {
+  const setup = () => {
+    const v = village(6);
+    v.quiet();
+    const ids = ['p2', 'p3', 'p4'];
+    const at = v.m('p5');
+    Object.assign(v.player, { x: at.x + 60, y: at.y + 60 });
+    v.m('p2').withPlayer = 'leads';
+    for (const id of ids) {
+      const m = v.m(id);
+      Object.assign(m, { x: at.x + 50, y: at.y, hp: 100 });
+      if (id !== 'p2') m.party = 'p2';
+      for (const o of ['p1', ...ids]) if (m.bonds[o]) Object.assign(m.bonds[o], { relation: 'ally', trust: 100, attachment: 60, guilt: 0, aggression: 0 });
+      Object.assign(m.bonds.p5, { relation: 'hostile', attachment: 5 });
+    }
+    // All three go for the same person.
+    for (const id of ids) v.soc.hurt('p5', id, true, at);
+    for (const id of ids) Object.assign(v.soc.run(v.m(id)), { foe: 'p5', foeT: 25 });
+    assert.deepEqual(ids.map((id) => v.soc.after(id)), ['p5', 'p5', 'p5']);
+    return { v, ids, at };
+  };
+  const { v, ids, at } = setup();
+  const calm = (id: string) => { for (let i = 0; i < 40 && !v.soc.standDown(v.m(id), 'p5'); i++) v.soc.run(v.m(id)).deaf = null; };
+  calm('p2');
+  // The others go on for a while, and hit and get hit. That doesn't pull anybody back in.
+  v.soc.hurt('p5', 'p3', true, at);
+  v.soc.run(at).foe = 'p3';
+  v.soc.hurt('p3', 'p5', true, at);
+  v.soc.hurt('p2', 'p5', true, at); // a swing meant for p3
+  assert.equal(v.soc.after('p2'), null);
+  calm('p3');
+  v.soc.hurt('p5', 'p4', true, at);
+  calm('p4');
+  v.run(200);
+  assert.deepEqual([...ids, 'p5'].map((id) => v.soc.after(id)), [null, null, null, null], 'nobody starts again');
+  assert.ok(v.m('p5'), 'and they live');
+  // Whoever they spared goes after a friend of theirs later on: that is a new fight, and it counts.
+  v.soc.run(at).foe = 'p3';
+  v.soc.hurt('p3', 'p5', true, at);
+  assert.equal(v.soc.after('p2'), 'p5');
+  Object.assign(v.soc.run(v.m('p2')), { foe: null, foeT: 0 });
+  // Being attacked on purpose is another matter as well.
+  v.soc.run(at).foe = 'p2';
+  v.soc.hurt('p2', 'p5', true, at);
+  assert.equal(v.soc.after('p2'), 'p5');
+
+  // If it does end in a death, those who fought alongside don't walk out over it, and those who didn't wait for the campfire.
+  for (const stopped of [false, true]) {
+    const w = setup();
+    if (stopped) for (const id of ['p3', 'p4']) while (!w.v.soc.standDown(w.v.m(id), 'p5')) w.v.soc.run(w.v.m(id)).deaf = null;
+    w.v.soc.killed('p5', 'p2', 'sword', w.at);
+    w.v.run(20);
+    assert.deepEqual(['p3', 'p4'].map((id) => w.v.m(id).party), ['p2', 'p2']);
+    assert.equal(w.v.m('p3').bonds.p2.guilt > 50, stopped, 'it only counts against the killer for those who had stopped');
+  }
+});
+
+test('people know what they were told about the dead', () => {
+  const t = (s: string, own = false) => { const r = tells(s, 'Wilhelm', 'Kaito Momota', own); return `${r.dead ? 'dead' : ''}${r.killer ? '+who' : ''}`; };
+  assert.equal(t('Kaito decided to tell everyone he meets that he killed Wilhelm.'), 'dead+who');
+  assert.equal(t('It got quiet, because Kaito had beaten Wilhelm to death.'), 'dead+who');
+  assert.equal(t('Wilhelm was killed by Kaito.'), 'dead+who');
+  assert.equal(t('I killed Wilhelm.', true), 'dead+who');
+  assert.equal(t('I found Wilhelm\u2019s body by the mine.'), 'dead');
+  assert.equal(t('Wilhelm is dead.'), 'dead');
+  assert.equal(t('I know who\'s dead. It\'s Wilhelm.'), 'dead');
+  for (const s of ['Epstein talked Kaito out of killing Wilhelm.', 'Is Wilhelm dead?', 'I would have killed Wilhelm.', 'Kaito wants to kill Wilhelm.', 'Kaito never killed Wilhelm.', 'Wilhelm looked tired.', 'If Wilhelm died, we would know.']) assert.equal(t(s), '', s);
+
+  // Told at the fire on one day, and finding the body on the next.
+  const v = village(6);
+  v.quiet();
+  const [a, b] = [v.m('p2'), v.m('p3')];
+  for (const m of v.soc.state.minds) Object.assign(m, { x: m.x + 20000 });
+  v.soc.killed('p5', 'p4', 'sword', { x: a.x - 20000, y: a.y }, 'over');
+  const name = v.soc.name('p5');
+  v.soc.overheard(['p2'], [{ who: 'p4', text: `I killed ${name}.` }]);
+  assert.ok(a.dead.includes('p5') && !a.bonds.p5 && a.when.p5);
+  assert.ok(!b.dead.includes('p5'), 'nobody told them');
+  const mind = a.mind;
+  Object.assign(a, { x: v.soc.state.bodies[0].x, y: v.soc.state.bodies[0].y, curiosity: 100 });
+  v.g.said.length = 0;
+  v.run(1);
+  assert.ok(v.g.said.some((s) => s.startsWith('p2: So this is where')), v.g.said.join());
+  assert.ok(mind - a.mind < 5, 'no second shock');
+  assert.equal(v.soc.run(a).detour, null, 'nothing left to find out');
+  assert.equal(a.cases.length, 0);
+});
+
+test('an old body makes nobody suspect whoever walks past today', () => {
+  for (const old of [false, true]) {
+    const v = village(6);
+    v.quiet();
+    const [m, o] = [v.m('p2'), v.m('p3')];
+    const at = { x: m.x, y: m.y };
+    for (const x of v.soc.state.minds) x.x += 20000;
+    v.soc.killed('p5', 'p4', 'dagger', at);
+    if (old) { v.g.day = 2; v.g.minutes = 700; }
+    Object.assign(o, { x: at.x + 90, y: at.y });
+    Object.assign(m, { x: at.x + 40, y: at.y, curiosity: 0 });
+    v.run(1);
+    assert.ok(m.dead.includes('p5'));
+    assert.equal(Math.floor(m.when.p5.at / 1440), 1, 'they can tell which day it was');
+    assert.equal(m.bonds.p3.guilt > 0, !old);
+  }
+});
+
+test('a suspect is asked first, unless it is a hothead who suspects them', () => {
+  const setup = (mind = 100, seed = 1) => {
+    const v = village(6, () => 'A calm, ordinary person', seed);
+    v.quiet();
+    const [m, o] = [v.m('p2'), v.m('p3')];
+    v.soc.killed('p5', null, null, m); // somebody is dead, and p3 had nothing to do with it
+    for (const x of ['p4', 'p6']) v.m(x).x += 20000;
+    Object.assign(o, { x: m.x + 200, y: m.y, moral: 80 });
+    Object.assign(m, { mind, moral: 60 });
+    Object.assign(v.soc.state.bodies[0], { by: 'p4', weapon: 'dagger' });
+    m.noticed = m.noticed.concat('clue:p3:p5');
+    m.dead = ['p5'];
+    Object.assign(m.bonds.p3, { relation: 'hostile', guilt: 88, trust: 40, aggression: 10 });
+    return { v, m, o };
+  };
+  let [cleared, attacked] = [0, 0];
+  for (let seed = 1; seed <= 30; seed++) {
+    const { v, m } = setup(100, seed);
+    v.run(12);
+    assert.ok(m.noticed.includes('confront:p3:1'), 'they went and asked');
+    if (v.soc.after('p2') === 'p3' || v.soc.after('p3') === 'p2') attacked++;
+    else if (m.bonds.p3?.guilt <= 20) cleared++;
+  }
+  assert.ok(cleared > 15 && attacked < 8, `${cleared} cleared, ${attacked} attacked`);
+  const lost = setup(15);
+  lost.v.run(6);
+  assert.ok(!lost.m.noticed.includes('confront:p3:1'));
+  assert.equal(lost.v.soc.after('p2'), 'p3', 'somebody who is falling apart just attacks');
+
+  // You get asked as well, and what you say decides how it goes on.
+  const { v, m, o } = setup();
+  o.x += 20000;
+  Object.assign(v.player, { x: m.x + 150, y: m.y });
+  m.noticed.push('clue:p1:p5');
+  Object.assign(m.bonds.p1, { relation: 'hostile', guilt: 88, trust: 40, aggression: 10 });
+  v.run(6);
+  assert.equal(v.g.talks[0]?.about, 'murder');
+  assert.equal(v.soc.after('p2'), null);
+});
+
+test('nobody who is being attacked asks you to stop helping them', () => {
+  for (const agreed of [true, false]) for (let seed = 1; seed <= 8; seed++) {
+    const v = village(4, undefined, seed);
+    v.quiet();
+    const [kaito, tanaka] = [v.m('p2'), v.m('p3')];
+    Object.assign(v.player, { x: kaito.x + 60, y: kaito.y, weapon: 'sword' });
+    Object.assign(kaito, { hero: 100, moral: 70, withPlayer: 'leads' });
+    Object.assign(kaito.bonds.p1, { relation: 'ally', attachment: 90, trust: 90 });
+    Object.assign(kaito.bonds.p3, { relation: 'ally', attachment: 42, trust: 44 }); // they were friends until now
+    // The other one is on the way, and hasn't hit anybody yet.
+    tanaka.bonds.p2.relation = 'hostile';
+    Object.assign(v.soc.run(tanaka), { foe: 'p2', foeT: 25 });
+    assert.equal(v.soc.mood(kaito).at, 'attacked');
+    if (agreed) {
+      assert.equal(v.soc.side(kaito, 'p3'), true);
+      assert.equal(v.soc.after('p2'), 'p3', 'they know who they are up against');
+    }
+    v.soc.attack(tanaka);
+    v.soc.hurt('p3', 'p1', true, tanaka);
+    assert.equal(v.soc.run(kaito).peace, null);
+    v.run(3);
+    assert.deepEqual(v.g.steps, []);
+    assert.equal(kaito.bonds.p1.guilt, 0, 'helping is no crime');
+    assert.equal(v.soc.after('p2'), 'p3');
+  }
+  // Whoever only defends themselves hasn't started anything, so attacking them is still wrong.
+  const v = village(4);
+  v.quiet();
+  Object.assign(v.player, { x: v.m('p2').x + 60, y: v.m('p2').y });
+  v.soc.hurt('p3', 'p2', true, v.m('p3'));
+  v.soc.hurt('p3', 'p1', true, v.m('p3'));
+  assert.ok(v.m('p4').bonds.p1.guilt > 0);
+});
+
 test('the first creature shakes people, once', () => {
   const v = village(3);
   v.quiet();
@@ -1262,6 +1443,14 @@ test('the truth comes out at the end', () => {
   Object.assign(end, words);
   assert.deepEqual(readEnding(JSON.parse(JSON.stringify(end)), ['p1', 'p2', 'p3', 'p4', 'p5']), end);
   assert.throws(() => readEpilogue('{"day":1}', v.config), /epilogues/);
+  // The world is ending, and the epilogue has to know.
+  const jumped = makeEnding(state, v.config, 'p1', { title: 'You jumped', text: 'Down.', day: 8, minutes: 600 }, ['p5'], null, ['Host: Goodbye.']);
+  assert.match(jumped.prompt, /WHAT IS LEFT OF THE WORLD[^]*The player jumped into the abyss[^]*Host: Goodbye\.[^]*# EVERYONE WHO ENTERED/);
+  const old = { ...jumped, prompt: jumped.prompt.replace(/# WHAT IS LEFT OF THE WORLD[^]*?(?=# EVERYONE WHO ENTERED)/, '') };
+  assert.doesNotMatch(old.prompt, /world is ending/);
+  const read = readEnding(old, ['p1', 'p2', 'p3', 'p4', 'p5'])!.prompt;
+  assert.match(read, /The world is ending[^]*The player jumped/);
+  assert.equal(readEnding({ ...old, prompt: read }, [])!.prompt, read, 'only once');
   const older = village(3);
   older.soc.killed('p3', 'p2', 'bow', older.m('p3'));
   older.soc.state.log = [];
@@ -1722,6 +1911,150 @@ test('some scenes happen to the whole group, and only while it is complete', () 
   }
 });
 
+test('the group at the fire wonders who has died and does not know who is out there', () => {
+  const v = village(6);
+  v.quiet();
+  v.soc.join(v.m('p2'), 'leads');
+  v.soc.join(v.m('p3'));
+  const party = { members: v.soc.band(), leader: 'p2', player: 'p1' };
+  assert.equal(party.members.length, 2);
+  const region = () => 'in the forest';
+  const write = () => writeCamp(v.soc.state, v.config, party, 2, region);
+  Object.assign(v.m('p2').bonds.p4, { relation: 'ally', attachment: 66 });
+  v.m('p2').seen = { p4: { x: 0, y: 0, t: 1440 + 700, with: 1440 + 600 } };
+  v.m('p3').dead.push('p6');
+  delete v.m('p3').bonds.p6;
+  // Four are left, and three sit here: p4 or p5.
+  v.soc.state.alive = 4;
+  const text = write();
+  assert.match(text, /1 of these 2 must be dead/);
+  assert.match(text, /P4: c2 P2 still sees them as an ally, and travelled in the same group with them until day 1, 10:00 AM, and last saw them on day 1, 11:40 AM, in the forest\./);
+  assert.match(text, /P5: nobody here can say/);
+  assert.match(text, /SOMEBODY HAS DIED/);
+  assert.doesNotMatch(text.split("# WHO ISN'T HERE")[1].split('\n#')[0], /P6/, 'one of them knows');
+  const plain = JSON.stringify(plainCamp(v.soc.state, party, 2, (id) => v.soc.name(id), (m) => v.soc.nerve(m), new Rng(2)));
+  assert.match(plain, /What if it's P4/);
+  assert.match(plain, /look for P5 first and ask what happened to P4/);
+  // Nobody else is left, or nobody is missing.
+  v.soc.state.alive = 3;
+  assert.match(write(), /all of these must be dead/);
+  v.soc.state.alive = 5;
+  assert.match(write(), /All of these are still alive/);
+  assert.doesNotMatch(write(), /SOMEBODY HAS DIED/);
+  // Who travelled with whom is remembered after they part.
+  Object.assign(v.m('p3'), { x: v.m('p2').x + 40, y: v.m('p2').y });
+  v.run(3);
+  const until = v.m('p2').seen.p3.with;
+  assert.ok(until);
+  v.soc.breakOff(v.m('p3'));
+  Object.assign(v.m('p2').bonds.p3, { relation: 'neutral' });
+  v.m('p3').party = null;
+  v.g.minutes += 60;
+  v.run(3);
+  assert.equal(v.m('p2').seen.p3?.with, until);
+  assert.equal(readSociety(JSON.parse(JSON.stringify(v.soc.state)), ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'])!.minds.find((m) => m.id === 'p2')!.seen.p3.with, until);
+});
+
+test('a dead companion is still remembered as one', () => {
+  const v = village(5);
+  v.quiet();
+  v.soc.join(v.m('p2'), 'leads');
+  v.soc.join(v.m('p3'));
+  for (const [i, id] of ['p2', 'p3', 'p4'].entries()) Object.assign(v.m(id), { x: v.m('p2').x + i * 40, y: v.m('p2').y });
+  Object.assign(v.m('p2').bonds.p3, { attachment: 45 });
+  v.run(6);
+  v.soc.breakOff(v.m('p3'));
+  Object.assign(v.m('p3'), { party: null });
+  v.run(6);
+  const notes = (id: string) => [...v.m(id).past, ...v.m(id).today].map((n) => n.text).join(' ');
+  assert.match(notes('p2'), /Stopped travelling together with P3\./);
+  v.soc.hurt('p2', 'p3', true, v.m('p2'));
+  v.soc.killed('p3', 'p1', 'sword', v.m('p2'));
+  assert.match(notes('p2'), /Saw P1 kill P3, who had started it by attacking them/);
+  assert.match(v.soc.state.log.at(-1)!.text, /started it by attacking P2/);
+  assert.equal(v.m('p2').lost.p3.attachment > 0 && v.m('p2').lost.p3.with !== undefined, true);
+  const party = { members: v.soc.band(), leader: 'p2', player: 'p1' };
+  const text = writeCamp(v.soc.state, v.config, party, 2);
+  assert.match(text, /P3 \(they think on day 1\) \[[a-z]+ to them at the end, attachment \d+, travelled in the same group until day 1/);
+  assert.match(text, /A former companion/);
+  assert.deepEqual(readSociety(JSON.parse(JSON.stringify(v.soc.state)), ['p1', 'p2', 'p3', 'p4', 'p5'])!.minds.find((m) => m.id === 'p2')!.lost, v.m('p2').lost);
+});
+
+test('scenes of the group also happen down in the depths', () => {
+  const v = village(4);
+  v.quiet();
+  v.g.story.opened = true;
+  v.soc.join(v.m('p2'), 'follows');
+  const e = { title: 'T', memory: 'M', place: null, group: ['p2'], from: v.host.minutes(), until: 1440, cast: ['p2'], scene: { start: { lines: [], then: [], options: [] } } } as any;
+  v.soc.state.events = [e];
+  const p = { x: 0, y: 0 };
+  const at = (zone: string, inside: string | null) => {
+    const me = { ...v.host.player(), zone };
+    Object.assign(v.host, { player: () => me });
+    v.m('p2').inside = inside;
+    return v.soc.eventAt(p, () => false);
+  };
+  assert.equal(at('depths:2', 'depths:2'), e);
+  assert.equal(at('depths:2', 'depths:1'), null, 'still on the stairs');
+  for (const n of [1, 3, 5]) {
+    const tunnel = (q: { x: number; y: number }) => Math.abs(q.y) < 45;
+    const spots = squeeze(p, n, tunnel, () => true)?.spots;
+    assert.ok(spots && spots.length === n && spots.every(tunnel));
+  }
+});
+
+test('whoever is down in the depths stays there after a talk', () => {
+  const setup = (...steps: Step[]) => {
+    const v = village(4);
+    v.quiet();
+    v.g.story.opened = true;
+    for (const id of ['p2', 'p3']) Object.assign(v.m(id), { inside: 'depths:3', food: 90, water: 90, foods: 1, drinks: 1 });
+    v.plan('p3', step('descend'));
+    v.plan('p2', ...steps, step('descend'));
+    return v;
+  };
+  const v = setup(step('approach', { who: 'p3', about: 'murder' }), step('gather', { what: 'lowest' }));
+  v.run(60);
+  assert.deepEqual([v.m('p2').step, v.m('p2').inside, v.m('p3').inside], [2, 'depths:3', 'depths:3']);
+  // Somebody one level up is worth the stairs, somebody outside isn't.
+  const w = setup(step('approach', { who: 'p3', about: 'murder' }));
+  w.m('p3').inside = 'depths:2';
+  w.plan('p3', step('bunker', { until: 1440 }));
+  w.run(12);
+  assert.equal(w.m('p2').step, 1);
+  assert.ok(w.m('p2').inside?.startsWith('depths'));
+  const x = setup(step('approach', { who: 'p4', about: 'ally' }));
+  x.run(5);
+  assert.deepEqual([x.m('p2').step, x.m('p2').inside], [1, 'depths:3']);
+  // Thirst is.
+  const y = setup(step('gather', { what: 'water' }));
+  Object.assign(y.m('p2'), { water: 20, drinks: 0 });
+  y.run(15);
+  assert.equal(y.m('p2').inside, null);
+});
+
+test('they walk to the door while somebody can see them', () => {
+  const v = village(3);
+  v.quiet();
+  const house = over.portals.find((p) => over.buildings.get(p.zone.split(':')[1])?.kind === 'house')!;
+  const m = v.m('p2');
+  const go = (moves: boolean) => {
+    const f = { x: 0, y: 0, slots: m.slots, slot: 0, infected: null, hp: 100 };
+    Object.assign(m, { x: house.x, y: house.y, inside: house.zone, food: 100, water: 100 });
+    v.plan('p2', step('explore', { until: 1 }), step('bunker', { until: 1440 }));
+    Object.assign(v.host, { fighter: (id: string) => (id === 'p2' && m.inside ? f : null), door: () => ({ x: 300, y: 0 }) });
+    let secs = 0;
+    for (; m.inside && secs < 60; secs += TICK) {
+      v.run(TICK);
+      if (moves) f.x += 15;
+    }
+    return { secs, x: f.x };
+  };
+  assert.ok(go(true).x > 250, 'all the way');
+  const stuck = go(false);
+  assert.ok(stuck.secs > 4 && stuck.secs < 8, `gave up after ${stuck.secs}`);
+});
+
 test('the campfire knows how the plans of the day went', () => {
   const v = village(6);
   v.quiet();
@@ -1985,7 +2318,7 @@ test('the scenes of the group are spread over the day', () => {
   assert.deepEqual(schedule(out), out);
 });
 
-test('ant lions are fought, or given a wide berth', () => {
+test('ant lions are given a wide berth', () => {
   for (const hurt of [false, true]) {
     const v = village(3);
     v.quiet();
@@ -2007,8 +2340,162 @@ test('ant lions are fought, or given a wide berth', () => {
       world.step(1 / 60, intents);
       if (t > 1.5) close = Math.min(close, dist(me.me, lion.me));
     }
-    if (hurt) assert.ok(close > 330 && me.me.x > 500, `goes around it: ${close}, ${me.me.x}`);
-    else assert.ok(lion.me.hp < 60, 'hits back');
+    assert.ok(close > 330 && me.me.x > 500, `goes around it: ${close}, ${me.me.x}`);
+    assert.equal(lion.me.hp, lion.me.maxHp);
+    // Something else that is after them still gets fought.
+    const wolf = wake(world, { id: 'w', x: me.me.x + 60, y: me.me.y, kind: 'wolf' }, () => 0.5);
+    v.host.hunters = (id) => (id === 'p2' ? [lion.me, wolf.me] : []);
+    v.host.threat = (id) => (id === 'p2' ? lion.me : null);
+    v.soc.intent('p2', world, me.brain!, 1 / 60, []);
+    assert.equal(r.strike, 0);
+  }
+  // Nobody runs up to one to save somebody either.
+  const v = village(4);
+  v.quiet();
+  const [a, b] = [v.m('p2'), v.m('p3')];
+  const at = over.arrive[over.hexes.hexes.findIndex((q) => q.biome === 'grass')];
+  Object.assign(a, { hero: 100, hp: 100, x: at.x, y: at.y });
+  Object.assign(b, { x: a.x + 200, y: a.y });
+  a.bonds.p3.relation = 'ally';
+  for (const kind of ['antlion', 'wolf'] as const) {
+    const world = new World(1e6, 1e6);
+    const beast = wake(world, { id: 'b', x: b.x + 100, y: b.y, kind }, () => 0.5).me;
+    beast.hidden = false;
+    const people = new Map([a, b].map((m) => [m.id, wake(world, { id: `c:${m.id}`, x: m.x, y: m.y, kind: 'contestant' }, () => 0.5).me]));
+    Object.assign(v.host, { fighter: (id: string) => people.get(id) ?? null, prey: () => ['p3'], wounded: () => true, threat: (id: string) => (id === 'p3' ? beast : null), hunters: (id: string) => (id === 'p3' ? [beast] : []) });
+    v.run(1.5);
+    assert.equal(!!v.soc.run(a).help, kind === 'wolf', kind);
+  }
+});
+
+test('whoever looks for a cure goes through the houses, and after zombies that are close', () => {
+  const setup = () => {
+    const v = village(3);
+    v.quiet();
+    const m = v.m('p2');
+    const at = over.arrive[over.hexes.hexes.findIndex((q) => q.biome === 'newtown')];
+    Object.assign(m, { ...at, food: 100, water: 100, foods: 5, drinks: 5, hp: 100, mind: 100 });
+    m.slots[0] = { ...m.slots[0], id: 'sword' };
+    m.bonds.p1.attachment = 100;
+    return { v, m, at };
+  };
+  // For the player: they go in together, and the cure changes hands right away.
+  const a = setup();
+  Object.assign(a.m, { withPlayer: 'leads', hero: 100, moral: 100 });
+  Object.assign(a.v.player, a.at);
+  const been: string[] = [];
+  const given: string[] = [];
+  let sick: number | null = 150;
+  a.v.host.needs = () => ({ food: 100, water: 100, temp: 0, mind: 100, hp: 100, infected: sick, own: [] });
+  a.v.host.hand = (_, want) => { given.push(want); sick = null; };
+  a.v.host.lead = (_, zone) => { a.v.player.zone = zone ?? 'over'; if (zone) been.push(zone); return true; };
+  for (let t = 0; t < 200 && sick !== null; t++) {
+    a.v.run(1);
+    if (a.v.player.zone === 'over') Object.assign(a.v.player, { x: a.m.x, y: a.m.y });
+  }
+  assert.deepEqual(given, ['cure']);
+  assert.ok(been.length > 1 && been.every((z) => z.startsWith('in:')), been.join());
+
+  // A zombie nearby may carry one. One that is far away isn't worth the walk.
+  for (const far of [false, true]) {
+    const b = setup();
+    const slain: string[] = [];
+    b.v.host.sick = () => (slain.length ? [] : [{ id: 'z', kind: 'zombie', x: b.at.x + (far ? 2600 : 250), y: b.at.y }]);
+    b.v.host.slain = (id) => slain.push(id);
+    b.m.infected = 190;
+    b.v.run(25);
+    assert.deepEqual(slain, far ? [] : ['z']);
+  }
+});
+
+test('whoever leads you wakes up in the same building, and takes you outside with them', () => {
+  const v = village(4);
+  const m = v.m('p2');
+  const home = over.portals.find((p) => over.buildings.get(p.zone.split(':')[1])?.kind === 'house')!;
+  const upstairs = home.zone.replace(/0$/, '1');
+  Object.assign(m, { x: home.x, y: home.y, inside: home.zone, withPlayer: 'leads' });
+  Object.assign(v.m('p3'), { x: home.x, y: home.y, inside: home.zone });
+  Object.assign(v.player, { x: 0, y: 0, zone: upstairs });
+  const led: (string | null)[] = [];
+  v.host.lead = (_, zone) => { led.push(zone); v.player.zone = zone ?? 'over'; return true; };
+  v.g.day = 2;
+  v.g.minutes = 480;
+  v.soc.dawn(SEED);
+  assert.equal(m.inside, upstairs);
+  assert.equal(v.m('p3').inside, null, 'strangers start the day outside');
+  v.plan('p2', step('gather', { what: 'food', until: 1200 }), step('bunker', { until: 1440 }));
+  v.run(3);
+  assert.deepEqual([m.inside, led], [upstairs, []], 'not right away');
+  v.run(4);
+  assert.deepEqual([m.inside, led, v.player.zone], [null, [null], 'over']);
+});
+
+test('the heartbeat only tells them the area, and they search the rest themselves', () => {
+  const area = (biome: string) => over.hexes.hexes.findIndex((q) => q.biome === biome);
+  const doors = (hex: number, kind: RegExp) => over.portals.filter((p) => over.hexes.locate(p.x, p.y).hex.index === hex && kind.test(p.zone));
+  const setup = (biome: string, from: number, why: 'game' | 'grudge' | null = null, zone: string | null = null) => {
+    const v = village(4);
+    v.quiet();
+    const hex = area(biome);
+    const mid = over.arrive[hex];
+    const [m, o] = [v.m('p2'), v.m('p3')];
+    Object.assign(m, { x: mid.x + from, y: mid.y, water: 100, food: 100, foods: 9, drinks: 9, moral: 50 });
+    Object.assign(v.m('p4'), { x: -90000 });
+    const door = over.portals.find((p) => p.zone === zone);
+    Object.assign(o, { x: door?.x ?? mid.x - 700, y: door?.y ?? mid.y, inside: zone, food: 100, water: 100, foods: 9, drinks: 9 });
+    o.plan = [step('bunker', { until: 1440 })];
+    v.soc.run(o).chat = 'p2'; // stays put
+    v.plan('p2', why ? step('hunt', { who: 'p3', why }) : step('approach', { who: 'p3', about: 'pester' }), step('bunker', { until: 1440 }));
+    const been = new Set<string>();
+    const go = (secs: number, until: () => boolean = () => false) => {
+      for (let t = 0; t < secs && !until(); t += TICK) {
+        Object.assign(m, { hp: Math.max(m.hp, 90), food: 100, water: 100, mind: 100, temp: 0 });
+        v.run(TICK);
+        if (m.inside) been.add(m.inside);
+      }
+    };
+    return { v, m, o, been, go, hex };
+  };
+
+  // Too far away to see: no straight line to them, only the area.
+  const a = setup('grass', 0);
+  a.go(TICK * 2);
+  assert.ok(dist(a.v.soc.run(a.m).dest!, a.o) > 100);
+  assert.equal(a.v.soc.run(a.m).comb?.hex, a.hex);
+  assert.equal(a.v.soc.run(a.m).comb?.indoors, false);
+  // They jog there, also with the player in tow, and whoever follows them keeps up when they run.
+  const pace = (id: string) => (a.v.soc as unknown as { pace: (m: unknown) => number }).pace(a.v.m(id));
+  const r = a.v.soc.run(a.m);
+  const jog = pace('p2');
+  a.m.withPlayer = 'leads';
+  assert.equal(pace('p2'), jog);
+  r.jog = undefined;
+  assert.ok(Math.abs(jog / pace('p2') - 1.4) < 0.01);
+  Object.assign(a.v.m('p4'), { party: 'p2', x: a.m.x - 300, y: a.m.y });
+  r.chase = a.v.soc.clock;
+  assert.equal(pace('p4'), pace('p2'));
+  Object.assign(a.v.m('p4'), { party: null, x: -90000 });
+  Object.assign(r, { chase: undefined });
+  a.m.withPlayer = null;
+
+  // In one of the houses: they go through them until they are in the right one.
+  const homes = doors(area('newtown'), /^in:/);
+  const b = setup('newtown', 0, null, [...homes].sort((p, q) => dist(p, over.arrive[area('newtown')]) - dist(q, over.arrive[area('newtown')]))[4].zone);
+  b.go(400, () => b.m.step > 0);
+  assert.equal(b.m.step, 1, 'found them');
+  assert.ok(b.been.size > 1 && [...b.been].every((z) => z.startsWith('in:')), [...b.been].join());
+
+  // Nobody goes in with the creatures for a chat, or for the sake of the game. A grudge is something else, and even then it comes last.
+  for (const why of [null, 'game', 'grudge'] as const) {
+    const c = setup('tundra', 0, why, doors(area('tundra'), /^base:/)[0].zone);
+    c.m.slots[0] = { ...c.m.slots[0], id: 'sword' };
+    if (why === 'grudge') c.m.bonds.p3.aggression = 80;
+    const storm = (c.v.soc as unknown as { storm: (...x: unknown[]) => boolean });
+    const raids: number[] = [];
+    storm.storm = () => { raids.push(c.v.soc.run(c.m).comb!.tried.size); return false; };
+    c.go(150);
+    assert.equal(raids.length > 0, why === 'grudge', String(why));
+    if (raids.length) assert.ok(raids[0] >= 4, 'looks around outside first');
   }
 });
 
@@ -2607,4 +3094,42 @@ test('leaders get you out of the heat and the cold, and remind you of what you c
     assert.match(w.g.said.join(' '), biome === 'desert' ? /Drink something/ : /Light your torch/);
     assert.ok(!w.soc.run(w.m('p2')).need);
   }
+});
+
+test('looking at a body together doesn\'t turn a group against each other', () => {
+  const start = (relation: 'neutral' | 'hostile', grouped: boolean) => {
+    const v = village(6);
+    v.quiet();
+    const at = over.arrive[over.hexes.hexes.findIndex((q) => q.biome === 'grass')];
+    Object.assign(v.player, { x: at.x, y: at.y });
+    const [a, b] = [v.m('p2'), v.m('p3')];
+    for (const m of [a, b]) {
+      Object.assign(m, { x: at.x + 50, y: at.y, inside: null, curiosity: 100, slots: [{ id: 'sword', ammo: 0 }] });
+      if (grouped) v.soc.join(m, 'follows');
+    }
+    a.bonds.p3.relation = relation;
+    a.bonds.p3.guilt = 40;
+    v.run(1); // they have seen each other
+    b.stains.push('p6');
+    v.soc.killed('p6', 'p5', 'sword', { x: at.x + 5000, y: at.y }, 'over'); // out of their sight
+    Object.assign(v.soc.state.bodies[0], { x: at.x + 200, y: at.y });
+    return { v, a, b };
+  };
+  const { v, a } = start('neutral', true);
+  assert.deepEqual([...v.soc.state.bodies[0].crews![0]].sort(), ['p1', 'p2', 'p3']);
+  v.run(30);
+  assert.ok(v.soc.state.bodies[0].examined.includes('p2'));
+  assert.equal(a.bonds.p3.guilt, 40, 'they were together the whole time');
+  assert.deepEqual(readSociety(JSON.parse(JSON.stringify(v.soc.state)), v.config.contestants.map((c) => c.id), 'p1')!.bodies[0].crews, v.soc.state.bodies[0].crews);
+  const strangers = start('neutral', false);
+  strangers.v.run(30);
+  assert.ok(strangers.a.bonds.p3.guilt > 80, 'anybody else is still a suspect');
+  // Bad blood within the group waits for the campfire.
+  const angry = start('hostile', true);
+  for (let t = 0; t < 120; t++) {
+    angry.v.run(1);
+    assert.ok(angry.v.soc.after('p2') !== 'p3' && angry.v.soc.after('p3') !== 'p2');
+  }
+  angry.v.soc.hurt('p3', 'p2', true, angry.b);
+  assert.equal(angry.v.soc.after('p3'), 'p2', 'but they defend themselves');
 });

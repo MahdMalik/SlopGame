@@ -321,3 +321,17 @@ export function stageAt(from: Vec, n: number, open: (p: Vec) => boolean, clear: 
   }
   return null;
 }
+
+/** Where there is no room for a circle, such as in a tunnel, they stand wherever they fit. */
+export function squeeze(from: Vec, n: number, open: (p: Vec) => boolean, clear: (a: Vec, b: Vec) => boolean): { middle: Vec; spots: Vec[] } | null {
+  const spots: Vec[] = [];
+  for (const far of [70, 110, 150, 190, 230, 270]) {
+    for (let k = 0; k < 24 && spots.length < n; k++) {
+      const a = (k * Math.PI) / 12;
+      const p = { x: from.x + Math.cos(a) * far, y: from.y + Math.sin(a) * far };
+      if (spots.every((q) => Math.hypot(p.x - q.x, p.y - q.y) > 55) && open(p) && clear(from, p)) spots.push(p);
+    }
+  }
+  if (spots.length < n) return null;
+  return { spots, middle: { x: spots.reduce((t, p) => t + p.x, 0) / n, y: spots.reduce((t, p) => t + p.y, 0) / n } };
+}

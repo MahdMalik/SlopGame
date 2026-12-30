@@ -22,6 +22,26 @@ export const KIND_NAMES: Record<Entry['kind'], string> = {
   kill: 'Kill', death: 'Death', betrayal: 'Betrayal', breakdown: 'Breakdown', lie: 'Lie', blame: 'Wrong suspicion', plot: 'Secret plan', fight: 'Attack', bond: 'Alliance', peace: 'Peace', key: 'Tower', event: 'Scene',
 };
 
+const OUTSIDE = '# WHAT IS LEFT OF THE WORLD';
+/** What the masterminds say at the bottom of the depths, and what it means for whoever is still alive. `said` is the last talk of the game, word for word. */
+function outside(title: string, said: string[]): string {
+  const how = title === 'You jumped' ? 'The player jumped into the abyss.'
+    : title === 'You turned around' ? 'The player stood at the abyss, turned around and stayed in the dying world.'
+    : title === 'You flew away' || title === 'One seat too many' ? 'Flying doesn\'t lead out. Whoever stayed on the plane came back to where it all began, at the moment when everybody woke up.'
+    : '';
+  return `${OUTSIDE}
+- The world is ending, and nobody can stop it. Fewer than thirty humans are left in it. The people behind the game knew that and wanted some fun before the end. There is no prize, no rescue, and nobody who comes looking.
+- The only way out is the abyss at the bottom of the depths. It has no bottom, and nobody knows where it leads. Everyone who is still alive has to choose: jump, or stay until the end.${how ? `\n- ${how}` : ''}
+- So nobody simply goes home. The epilogue has to take the end of the world into account, for everyone who is still alive. Whoever stays lives out what is left of it. Whoever jumps may come out in another world, perhaps even the one they were taken from, but then say that they jumped, and let it matter that they left a dying world behind. How that is possible can stay a mystery.
+- The dead can be missed in the world they were taken from, if theirs is clearly a different one. That world doesn't have to be ending, but nobody there knows what happened.
+- Only those who heard it know that the world is ending. If the player never got to the bottom, the player never found out.${said.length ? `\n\nThe last conversation of the game, word for word:\n${said.join('\n')}` : ''}`;
+}
+
+/** The prompt for the epilogue. Older saves asked without a word about the end of the world. */
+export function withWorld({ title, prompt }: Pick<Ending, 'title' | 'prompt'>): string {
+  return prompt.includes(OUTSIDE) ? prompt : prompt.replace('\n\n# EVERYONE WHO ENTERED', (x) => `\n\n${outside(title, [])}${x}`);
+}
+
 const when = (e: Entry) => `Day ${e.day}, ${clockText(e.at)}`;
 
 function fate(id: string, state: SocietyState, config: Config, log: Entry[], alive: boolean): string {
@@ -41,15 +61,15 @@ function fate(id: string, state: SocietyState, config: Config, log: Entry[], ali
 }
 
 /** `dead` is everyone who is gone, and `last` is how the player died, if that is what ended it. */
-export function makeEnding(state: SocietyState, config: Config, player: string | null, end: Pick<Ending, 'title' | 'text' | 'day' | 'minutes'>, dead: string[], last: Entry | null = null): Ending {
+export function makeEnding(state: SocietyState, config: Config, player: string | null, end: Pick<Ending, 'title' | 'text' | 'day' | 'minutes'>, dead: string[], last: Entry | null = null, said: string[] = []): Ending {
   const log = structuredClone([...state.log, ...(last ? [last] : [])]);
   const alive = config.contestants.map((c) => c.id).filter((id) => !dead.includes(id) && !(last && id === player));
   const out: Ending = { ...end, alive, log, fates: Object.fromEntries(config.contestants.map((c) => [c.id, fate(c.id, state, config, log, alive.includes(c.id))])), prompt: '', whole: '', epilogues: {} };
-  out.prompt = askForEpilogues(out, state, config, player);
+  out.prompt = askForEpilogues(out, state, config, player, said);
   return out;
 }
 
-function askForEpilogues(end: Ending, state: SocietyState, config: Config, player: string | null): string {
+function askForEpilogues(end: Ending, state: SocietyState, config: Config, player: string | null, said: string[]): string {
   const label = (id: string) => `${codeOf(config, id)} ${config.contestants.find((c) => c.id === id)?.name ?? ''}`;
   const people = config.contestants.map((c) => {
     const m = state.minds.find((x) => x.id === c.id);
@@ -64,13 +84,14 @@ function askForEpilogues(end: Ending, state: SocietyState, config: Config, playe
   return [
     `A battle royale video game has just ended. You write the epilogue: what the week did to these people, and what became of them. Everything below really happened in the game, including what nobody in it ever found out.\n\n${aboutGame(config)}`,
     `# HOW IT ENDED\nDay ${end.day}, ${clockText(end.minutes)}. ${end.title}. ${end.text}${player ? '\nThat part is about the player.' : ' Nobody played. Somebody only watched.'}`,
+    outside(end.title, said),
     `# EVERYONE WHO ENTERED\n${entrants(config, player)}`,
     `# HOW THEY ENDED UP\n${people.join('\n\n')}`,
     `# WHAT REALLY HAPPENED\n${end.log.filter((e) => !minor.includes(e.kind)).map((e) => `- ${when(e)}, ${KIND_NAMES[e.kind].toLowerCase()}: ${e.text}${player && !e.seen ? ' (The player never saw this.)' : ''}`).join('\n') || 'Hardly anything was written down.'}`,
     ...(notes.length ? [`# NOTES THAT LAY AROUND\nYou wrote these at the start, with a truth behind this place in mind.\n${notes.map((n) => `## ${n.title}${n.by ? `, by ${config.contestants.find((c) => c.id === n.by)?.name ?? n.by}` : ''}\n${n.text}`).join('\n\n')}`] : []),
     `# WHAT TO WRITE
 - "ending": the closing words of the story, in 2 or 3 short paragraphs separated with \\n\\n.${notes.length ? ' Let it bring together what the notes hinted at, without explaining everything.' : ''}
-- "epilogues": one for every contestant, the dead and the player included, in 2 to 4 sentences each. For the living, tell what happened to them afterwards. For the dead, tell what they left behind, who misses them, or what nobody ever learned about them.
+- "epilogues": one for every contestant, the dead and the player included, in 2 to 4 sentences each. For the living, tell what happened to them afterwards, and whether they stayed or jumped. For the dead, tell what they left behind, who misses them, or what nobody ever learned about them.
 - Stay true to who they were and to what is written above. Don't contradict it, and don't bring anybody back. Use what stayed hidden: somebody who was blamed for nothing, a lie that worked, a plan that never came to anything.
 - Not everybody gets the same tone or the same kind of ending. Some are quiet, some bitter, some funny, some kind. Leave a few questions open.
 - If somebody took their own life, treat it with care and never describe how.`,
@@ -99,6 +120,6 @@ export function readEnding(v: unknown, ids: string[]): Ending | null {
   return {
     title: str(v.title, 200), text: str(v.text, 1000), day: Math.max(1, Math.round(num(v.day, 1, 999))), minutes: num(v.minutes, 480, 1440),
     alive: Array.isArray(v.alive) ? ids.filter((id) => (v.alive as unknown[]).includes(id)) : [], log: readLog(v.log), fates: words(v.fates),
-    prompt: str(v.prompt, 400000), whole: str(v.whole, 6000), epilogues: words(v.epilogues),
+    prompt: withWorld({ title: str(v.title, 200), prompt: str(v.prompt, 400000) }), whole: str(v.whole, 6000), epilogues: words(v.epilogues),
   };
 }

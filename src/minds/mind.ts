@@ -89,7 +89,9 @@ export const LINES = {
 export type LineId = keyof typeof LINES;
 
 export interface Note { day: number; at: number; text: string; weight: number }
-export interface Sighting extends Vec { t: number } // t counts minutes since day 0
+export interface Sighting extends Vec { t: number; with?: number } // t counts minutes since day 0. with: when they last travelled in the same group
+/** What somebody who died was to them at the end. */
+export interface Loss { relation: Relation; attachment: number; with?: number }
 
 /** What somebody does when their mind gives out: attack everything, run off the map, or take their own life. */
 export const BREAKS = ['rampage', 'run', 'end'] as const;
@@ -148,7 +150,9 @@ export interface Mind {
   bonds: Record<string, Bond>; // everyone they think is alive
   dead: string[]; // everyone they know is dead
   cases: { victim: string; weapon: WeaponId }[]; // murder weapons they know about
+  when: Record<string, { at: number; sure: number }>; // when they think each of the dead died. sure: 1 told, 2 found, 3 examined, 4 saw it
   seen: Record<string, Sighting>;
+  lost: Record<string, Loss>;
   noticed: string[]; // clues that already counted
   stains: string[]; // whose blood is on them
   plan: Step[];
@@ -183,6 +187,7 @@ export interface Body extends Vec {
   own: boolean; // they took their own life. `weapon` is only what they had on them
   cause?: Fate | null; // what this place did to them
   misled: string[]; // who examined it and took it for a murder
+  crews?: string[][]; // who was together when it happened, so they know that none of them did it
   places: Record<string, string>; // where everybody else was when it happened
   saw: string[]; // who saw it happen
 }
@@ -575,7 +580,7 @@ const readSlots = (v: unknown): Slot[] => {
   const good = all.filter((s): s is Slot => !!s.id);
   return good.length === all.length && good.length ? good : [{ id: 'fists', ammo: 0 }];
 };
-const notes = (v: unknown): Note[] => list(v, 60).filter(isObj).map((n) => ({ day: num(n.day, 1, 999, 1), at: num(n.at, 0, 1440, 480), text: text(n.text, 700), weight: num(n.weight, 0, 9, 1) })).filter((n) => n.text);
+const notes = (v: unknown): Note[] => list(v, 60).filter(isObj).map((n) => ({ day: num(n.day, 1, 999, 1), at: num(n.at, 0, 1440, 480), text: text(n.text, 1200), weight: num(n.weight, 0, 9, 1) })).filter((n) => n.text);
 const position = (v: unknown) => num(v, -1e6, 1e6, 0);
 const casesOf = (v: unknown, who: Who) => list(v, 60).filter(isObj).flatMap((c) => {
   const victim = who(c.victim);
@@ -609,7 +614,9 @@ export function readSociety(v: unknown, ids: string[], player: string | null = n
       seat: oneOf(m.seat, TAKES), breaks: oneOf(m.breaks, BREAKS) ?? 'run', mad: oneOf(m.mad, BREAKS),
       bonds: Object.fromEntries(entries(m.bonds, 30).flatMap(([k, b]) => { const bond = readBond(b); return who(k) && k !== id && bond ? [[k, bond]] : []; })),
       dead: people(m.dead), cases: casesOf(m.cases, who),
-      seen: Object.fromEntries(entries(m.seen, 30).flatMap(([k, s]) => (who(k) && isObj(s) ? [[k, { x: position(s.x), y: position(s.y), t: num(s.t, 0, 1e7, 0) }]] : []))),
+      when: Object.fromEntries(entries(m.when, 30).flatMap(([k, w]) => (who(k) && isObj(w) ? [[k, { at: num(w.at, 0, 1e7, 0), sure: num(w.sure, 1, 4, 1) }]] : []))),
+      seen: Object.fromEntries(entries(m.seen, 30).flatMap(([k, s]) => (who(k) && isObj(s) ? [[k, { x: position(s.x), y: position(s.y), t: num(s.t, 0, 1e7, 0), ...(typeof s.with === 'number' ? { with: num(s.with, 0, 1e7, 0) } : {}) }]] : []))),
+      lost: Object.fromEntries(entries(m.lost, 30).flatMap(([k, l]) => (who(k) && isObj(l) ? [[k, { relation: oneOf(l.relation, RELATIONS) ?? 'neutral', attachment: num(l.attachment, 0, 100, 0), ...(typeof l.with === 'number' ? { with: num(l.with, 0, 1e7, 0) } : {}) }]] : []))),
       noticed: list(m.noticed, 300).map((n) => text(n, 300)), stains: people(m.stains), plan, step: Math.round(num(m.step, 0, 99, 0)),
       talk: readTalk(m.talk) ?? { start: { says: '\u2026', options: [] } }, answers: readAnswers(m.answers, who), lines: readLines(m.lines),
       musings: readMusings(m.musings), met: list(m.met, 20).map((x) => text(x, 40)).filter(Boolean), shaken: text(m.shaken, 40) || null, today: notes(m.today), past: notes(m.past),
@@ -620,7 +627,7 @@ export function readSociety(v: unknown, ids: string[], player: string | null = n
     minds: minds.filter((m, i) => minds.findIndex((o) => o.id === m.id) === i),
     bodies: list(v.bodies, 20).filter(isObj).flatMap((b) => {
       const id = who(b.id);
-      return id ? [{ id, by: who(b.by), weapon: oneOf(b.weapon, [...ALL_WEAPONS, 'fists'] as const), x: position(b.x), y: position(b.y), zone: text(b.zone, 60) || 'over', day: num(b.day, 1, 999, 1), at: num(b.at, 0, 1440, 480), found: people(b.found), examined: people(b.examined), bones: b.bones === true, own: b.own === true, cause: oneOf(b.cause, FATES), misled: people(b.misled), saw: people(b.saw),
+      return id ? [{ id, by: who(b.by), weapon: oneOf(b.weapon, [...ALL_WEAPONS, 'fists'] as const), x: position(b.x), y: position(b.y), zone: text(b.zone, 60) || 'over', day: num(b.day, 1, 999, 1), at: num(b.at, 0, 1440, 480), found: people(b.found), examined: people(b.examined), bones: b.bones === true, own: b.own === true, cause: oneOf(b.cause, FATES), misled: people(b.misled), crews: list(b.crews, 30).map(people), saw: people(b.saw),
         places: Object.fromEntries(entries(b.places, 30).flatMap(([k, p]) => (who(k) && text(p, 60) ? [[k, text(p, 60)]] : []))) }] : [];
     }),
     stains: people(v.stains), cases: casesOf(v.cases, who), key: who(v.key), tower: v.tower === true, ask: v.ask !== false,

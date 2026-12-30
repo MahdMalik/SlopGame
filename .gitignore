@@ -6,3 +6,5 @@ dist/
 
 day*.json
 setup.json
+campfire*.json
+epilogue.json
