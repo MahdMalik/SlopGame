@@ -1,14 +1,14 @@
 // Sound effects, made on the spot with Web Audio. There are no sound files.
 import type { WeaponId } from './sim/weapons.ts';
 
-export type SoundId = 'boom' | 'snap' | 'grab' | 'horn' | 'engine' | 'swing' | 'thrust' | 'hit' | 'hurt' | 'block' | 'parry' | 'clash' | 'broken' | 'empty' | 'roll' | 'death' | 'toll'
+export type SoundId = 'boom' | 'snap' | 'grab' | 'horn' | 'engine' | 'swing' | 'thrust' | 'tell' | 'hit' | 'hurt' | 'block' | 'parry' | 'clash' | 'broken' | 'empty' | 'roll' | 'death' | 'toll'
   | 'bow' | 'pistol' | 'shotgun' | 'rifle' | 'pickup' | 'key' | 'eat' | 'drink' | 'door' | 'page' | 'talk' | 'infected' | 'cure' | 'mad' | 'gate' | 'blast' | 'step' | 'heart' | 'torch' | 'bell';
 
 const STORE = 'slopgame-sound';
 const REACH = 1000; // how far away you can still hear something
 const GAP: Partial<Record<SoundId, number>> = { step: 0.1, toll: 1, talk: 0.05 };
 
-export const loadVolume = () => {
+const loadVolume = () => {
   try {
     const v = Number(localStorage.getItem(STORE) ?? 0.7);
     return v >= 0 && v <= 1 ? v : 0.7;
@@ -106,6 +106,7 @@ export class Sound {
     const sounds: Record<SoundId, () => void> = {
       swing: () => noise('bandpass', 1100, 350, 0.15, 0.35, 0, 0.03),
       thrust: () => noise('bandpass', 1900, 800, 0.1, 0.3, 0, 0.02),
+      tell: () => { tone('triangle', 420, 700, 0.12, 0.13, 0, 0.02); noise('bandpass', 700, 1500, 0.16, 0.14, 0, 0.05); },
       hit: () => { noise('lowpass', 1200, 200, 0.12, 0.7); tone('sine', 170, 60, 0.13, 0.6); },
       hurt: () => { noise('lowpass', 900, 150, 0.16, 0.8); tone('sawtooth', 240, 90, 0.2, 0.28); },
       block: () => { noise('highpass', 2000, 1200, 0.06, 0.3); tone('square', 330, 190, 0.09, 0.16); },

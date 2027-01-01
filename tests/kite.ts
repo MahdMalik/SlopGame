@@ -16,6 +16,7 @@ export function kite(kind: EnemyKind, seed: number, mine: 'sword' | 'dagger' | '
   const rng = () => r.next();
   const w = new World(6000, 6000);
   const p = w.add({ name: 'p', team: 0, x: 3000, y: 3000, speed: PLAYER_SPEED, slots: [{ id: mine, ammo: 0 }] });
+  p.assist = true;
   const squad = new Squad();
   for (let i = 0; i < count; i++) {
     const melee = KINDS[kind].weapons.filter((x) => x in MELEE);

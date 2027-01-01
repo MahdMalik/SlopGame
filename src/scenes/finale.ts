@@ -5,7 +5,7 @@ import { VANISH_DAY } from '../world/doom.ts';
 
 export interface Line { who: Character | null; text: string }
 /** truth: the usual ending. parting: the ship broke in after day 7. boss: it broke in too early. dead: nobody is left to ask. */
-export type Finale = 'truth' | 'parting' | 'boss' | 'dead';
+type Finale = 'truth' | 'parting' | 'boss' | 'dead';
 
 /** The real ones, whatever they pretended to be. */
 export function masterminds(c: Config) {
@@ -67,23 +67,17 @@ export function finaleLines(kind: Finale, cast: Character[]): Line[] {
   ];
 }
 
-/** The plane gets off the ground. It doesn't get away. */
-export function flightLines(aboard: Character[], traitor: Character | null, left: string[]): Line[] {
+/** Somebody on board never wanted to share the plane. */
+export function flightLines(aboard: Character[], traitor: Character, left: string[]): Line[] {
   const a = aboard.find((c) => c !== traitor) ?? null;
-  const out: Line[] = [
+  return [
     { who: null, text: 'The wheels leave the ground. You had forgotten how small a place can get.' },
     ...(left.length ? [{ who: null, text: `Down there ${left.length === 1 ? `${left[0]} is running after you, and gets` : 'somebody is running after you, and they get'} smaller too.` }] : []),
     ...(a ? [{ who: a, text: 'We\'re out. We\'re actually out. Don\'t say anything, just\u2026 don\'t say anything yet.' }] : []),
     { who: null, text: 'Then the white. No sky, no ground. Only the engine, and the needle of the fuel gauge.' },
+    { who: traitor, text: 'I did the sums, you know. There\'s fuel for a lot longer with less weight.' },
+    { who: null, text: 'You hear the door before you understand what they mean.' },
   ];
-  if (traitor) {
-    out.push({ who: traitor, text: 'I did the sums, you know. There\'s fuel for a lot longer with less weight.' }, { who: null, text: 'You hear the door before you understand what they mean.' });
-    return out;
-  }
-  out.push({ who: null, text: 'After an hour, or a day, the fog tears open. There is land down there. Snow, right next to a desert. And a tower.' },
-    a ? { who: a, text: 'No. No, no. We flew straight. I watched the compass the whole time.' } : { who: null, text: 'You flew straight. You watched the compass the whole time.' },
-    { who: null, text: 'In the grass, people are lying in a ring. You know every one of them. One of them is you.' });
-  return out;
 }
 
 /** What the last one alive gets to hear. */

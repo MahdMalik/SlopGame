@@ -9,28 +9,36 @@ import { BIOME_IDS } from '../world/biomes.ts';
 import { PART_IDS } from '../world/zone.ts';
 import { FATES } from './care.ts';
 import type { Fate } from './care.ts';
+import { readCrow } from './crow.ts';
+import { readHaunt } from './haunts.ts';
+import type { Haunt } from './haunts.ts';
+import type { Crow } from './crow.ts';
 import type { PartId } from '../world/zone.ts';
+import { LEVELS, unknown } from './party.ts';
+import type { Goals, View } from './party.ts';
 
-/** Allies stick together, friendlies help, neutrals ignore each other, and hostiles attack on sight. */
-export const RELATIONS = ['ally', 'friendly', 'neutral', 'hostile'] as const;
-export type Relation = (typeof RELATIONS)[number];
+/** Friendlies help, neutrals ignore each other, and hostiles attack on sight. Who travels with whom is another matter: that is what `party` and `withPlayer` say. */
+const RELATIONS = ['friendly', 'neutral', 'hostile'] as const;
+type Relation = (typeof RELATIONS)[number];
 
 export const BARS = ['attachment', 'trust', 'guilt', 'aggression'] as const;
 export type Bar = (typeof BARS)[number];
-/** How one contestant sees another. The bars run from 0 to 100, and nobody else can see them. */
+/** How one contestant sees another. The bars run from 0 to 100, except that attachment goes down to -100 for hatred, and nobody else can see them. */
 export type Bond = { relation: Relation } & Record<Bar, number>;
+/** The lowest a bar can go. Nobody matters less than a stranger on the other bars, but somebody can be hated. */
+export const lowest = (k: string) => (k === 'attachment' ? -100 : 0);
 export const stranger = (): Bond => ({ relation: 'neutral', attachment: 0, trust: 45, guilt: 0, aggression: 10 });
 
 export const GOALS = ['investigate', 'hunt', 'gather', 'explore', 'approach', 'progress', 'bunker', 'search', 'descend', 'board', 'salvage', 'repair'] as const;
-export const WHYS = ['justice', 'game', 'grudge'] as const;
-export const TOPICS = ['murder', 'item', 'ally', 'pester', 'key'] as const;
-export const SUPPLIES = ['weapon', 'food', 'water', 'lowest'] as const;
+const WHYS = ['justice', 'game', 'grudge'] as const;
+const TOPICS = ['murder', 'item', 'ally', 'pester', 'key'] as const;
+const SUPPLIES = ['weapon', 'food', 'water', 'lowest'] as const;
 export const OUTCOMES = ['accept', 'refuse', 'accept_fight', 'refuse_fight'] as const;
-export const ACTS = ['ally', 'give_food', 'search', 'fight', 'leave', 'stand_down', 'side', 'give_key', 'calm', 'scare', 'back_down', 'make_up', 'fly', 'wait'] as const;
+const ACTS = ['ally', 'give_food', 'search', 'fight', 'leave', 'stand_down', 'side', 'give_key', 'calm', 'scare', 'back_down', 'make_up', 'fly', 'wait'] as const;
 export type Act = (typeof ACTS)[number];
 
 /** Things the player can say that may be a lie: that they killed nobody, that they don't have the key, or something that is a lie whatever happened. */
-export const CLAIMS = ['innocent', 'no_key', 'false'] as const;
+const CLAIMS = ['innocent', 'no_key', 'false'] as const;
 export type Claim = (typeof CLAIMS)[number];
 
 export interface Choice {
@@ -88,20 +96,20 @@ export const LINES = {
 } as const;
 export type LineId = keyof typeof LINES;
 
-export interface Note { day: number; at: number; text: string; weight: number }
-export interface Sighting extends Vec { t: number; with?: number } // t counts minutes since day 0. with: when they last travelled in the same group
+interface Note { day: number; at: number; text: string; weight: number }
+interface Sighting extends Vec { t: number; with?: number } // t counts minutes since day 0. with: when they last travelled in the same group
 /** What somebody who died was to them at the end. */
-export interface Loss { relation: Relation; attachment: number; with?: number }
+interface Loss { relation: Relation; attachment: number; with?: number }
 
 /** What somebody does when their mind gives out: attack everything, run off the map, or take their own life. */
 export const BREAKS = ['rampage', 'run', 'end'] as const;
 export type Break = (typeof BREAKS)[number];
 
 /** How a fight with the player ended: they were scared off, they made a deal, or it just stopped. */
-export const AFTERS = ['scared', 'truce', 'fight'] as const;
+const AFTERS = ['scared', 'truce', 'fight'] as const;
 export interface After { how: (typeof AFTERS)[number]; tried: boolean } // tried: the player has already asked for forgiveness
 
-export const LOG_KINDS = ['kill', 'death', 'betrayal', 'breakdown', 'lie', 'blame', 'plot', 'fight', 'bond', 'peace', 'key', 'event'] as const;
+const LOG_KINDS = ['kill', 'death', 'betrayal', 'breakdown', 'lie', 'blame', 'plot', 'fight', 'bond', 'peace', 'key', 'event'] as const;
 /** Something that really happened, whoever knows about it. `who` starts with the one who did it. */
 export interface Entry { day: number; at: number; kind: (typeof LOG_KINDS)[number]; text: string; who: string[]; seen: boolean }
 
@@ -114,6 +122,10 @@ export interface Mind {
   inside: string | null; // the zone they are bunkered down in
   hp: number;
   food: number; water: number; mind: number;
+  /** The mind in the long run. It only ever sinks. Low, it makes them do harm without meaning to, but it never breaks them like the other one. */
+  deep: number;
+  cope: number | null; // how well they take what happens here. Decides how fast `deep` and `moral` sink. Null until Claude has decided it
+  image: number | null; // how much they think the others trust them, from 0 to 100. They can be wrong
   temp: number; // like the player's: -100 is frozen, 100 as hot as it gets
   /** 100 would never hurt anybody, 0 does whatever it takes. It wears away as the days go by. */
   moral: number;
@@ -131,6 +143,13 @@ export interface Mind {
   independence: number | null;
   /** How much evil in others they put up with, whatever they do themselves. 0 can't stand it, 100 respects it. Never changes. Null until Claude has decided it. */
   tolerance: number | null;
+  /** How willing they are to be around people they think are evil, for whatever reason. Tolerance is about what they do when they see it happen. */
+  mixes: number | null;
+  nerve: number | null; // how readily they put themselves at risk
+  patience: number | null; // how much they let others get in the way of what they want
+  goals: Goals | null; // null until Claude has decided them, like the three above
+  aim: string; // what they want here besides the game, if anything
+  views: Record<string, View>; // what they take the others for
   review: Review[]; // what became of yesterday's plan
   /** How likely they are to look into a body they come across. */
   curiosity: number;
@@ -164,6 +183,8 @@ export interface Mind {
   lines: Record<LineId, string>;
   musings: string[]; // what Claude has them mutter today
   met: string[]; // the kinds of creature they have seen
+  haunt: Haunt | null; // the place they went to this morning to be alone
+  relief: string; // what they say first once somebody who was taken is free again. Claude writes it for that day
   shaken: string | null; // the first one, until they have talked about it
   today: Note[];
   past: Note[];
@@ -192,20 +213,23 @@ export interface Body extends Vec {
   crews?: string[][]; // who was together when it happened, so they know that none of them did it
   places: Record<string, string>; // where everybody else was when it happened
   saw: string[]; // who saw it happen
+  marked?: boolean; // somebody told the player where it is, so it is on the map
 }
 
 /** Where a scene can happen: anywhere in a biome, or close to a building of some kind. */
 export const EVENT_PLACES = [...BIOME_IDS.filter((b) => b !== 'white'), 'tower', 'castle', 'pyramid', 'bar', 'shack', 'office', 'home', 'hut', 'house'] as const;
 export type EventPlace = (typeof EVENT_PLACES)[number];
-export const RESULTS = ['bond', 'ally', 'hurt', 'kill', 'fight', 'ambush'] as const;
+const RESULTS = ['bond', 'ally', 'hurt', 'kill', 'fight', 'ambush'] as const;
 /** Around the campfire people can also walk out, or settle on a plan. */
-export const CAMP_RESULTS = ['bond', 'leave', 'plan', 'idea', 'back', 'tell', 'recall'] as const;
+const CAMP_RESULTS = ['bond', 'leave', 'plan', 'idea', 'back', 'tell', 'recall'] as const;
 /** In the opening scene people only meet, and walk off at the end. */
-export const INTRO_RESULTS = ['bond', 'leave', 'recall'] as const;
+const INTRO_RESULTS = ['bond', 'leave', 'recall'] as const;
 /** What somebody can suggest to a player who leads, so that the game can tell whether it was done. */
-export const WISHES = ['supplies', 'weapon', 'explore', 'tower', 'investigate', 'recruit', 'peace', 'hunt'] as const;
+const WISHES = ['supplies', 'weapon', 'explore', 'tower', 'investigate', 'recruit', 'peace', 'hunt'] as const;
 export type Wish = (typeof WISHES)[number];
 /** How often it has to happen before it counts. */
+/** Whether doing something for one goal is also what an idea was about. An idea to find out more about the tower is about the tower, whatever it was filed under. */
+export const serves = (i: Pick<Idea, 'goal' | 'text'>, goal: Wish) => i.goal === goal || (goal === 'tower' && i.goal === 'explore' && /\b(tower|beacon|depths)\b/i.test(i.text));
 export const ENOUGH: Record<Wish, number> = { supplies: 3, weapon: 1, explore: 2, tower: 1, investigate: 1, recruit: 1, peace: 1, hunt: 1 };
 /** A suggestion for today. `backed` when the player said they liked it, so ignoring it hurts more. */
 export interface Idea { who: string; goal: Wish; to: string | null; text: string; backed: boolean; count: number; state: 'open' | 'done' | 'broken' }
@@ -213,8 +237,14 @@ export interface Idea { who: string; goal: Wish; to: string | null; text: string
 export interface Result { do: (typeof RESULTS)[number] | (typeof CAMP_RESULTS)[number]; who: string; to: string | null; effect: Partial<Record<Bar, number>>; text?: string; goal?: Wish; friendly?: true }
 /** Something the player got to hear from somebody. `about` marks what it gives away, so they don't tell it twice as if it were new. */
 export interface Heard { day: number; by: string; text: string; about: string | null }
+/** A question the player asked somebody about a death. `near` is who else in the group heard the answer, or null when nobody can say anymore. */
+export const QUESTIONS = ['body', 'where', 'who', 'weapon', 'accused'] as const;
+export type Question = (typeof QUESTIONS)[number];
+export interface Asked { day: number; of: string; victim: string; q: Question; says: string; near: string[] | null }
+/** Somebody didn't want to travel with the player's group. `by` is who said no, `about` the person in the group it was because of, `near` as above. */
+export interface Refusal { day: number; of: string; by: string; about: string | null; says: string; near: string[] | null }
 /** Something the player's group tried today, whether it worked or not. */
-export interface Effort { day: number; goal: Wish; text: string; times: number }
+interface Effort { day: number; goal: Wish; text: string; times: number }
 export interface EventNode {
   lines: { who: string | null; says: string }[]; // null is the narrator
   options: { say: string; to: string | null }[]; // none when you only watch
@@ -225,23 +255,20 @@ export interface EventNode {
 export interface GameEvent {
   title: string;
   memory: string; // what the people in it remember
-  place: EventPlace | null; // null for the group's own scenes, which happen wherever they are
-  from: number; until: number;
+  from: number; // the time of day it happens at, wherever the player is by then
   cast: string[];
   scene: Record<string, EventNode>;
   group?: string[]; // everybody who travelled with the player when it was written. It only happens while all of them still do
-  finds?: boolean; // comes to the player wherever they are, if they haven't walked into it an hour after it could start
 }
 
 /** The talk around the fire at night. */
 export interface Camp { memory: string; scene: Record<string, EventNode> }
 
 /** What has happened to the world itself, and when. */
-export const OMENS = ['dead_zone', 'ship', 'grate', 'engine'] as const;
+const OMENS = ['dead_zone', 'ship', 'grate', 'engine'] as const;
 export type Omen = (typeof OMENS)[number];
 
-/** Something to read, somewhere on the map. */
-/** `by` is a contestant's id, or simply what the writer is called. `from` is where a contestant was when they left it. */
+/** Something to read, somewhere on the map. `by` is a contestant's id, or simply what the writer is called. `from` is where a contestant was when they left it. */
 export interface LoreNote { title: string; text: string; place: EventPlace | null; x: number | null; y: number | null; read: boolean; by: string | null; from: { x: number; y: number } | null }
 
 export interface SocietyState {
@@ -266,6 +293,11 @@ export interface SocietyState {
   last: { agreed: string | null; ideas: Idea[] }; // the same for yesterday, to talk about at the fire
   efforts: Effort[];
   heard: Heard[];
+  asked: Asked[];
+  refused: Refusal[];
+  crow: Crow;
+  away: string[]; // who got out in the plane. They count as gone, but not as dead
+  gone: Record<string, string>; // what those who are gone wanted here and remembered, for the end
   camp: number | null; // the morning before which the party still has to sit around the fire
 }
 
@@ -276,57 +308,70 @@ export function bandOf(minds: Mind[]): Mind[] {
   return all.sort((a, b) => Number(b.withPlayer === 'leads') - Number(a.withPlayer === 'leads'));
 }
 
+/** What somebody was after here, and what stayed with them. */
+export function wantsOf(m: Mind): string {
+  const g = m.goals;
+  const notes = [...m.past, ...m.today.filter((n) => n.weight >= 5)].slice(-10).map((n) => `- Day ${n.day}: ${n.text}`);
+  return [g ? `What mattered to them in here: getting out alive ${g.survive}, keeping the others alive ${g.save}, a goal of their own ${g.own}${m.aim && g.own !== 'none' ? `: ${m.aim}` : ''}.` : '', ...(notes.length ? ['Remembers:', ...notes] : [])].filter(Boolean).join('\n');
+}
+
 /** How many people they think are alive who can't be, going by the number in the dream. */
 export const missing = (m: Mind, alive: number | null) => (alive === null ? 0 : Math.max(0, Object.keys(m.bonds).length + 1 - alive));
 
 /** How much of their morality the night before this day costs, at least and at most. */
-export const decay = (day: number): [number, number] => {
-  const n = [0, 0, 5, 8, 12, 17, 23, 30][Math.min(7, Math.max(0, day))];
+export const decay = (day: number, toll = 1): [number, number] => {
+  const n = [0, 0, 2, 3, 5, 7, 10, 13][Math.min(7, Math.max(0, day))] * toll;
   return [Math.round(n * 0.6), Math.round(n * 1.6)];
 };
+/** How hard the nights are on somebody: less on the hardened, and on those who know of a way out. */
+export const burden = (m: Mind, state: Pick<SocietyState, 'omens'>) => (1.5 - (m.cope ?? 50) / 100) * (hopeful(m, state) ? 0.4 : 1);
+/** What the night before this day takes from somebody's mind in the long run. */
+export const erosion = (day: number) => [0, 0, 5, 7, 10, 14, 19, 25][Math.min(7, Math.max(0, day))];
+/** Whether somebody knows of a way out that only has to be taken: the depths are open, or the plane has everything it needs. */
+export const hopeful = (m: Mind, state: Pick<SocietyState, 'omens'>) =>
+  state.omens.some((o) => o.what === 'grate' || o.what === 'engine') || !!m.inside?.startsWith('depths') || m.noticed.includes('built') || (!!m.wreck && m.wreck.missing.every((p) => m.wreck!.parts.includes(p)));
+/** What is left to hold somebody back. A worn-out mind lets go of it as well, whatever they still believe in. */
+export const reins = (m: Mind) => clamp(m.moral - (100 - m.deep) * 0.4, 0, 100);
 export const MORAL_GAIN = 6; // the most a day can give back
 
-const LEFT = 4; // about how many should be alive when the week is over
+const LEFT = 1; // what the pace aims for. Aiming lower than the four or so who should be left keeps things moving to the end
 /** How many people should die today to get there in time. */
 export const toll = (alive: number, day: number) => Math.max(0, alive - LEFT) / Math.max(1, 8 - day);
 
 const EASE = 0.6; // how much of what should make somebody like you gets through, before it wears off
 /** What a kind word or deed is really worth. The closer two people are already, the less it adds. */
-export const warmth = (now: number, gain: number) => gain * EASE * (1 - now / 140);
+export const warmth = (now: number, gain: number) => gain * EASE * (1 - Math.max(0, now) / 140);
 
-/** Moves a bar and lets the relationship follow it. Being liked takes time, and losing it doesn't. */
 /** How much of a crime somebody holds against whoever did it, from 1 (all of it) down to 0 (nothing, they respect it). */
 export const scornOf = (tolerance: number) => clamp((75 - tolerance) / 30, 0, 1);
 /** The most guilt that somebody like this ever holds against anybody. */
 export const heldAgainst = (tolerance: number, guilt: number) => Math.min(guilt, 20 + 80 * scornOf(tolerance));
 
+/** Moves a bar and lets the relationship follow it. Being liked takes time, and losing it doesn't. */
+/** Whoever is known, but is neither one of the others nor dead, is the player. This also works while a save is still loading. */
+export const playerIn = (s: SocietyState) => s.minds.flatMap((m) => Object.keys(m.bonds)).find((id) => !s.minds.some((m) => m.id === id) && !s.bodies.some((b) => b.id === id));
+
+/** Whoever wakes up in the player's group hating the player or its leader keeps that to themselves. They only leave at the campfire, or when they strike. */
+export function holdBack(s: SocietyState) {
+  const bosses = [playerIn(s), s.minds.find((m) => m.withPlayer === 'leads')?.id];
+  for (const m of bandOf(s.minds)) for (const id of bosses) {
+    const b = !m.mad && id ? m.bonds[id] : null;
+    if (b?.relation === 'hostile') Object.assign(b, { relation: 'neutral', aggression: Math.min(b.aggression, 75) });
+  }
+}
+
 export function nudge(b: Bond, change: Partial<Record<Bar, number>>) {
   for (const k of BARS) {
     const by = change[k] ?? 0;
-    b[k] = clamp(b[k] + (by > 0 && (k === 'trust' || k === 'attachment') ? warmth(b[k], by) : by), 0, 100);
+    b[k] = clamp(b[k] + (by > 0 && (k === 'trust' || k === 'attachment') ? warmth(b[k], by) : by), lowest(k), 100);
   }
   if ((b.aggression >= 85 && b.attachment < 60) || ((change.guilt ?? 0) > 0 && b.guilt >= 85 && b.attachment < 70)) b.relation = 'hostile';
   else if (b.relation === 'hostile') {
     if (b.guilt < 45 && b.aggression < 45 && b.trust > 50) b.relation = 'neutral';
   } else if (b.relation === 'neutral') {
     if (b.trust >= 65 && b.attachment >= 25) b.relation = 'friendly';
-  } else if (b.trust < 25) b.relation = 'neutral';
+  } else if (b.trust < 25 || b.attachment <= -25) b.relation = 'neutral';
 }
-
-/** Whether they would go somewhere with this person right now. Loners take more convincing. */
-/**
- * `hope` is what a way out of here adds, if whoever asks has one to offer. Then it is better to be with people than without
- * them, so distrust hardly counts anymore. What somebody has done still does. `others` is what they make of the rest of the group.
- */
-export function willing(real: Bond | undefined, independence: number | null = null, hope = 0, others = 0) {
-  if (!real || real.relation === 'hostile') return false;
-  const b = hope > 0 ? eased(real) : real;
-  const bonus = { ally: 30, friendly: 10, neutral: 0 }[real.relation];
-  return b.trust * 0.6 + b.attachment * 0.5 - b.guilt * 0.5 - b.aggression * 0.3 + bonus - Math.max(0, (independence ?? 0) - 60) * 0.3 + hope + others * (hope > 0 ? 0.4 : 1) >= 35;
-}
-
-/** How somebody looks at a person who can get them out of here. */
-export const eased = (b: Bond): Bond => ({ ...b, trust: Math.max(35, b.trust), aggression: b.aggression * 0.3 });
 
 export function remember(m: Mind, day: number, at: number, text: string, weight: number) {
   if (m.today.some((n) => n.text === text && at - n.at < 60)) return;
@@ -470,10 +515,10 @@ export function readStep(v: unknown, who: Who, clock: (v: unknown) => number | n
 export function readBond(v: unknown): Bond | null {
   // Claude writes these as short lists, saves as objects.
   const [relation, ...bars] = Array.isArray(v) ? v : isObj(v) ? [v.relation, ...BARS.map((b) => v[b])] : [];
-  const r = oneOf(relation, RELATIONS);
+  const r = relation === 'ally' ? 'friendly' : oneOf(relation, RELATIONS); // there used to be allies
   if (!r) return null;
   const base = stranger();
-  const [attachment, trust, guilt, aggression] = BARS.map((b, i) => num(bars[i], 0, 100, base[b]));
+  const [attachment, trust, guilt, aggression] = BARS.map((b, i) => num(bars[i], lowest(b), 100, base[b]));
   return { relation: r, attachment, trust, guilt, aggression };
 }
 
@@ -494,7 +539,7 @@ function readNodes(v: unknown, cast: string[], who: Who, player: string | null, 
   const names = new Set(nodes.map(([k]) => k));
   const scene = Object.create(null) as Record<string, EventNode>;
   for (const [k, n] of nodes) {
-    const drawn = list(n.drawn, 6).map(who).filter((id): id is string => !!id);
+    const drawn = list(n.drawn, CROWD).map(who).filter((id): id is string => !!id);
     scene[k] = {
       lines: list(n.lines, lines).flatMap((l) => {
         const [by, said] = Array.isArray(l) ? l : isObj(l) ? [l.who, l.says] : [];
@@ -504,9 +549,9 @@ function readNodes(v: unknown, cast: string[], who: Who, player: string | null, 
         return says && (id ? cast.includes(id) : by === null || by === undefined || by === '') ? [{ who: id, says }] : [];
       }),
       options: list(n.options, 5).filter(isObj).filter((o) => text(o.say, 200)).map((o) => ({ say: text(o.say, 200), to: typeof o.to === 'string' && names.has(o.to) ? o.to : null })),
-      then: list(n.then, 10).filter(isObj).flatMap((t): Result[] => {
+      then: list(n.then, CROWD * 2).filter(isObj).flatMap((t): Result[] => {
         const what = oneOf(t.do, allowed);
-        if (what === 'recall') return text(t.text, 160) && cast.length ? [{ do: what, who: cast[0], to: null, effect: {}, text: text(t.text, 160) }] : [];
+        if (what === 'recall') return text(t.text, 300) && cast.length ? [{ do: what, who: cast[0], to: null, effect: {}, text: text(t.text, 300) }] : [];
         const id = who(t.who);
         const to = who(t.to ?? t.by);
         if (!what || !id || id === to || (to && to !== player && !cast.includes(to) && what !== 'idea')) return [];
@@ -528,15 +573,15 @@ function readNodes(v: unknown, cast: string[], who: Who, player: string | null, 
   return { ...scene };
 }
 
-/** Gives the group's own scenes their time of day. They need some room between them, and nothing happens right after waking up. */
+/** Gives the day's scenes their time. They need some room between them, and nothing happens right after waking up. */
 export function schedule(events: GameEvent[]): GameEvent[] {
   let next = 540;
-  const at = new Map([...events.filter((e) => e.group)].sort((a, b) => a.from - b.from).map((e, i) => {
+  const at = new Map([...events].sort((a, b) => a.from - b.from).map((e, i) => {
     const from = Math.min(1350, Math.max(next, e.from || 600 + i * 240));
     next = from + 90;
     return [e, from];
   }));
-  return events.map((e) => (at.has(e) ? { ...e, from: at.get(e)! } : e));
+  return events.map((e) => ({ ...e, from: at.get(e)! }));
 }
 
 /** Null when there is nothing to play. */
@@ -554,29 +599,44 @@ export function readIntro(v: unknown, cast: string[], who: Who, player: string |
   return scene.start?.lines.length ? { memory: text(v.memory, 500), scene } : null;
 }
 
+const CROWD = 20; // the player's whole group and whoever they run into, which can be everybody
 /** Null when the scene can't be played. The player can be the target of a result, but never speaks or acts here. */
 export function readEvent(v: unknown, who: Who, clock: (v: unknown) => number | null, player: string | null, complain: Complain = () => {}): GameEvent | null {
   if (!isObj(v)) return null;
   const title = text(v.title, 80, 'An event') || 'An event';
   const bad = (why: string) => { complain(`the event "${title}" ${why}`); return null; };
-  const place = oneOf(v.place, EVENT_PLACES);
-  const group = v.group === true ? [] : Array.isArray(v.group) ? list(v.group, 12).map(who).filter((id): id is string => !!id) : null;
-  if (!place && !group) return bad('has no known place');
-  const named = list(v.cast, group ? 14 : 6);
+  const group = v.group === true ? [] : Array.isArray(v.group) ? list(v.group, CROWD).map(who).filter((id): id is string => !!id) : null;
+  const named = list(v.cast, group ? CROWD + 2 : 6);
   const cast = [...new Set(named.map(who).filter((id): id is string => !!id && id !== player))];
-  if ((!cast.length && !group) || cast.length > (group ? 12 : 5) || named.some((x) => !who(x))) return bad('has a cast that doesn\'t work');
+  if ((!cast.length && !group) || cast.length > (group ? CROWD : 5) || named.some((x) => !who(x))) return bad('has a cast that doesn\'t work');
   const scene = readNodes(v.scene, cast, who, player, RESULTS, group ? 40 : 24);
   if (!scene.start?.lines.length) return bad('has nothing at "start"');
-  const from = (group ? clock(v.at) : null) ?? clock(v.from) ?? 0;
-  const until = clock(v.until) ?? 1440;
-  return { title, memory: text(v.memory, 300), place: group ? null : place, from: group ? from : Math.min(from, until), until: !group && until > from ? until : 1440, cast, scene, ...(group ? { group } : {}), ...(!group && v.finds === true ? { finds: true } : {}) };
+  return { title, memory: text(v.memory, 300), from: clock(v.at) ?? clock(v.from) ?? 0, cast, scene, ...(group ? { group } : {}) };
 }
 
-export const readNotes = (v: unknown): LoreNote[] => list(v, 15).filter(isObj).flatMap((n) => {
+export const readNotes = (v: unknown): LoreNote[] => list(v, 26).filter(isObj).flatMap((n) => {
   const said = text(n.text, SPEECH);
   const at = (x: unknown) => (typeof x === 'number' ? num(x, -1e6, 1e6, 0) : null);
   return said ? [{ title: text(n.title, 100) || 'A note', text: said, place: oneOf(n.place, EVENT_PLACES), x: at(n.x), y: at(n.y), read: n.read === true, by: text(n.by, 80) || null, from: isObj(n.from) && at(n.from.x) !== null && at(n.from.y) !== null ? { x: at(n.from.x)!, y: at(n.from.y)! } : null }] : [];
 });
+
+const maybe = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? clamp(v, 0, 100) : null);
+/** Null unless all three are there. */
+export function readGoals(v: unknown): Goals | null {
+  if (!isObj(v)) return null;
+  const [survive, save, own] = [oneOf(v.survive, LEVELS), oneOf(v.save, LEVELS), oneOf(v.own, LEVELS)];
+  return survive && save && own ? { survive, save, own } : null;
+}
+const readView = (v: Raw): View => {
+  const base = unknown();
+  const at = (k: 'sharp' | 'skill' | 'good' | 'violent' | 'align') => num(v[k], 0, 100, base[k]);
+  return { sharp: at('sharp'), skill: at('skill'), good: at('good'), violent: at('violent'), align: at('align'), met: v.met === true };
+};
+/** How well what others want goes together with their own goal, by person. */
+export const readAlign = (v: unknown, who: Who): Record<string, number> => Object.fromEntries(entries(v, 30).flatMap(([k, n]) => {
+  const id = who(k);
+  return id && maybe(n) !== null ? [[id, Math.round(maybe(n)!)]] : [];
+}));
 
 export const readTaste = (v: unknown): WeaponId[] => [...new Set(list(v, 12).map((x) => oneOf(typeof x === 'string' ? x.toLowerCase() : x, [...ALL_WEAPONS, 'fists'] as const)).filter((x): x is WeaponId => !!x))];
 
@@ -594,7 +654,7 @@ const readSlots = (v: unknown): Slot[] => {
   const good = all.filter((s): s is Slot => !!s.id);
   return good.length === all.length && good.length ? good : [{ id: 'fists', ammo: 0 }];
 };
-const notes = (v: unknown): Note[] => list(v, 60).filter(isObj).map((n) => ({ day: num(n.day, 1, 999, 1), at: num(n.at, 0, 1440, 480), text: text(n.text, 1200), weight: num(n.weight, 0, 9, 1) })).filter((n) => n.text);
+const notes = (v: unknown): Note[] => list(v, 60).filter(isObj).map((n) => ({ day: num(n.day, 1, 999, 1), at: num(n.at, 0, 1440, 480), text: text(n.text, 2000), weight: num(n.weight, 0, 9, 1) })).filter((n) => n.text);
 const position = (v: unknown) => num(v, -1e6, 1e6, 0);
 const casesOf = (v: unknown, who: Who) => list(v, 60).filter(isObj).flatMap((c) => {
   const victim = who(c.victim);
@@ -607,7 +667,7 @@ export function readSociety(v: unknown, ids: string[], player: string | null = n
   if (!isObj(v) || !Array.isArray(v.minds)) return null;
   const who: Who = (x) => (typeof x === 'string' && ids.includes(x) ? x : null);
   const people = (x: unknown) => [...new Set(list(x, 60).map(who).filter((i): i is string => !!i))];
-  const ideas = (x: unknown) => list(x, 8).filter(isObj).flatMap((i): Idea[] => {
+  const ideas = (x: unknown) => list(x, 20).filter(isObj).flatMap((i): Idea[] => {
     const [goal, by] = [oneOf(i.goal, WISHES), people([i.who])[0]];
     return goal && by ? [{ who: by, goal, to: people([i.to])[0] ?? null, text: text(i.text, 200), backed: i.backed === true, count: num(i.count, 0, 99, 0), state: oneOf(i.state, ['open', 'done', 'broken'] as const) ?? 'open' }] : [];
   });
@@ -619,9 +679,12 @@ export function readSociety(v: unknown, ids: string[], player: string | null = n
     return [{
       id, x: position(m.x), y: position(m.y), inside: text(m.inside, 60) || null, hp: num(m.hp, 1, 100, 100),
       food: num(m.food, 0, 100, 100), water: num(m.water, 0, 100, 100), mind: num(m.mind, 0, 100, 100), temp: num(m.temp, -100, 100, 0),
+      deep: num(m.deep, 0, 100, 100), cope: maybe(m.cope), image: maybe(m.image),
       moral: num(m.moral, 0, 100, 60), dusk: num(m.dusk, 0, 100, 60), gained: num(m.gained, 0, 100, 0), charm: Array.isArray(m.charm) ? [num(m.charm[0], 0, 9999, 0), num(m.charm[1], 0, 100, 0)] : [0, 0], taste: readTaste(m.taste), foods: Math.round(num(m.foods, 0, 99, 0)), drinks: Math.round(num(m.drinks, 0, 9, 0)), cures: Math.round(num(m.cures, 0, 9, 0)), medkits: Math.round(num(m.medkits, 0, 9, 0)), infected: typeof m.infected === 'number' ? num(m.infected, 1, 999, 200) : null, slots: readSlots(m.slots),
       independence: typeof m.independence === 'number' ? num(m.independence, 0, 100, 50) : null,
       tolerance: typeof m.tolerance === 'number' ? num(m.tolerance, 0, 100, 30) : null,
+      mixes: maybe(m.mixes), nerve: maybe(m.nerve), patience: maybe(m.patience), goals: readGoals(m.goals), aim: text(m.aim, 400),
+      views: Object.fromEntries(entries(m.views, 30).flatMap(([k, x]) => (who(k) && isObj(x) ? [[k, readView(x)]] : []))),
       review: list(m.review, 8).filter(isObj).map((x) => ({ what: text(x.what, 200), how: text(x.how, 200), dark: x.dark === true })).filter((x) => x.what),
       unfazed: m.unfazed === true, judged: m.judged === true,
       curiosity: num(m.curiosity, 0, 100, 50), asked: m.asked === true, iq: num(m.iq, IQ[0], IQ[1], 100), rated: m.rated === true, set: m.set === true, scenes: readScenes(m.scenes),
@@ -631,10 +694,10 @@ export function readSociety(v: unknown, ids: string[], player: string | null = n
       dead: people(m.dead), cases: casesOf(m.cases, who),
       when: Object.fromEntries(entries(m.when, 30).flatMap(([k, w]) => (who(k) && isObj(w) ? [[k, { at: num(w.at, 0, 1e7, 0), sure: num(w.sure, 1, 4, 1) }]] : []))),
       seen: Object.fromEntries(entries(m.seen, 30).flatMap(([k, s]) => (who(k) && isObj(s) ? [[k, { x: position(s.x), y: position(s.y), t: num(s.t, 0, 1e7, 0), ...(typeof s.with === 'number' ? { with: num(s.with, 0, 1e7, 0) } : {}) }]] : []))),
-      lost: Object.fromEntries(entries(m.lost, 30).flatMap(([k, l]) => (who(k) && isObj(l) ? [[k, { relation: oneOf(l.relation, RELATIONS) ?? 'neutral', attachment: num(l.attachment, 0, 100, 0), ...(typeof l.with === 'number' ? { with: num(l.with, 0, 1e7, 0) } : {}) }]] : []))),
+      lost: Object.fromEntries(entries(m.lost, 30).flatMap(([k, l]) => (who(k) && isObj(l) ? [[k, { relation: l.relation === 'ally' ? 'friendly' : oneOf(l.relation, RELATIONS) ?? 'neutral', attachment: num(l.attachment, lowest('attachment'), 100, 0), ...(typeof l.with === 'number' ? { with: num(l.with, 0, 1e7, 0) } : {}) }]] : []))),
       noticed: list(m.noticed, 300).map((n) => text(n, 300)), stains: people(m.stains), plan, step: Math.round(num(m.step, 0, 99, 0)),
       talk: readTalk(m.talk) ?? { start: { says: '\u2026', options: [] } }, answers: readAnswers(m.answers, who), lines: readLines(m.lines),
-      musings: readMusings(m.musings), met: list(m.met, 20).map((x) => text(x, 40)).filter(Boolean), shaken: text(m.shaken, 40) || null, today: notes(m.today), past: notes(m.past),
+      haunt: readHaunt(m.haunt), relief: text(m.relief, 400), musings: readMusings(m.musings), met: list(m.met, 20).map((x) => text(x, 40)).filter(Boolean), shaken: text(m.shaken, 40) || null, today: notes(m.today), past: notes(m.past),
       withPlayer: oneOf(m.withPlayer, ['follows', 'leads'] as const), party: who(m.party), planned: num(m.planned, 0, 999, 0), holder: who(m.holder), wreck: readWreck(m.wreck),
     }];
   });
@@ -642,17 +705,20 @@ export function readSociety(v: unknown, ids: string[], player: string | null = n
     minds: minds.filter((m, i) => minds.findIndex((o) => o.id === m.id) === i),
     bodies: list(v.bodies, 20).filter(isObj).flatMap((b) => {
       const id = who(b.id);
-      return id ? [{ id, by: who(b.by), weapon: oneOf(b.weapon, [...ALL_WEAPONS, 'fists'] as const), x: position(b.x), y: position(b.y), zone: text(b.zone, 60) || 'over', day: num(b.day, 1, 999, 1), at: num(b.at, 0, 1440, 480), found: people(b.found), examined: people(b.examined), bones: b.bones === true, own: b.own === true, cause: oneOf(b.cause, FATES), misled: people(b.misled), crews: list(b.crews, 30).map(people), saw: people(b.saw),
+      return id ? [{ id, by: who(b.by), weapon: oneOf(b.weapon, [...ALL_WEAPONS, 'fists'] as const), x: position(b.x), y: position(b.y), zone: text(b.zone, 60) || 'over', day: num(b.day, 1, 999, 1), at: num(b.at, 0, 1440, 480), found: people(b.found), examined: people(b.examined), bones: b.bones === true, own: b.own === true, cause: oneOf(b.cause, FATES), misled: people(b.misled), crews: list(b.crews, 30).map(people), saw: people(b.saw), ...(b.marked === true ? { marked: true } : {}),
         places: Object.fromEntries(entries(b.places, 30).flatMap(([k, p]) => (who(k) && text(p, 60) ? [[k, text(p, 60)]] : []))) }] : [];
     }),
     stains: people(v.stains), cases: casesOf(v.cases, who), key: who(v.key), tower: v.tower === true, ask: v.ask !== false,
     events: schedule(list(v.events, 12).map((e) => readEvent(e, who, minutes, player)).filter((e): e is GameEvent => !!e)),
     eventsDay: num(v.eventsDay, 0, 999, 0), told: list(v.told, 80).map((x) => text(x, 400)).filter(Boolean), alive: typeof v.alive === 'number' ? Math.round(num(v.alive, 0, 20, 0)) : null,
-    notes: list(v.notes, 80).flatMap((n) => readNotes([n])), lore: v.lore === true, log: readLog(v.log),
+    notes: list(v.notes, 200).flatMap((n) => readNotes([n])), lore: v.lore === true, log: readLog(v.log),
     known: people(v.known), ideas: ideas(v.ideas), agreed: text(v.agreed, 300) || null,
     last: isObj(v.last) ? { agreed: text(v.last.agreed, 300) || null, ideas: ideas(v.last.ideas) } : { agreed: null, ideas: [] },
-    efforts: list(v.efforts, 60).filter(isObj).flatMap((e): Effort[] => { const goal = oneOf(e.goal, WISHES); return goal && text(e.text, 200) ? [{ day: num(e.day, 1, 999, 1), goal, text: text(e.text, 200), times: num(e.times, 1, 99, 1) }] : []; }),
+    efforts: list(v.efforts, 60).filter(isObj).flatMap((e): Effort[] => { const goal = oneOf(e.goal, WISHES); return goal && text(e.text, 400) ? [{ day: num(e.day, 1, 999, 1), goal, text: text(e.text, 400), times: num(e.times, 1, 99, 1) }] : []; }),
     heard: list(v.heard, 150).filter(isObj).flatMap((x): Heard[] => { const by = who(x.by); return by && text(x.text, 500) ? [{ day: num(x.day, 1, 999, 1), by, text: text(x.text, 500), about: text(x.about, 60) || null }] : []; }),
+    asked: list(v.asked, 90).filter(isObj).flatMap((x): Asked[] => { const [of, victim, q] = [who(x.of), who(x.victim), oneOf(x.q, QUESTIONS)]; return of && victim && q ? [{ day: num(x.day, 1, 999, 1), of, victim, q, says: text(x.says, 400), near: Array.isArray(x.near) ? list(x.near, 40).flatMap((n) => who(n) ?? []) : null }] : []; }),
+    refused: list(v.refused, 60).filter(isObj).flatMap((x): Refusal[] => { const [of, by] = [who(x.of), who(x.by)]; return of && by ? [{ day: num(x.day, 1, 999, 1), of, by, about: who(x.about) ?? null, says: text(x.says, 400), near: Array.isArray(x.near) ? list(x.near, 40).flatMap((n) => who(n) ?? []) : null }] : []; }),
+    crow: readCrow(v.crow, ids), away: people(v.away), gone: Object.fromEntries(entries(v.gone, 30).flatMap(([k, x]) => (who(k) && text(x, 4000) ? [[k, text(x, 4000)]] : []))),
     camp: typeof v.camp === 'number' ? num(v.camp, 1, 999, 1) : null,
     omens: list(v.omens, 6).filter(isObj).flatMap((o) => { const what = oneOf(o.what, OMENS); return what ? [{ what, day: num(o.day, 1, 999, 1), at: num(o.at, 0, 1440, 480) }] : []; }),
   };

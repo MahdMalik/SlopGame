@@ -8,7 +8,7 @@ import type { Overworld } from './overworld.ts';
 import { inBlob } from './zone.ts';
 import type { Solid, Walk, Zone } from './zone.ts';
 
-export const isOverworld = (z: Zone): z is Overworld => z.id === 'over';
+const isOverworld = (z: Zone): z is Overworld => z.id === 'over';
 
 /** How deep a circle at p is inside something solid. Positive means overlapping. */
 function overlap(s: Solid, x: number, y: number, r: number) {
@@ -143,11 +143,11 @@ export class ZoneEnv implements Env {
     for (let i = 0; i < 3; i++) this.zone.solids.each(near, (s) => pushOut(s, f));
     if (this.zone.walk && this.room(f.x, f.y) < RADIUS) this.intoWalk(f);
     if (this.over && f.team !== 0 && !f.fixed && !f.unbound) {
-      // Nothing living follows you out of the map, and nothing wants to go into the white.
+      // Nothing living follows you out of the map, and no creature wants to go into the white.
       const { hexes } = this.over;
       const barred = (x: number, y: number) => {
         const hex = hexes.at(x, y);
-        return !hex || (hex.biome === 'white' && hexes.at(px, py)?.biome !== 'white');
+        return !hex || (hex.biome === 'white' && f.species !== 'contestant' && hexes.at(px, py)?.biome !== 'white');
       };
       if (barred(f.x, f.y)) {
         // Slide along the border if one direction still works.

@@ -7,6 +7,7 @@ import type { SavedCharacter } from '../data/types.ts';
 import { button, h, show } from './dom.ts';
 import { exportButton, importButton } from './files.ts';
 import { personForm } from './person.ts';
+import { dynamicsView, statsForm } from './stats.ts';
 
 export const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
 
@@ -36,6 +37,7 @@ export async function charactersView(back: () => void, leave = 'Back') {
         for (const c of more) await put('characters', c);
         await again();
       }),
+      all.length > 1 && button('Character dynamics', () => void dynamicsView(again)),
       ...importButton('character', again))));
   window.scrollTo(0, 0);
 }
@@ -49,9 +51,16 @@ function editCharacter(original: SavedCharacter, back: () => void) {
     error.textContent = c.name.trim() ? '' : 'Give the character a name.';
     if (error.textContent) return;
     const changed = c.name.trim() !== original.name.trim() || c.description.trim() !== original.description.trim();
-    if (c.writing && changed && !window.confirm(`Claude wrote for ${original.name} before you changed them. Keep using it?\n\nOK keeps it. Cancel lets Claude write it anew in the next game.`)) delete c.writing;
+    if (c.writing && changed && !window.confirm(`Claude wrote for ${original.name} before you changed them. Keep using it?\n\nOK keeps it. Cancel lets Claude write it anew in the next game, and what the others think of them.`)) delete c.writing;
     try {
       await put('characters', c);
+      // Whoever starts over is somebody new to the others as well.
+      if (original.writing && !c.writing) {
+        for (const o of await list('characters')) if (o.writing?.thinks?.[c.id]) {
+          delete o.writing.thinks[c.id];
+          await put('characters', o);
+        }
+      }
       for (const k of refresh(await list('configs'), c)) await put('configs', k);
       back();
     } catch (e) {
@@ -62,7 +71,11 @@ function editCharacter(original: SavedCharacter, back: () => void) {
   const drawWritten = () => {
     written.replaceChildren(h('h2', {}, 'Written by Claude'), h('p', { class: 'dim' }, c.writing
       ? 'How they talk, fight and break is kept, so new games don\'t have to ask Claude for it.' : 'Nothing yet. The first game they are in asks Claude, and keeps the answer here.'));
-    if (c.writing) written.append(button('Forget it, and write anew next time', () => { delete c.writing; dirty = true; drawWritten(); }));
+    if (known) written.append(h('p', { class: 'dim' }, 'If Claude got something wrong, correct it here. Whatever isn\'t set yet is asked for before their next new game.'), statsForm(c.writing, () => { dirty = true; }));
+    written.append(button(`What they and others think of each other`, () => {
+      if (!dirty || window.confirm('Discard your changes to this character?')) void dynamicsView(back, c.id);
+    }));
+    if (c.writing) written.append(button('Forget it all, and write anew next time', () => { delete c.writing; dirty = true; drawWritten(); }));
   };
   drawWritten();
   show(h('main', { class: 'page big' }, h('h1', {}, known ? original.name : 'New character'),

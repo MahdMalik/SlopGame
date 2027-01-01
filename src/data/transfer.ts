@@ -18,7 +18,7 @@ import { DAY_END, MAX_DAY, MAX_CONTESTANTS, SPECTATOR, MAX_OTHERS, MAX_STUFF, OL
 import type { Character, Config, Outsider, Role, Save, SavedCharacter, Snapshot, Story } from './types.ts';
 
 export type Kind = 'config' | 'save' | 'character';
-export type ItemOf<K extends Kind> = K extends 'config' ? Config : K extends 'save' ? Save : SavedCharacter;
+type ItemOf<K extends Kind> = K extends 'config' ? Config : K extends 'save' ? Save : SavedCharacter;
 
 const APP = 'slopgame';
 const VERSION = 4; // 1 had no world, fists or music; 2 had no survival or endgame; 3 had no thinking contestants
@@ -137,14 +137,16 @@ function story(v: unknown): Story {
   const place = (p: Raw) => ({ x: at(p.x), y: at(p.y), zone: name(p.zone, 60, ENDGAME) });
   const parts = (x: unknown) => PART_IDS.filter((p) => Array.isArray(x) && x.includes(p));
   const mark = o.marked == null ? null : obj(o.marked, ENDGAME);
+  const last = o.scene == null ? null : obj(o.scene, ENDGAME);
   const plane = o.plane === undefined ? null : obj(o.plane, ENDGAME);
   return {
-    studied: o.studied === true, crowned: o.crowned === true, carrying: parts(o.carrying),
+    entered: o.entered === true, studied: o.studied === true, crowned: o.crowned === true, carrying: parts(o.carrying),
     beacon: typeof o.beacon === 'string' ? str(o.beacon, 100, ENDGAME) : null,
     marked: mark && { id: name(mark.id, 60, ENDGAME), kind: (Object.keys(KINDS) as EnemyKind[]).find((k) => k === mark.kind) ?? fail(ENDGAME), x: at(mark.x), y: at(mark.y) },
     plane: plane ? { parts: parts(plane.parts), work: num(plane.work, 0, 1, ENDGAME), state: (['broken', 'ready', 'gone'] as const).find((s) => s === plane.state) ?? 'broken', seen: plane.seen === true } : freshStory().plane,
     stuff: list(o.stuff, MAX_STUFF).map((p) => ({ ...place(p), item: LOOT.find((i) => i === p.item) ?? fail(ENDGAME) })),
     laid: list(o.laid, 200).map((p) => ({ ...place(p), kind: p.kind === 'mine' ? 'mine' as const : 'beartrap' as const, owner: typeof p.owner === 'string' ? str(p.owner, 100, ENDGAME) : null })),
+    scene: last && { kind: last.kind === 'plane' ? 'plane' : 'abyss', day: num(last.day, 1, 999, ENDGAME), text: str(last.text, 200000, ENDGAME) },
     fallen: ids(o.fallen, MAX_CONTESTANTS), gate: o.gate === true, hasKey: o.hasKey === true, ship: o.ship === true,
     keyAt: key && { x: at(key.x), y: at(key.y), zone: name(key.zone, 60, ENDGAME) },
     opened: o.opened === null ? null : (['few', 'late', 'laser'] as const).find((x) => x === o.opened) ?? fail(ENDGAME),
@@ -166,7 +168,7 @@ function snapshot(v: unknown, people: string[], player: string): Snapshot | null
     day: Math.floor(num(s.day, 1, MAX_DAY, 'the day is wrong')), minutes: num(s.minutes, 0, DAY_END, 'the time is wrong'),
     zone, taken: ids(s.taken), killed: ids(s.killed),
     visited: (s.visited === undefined ? [] : arr(s.visited, MAX_BIOMES, 'the map is wrong')).map((x) => Math.floor(num(x, 0, MAX_BIOMES, 'the map is wrong'))),
-    player: { x: at(p.x), y: at(p.y), hp: num(p.hp, 1, 100, 'the health is wrong'), slots, slot: Math.floor(num(p.slot, 0, 20, 'the weapon slot is wrong')),
+    player: { x: at(p.x), y: at(p.y), hp: Math.max(1, num(p.hp, 0, 100, 'the health is wrong')), slots, slot: Math.floor(num(p.slot, 0, 20, 'the weapon slot is wrong')),
       infected: p.infected == null ? null : num(p.infected, 0, INFECTION_TIME, 'the infection is wrong'),
       cures: p.cures === undefined ? 0 : Math.floor(num(p.cures, 0, 999, 'the cures are wrong')),
       ...(p.medkits === undefined ? {} : { medkits: Math.floor(num(p.medkits, 0, 999, 'the medkits are wrong')) }) },

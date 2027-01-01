@@ -1,6 +1,7 @@
 // Characters, configs and saves live in this browser's IndexedDB (localStorage is too small for 25 portraits).
 import { defaultWorld, halve } from '../world/biomes.ts';
-import type { Config, Save, SavedCharacter } from './types.ts';
+import { upgraded } from '../minds/stats.ts';
+import type { Character, Config, Save, SavedCharacter } from './types.ts';
 
 /** Music is stored once and shared by every config and save that uses it. */
 interface Song { id: string; blob: Blob }
@@ -38,6 +39,8 @@ async function run<T>(store: keyof Stores | 'songs', mode: IDBTransactionMode, f
 
 export async function list<K extends keyof Stores>(store: K): Promise<Stores[K][]> {
   const all = await run<Stores[K][]>(store, 'readonly', (s) => s.getAll());
+  const people: Character[] = store === 'characters' ? all as SavedCharacter[] : (all as (Config | Save)[]).flatMap((x) => ('config' in x ? x.config : x).contestants);
+  for (const c of people) if (c.writing) c.writing = upgraded(c.writing);
   // Configs from before there was a world get the normal one.
   if (store !== 'characters') for (const x of all as (Config | Save)[]) ('config' in x ? x.config : x).world ??= defaultWorld();
   if (store === 'configs') for (const c of all as Config[]) halve(c.world);

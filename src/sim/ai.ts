@@ -1,10 +1,10 @@
 // Enemy AI. Each enemy has a Brain with its own playstyle and its own Memory of the player.
 // Memory only fills from things that enemy saw, so a fresh enemy knows nothing.
 // The Squad hands out attack turns and flanking positions. It never shares memories.
-import { BLASTS, BOW, GUNS, MELEE, THROW, isGun, isMelee } from './weapons.ts';
+import { BLASTS, BOW, GUNS, MELEE, THROW, isGun, isMelee, windupOf } from './weapons.ts';
 import type { AttackKind, WeaponId } from './weapons.ts';
 import { angleTo, clamp, dist, pointSegDist, wrap } from './geometry.ts';
-import { RADIUS, attackOf, idleIntent, phaseOf, weaponOf } from './world.ts';
+import { RADIUS, attackOf, idleIntent, isTold, phaseOf, weaponOf } from './world.ts';
 import type { Fighter, Intent, SimEvent, World } from './world.ts';
 import type { Vec } from './geometry.ts';
 
@@ -13,7 +13,7 @@ export const AGGRO = 430;
 /** ...and give up the moment you are farther away than this. A little wider, so they don't flicker at the edge. */
 export const LEASH = 560;
 
-export interface Style {
+interface Style {
   aggression: number; // how quickly it attacks again
   block: number;
   parry: number;
@@ -24,7 +24,7 @@ export interface Style {
   punish: number; // how reliably it jumps on a mistake
 }
 
-export const STYLES = {
+const STYLES = {
   aggressive: { aggression: 1, block: 0.25, parry: 0.1, roll: 0.2, feint: 0.1, circle: 0.1, patience: 0, punish: 0.7 },
   punisher: { aggression: 0.3, block: 0.3, parry: 0.15, roll: 0.35, feint: 0.15, circle: 0.3, patience: 0.8, punish: 1 },
   turtle: { aggression: 0.3, block: 1, parry: 0.15, roll: 0.05, feint: 0, circle: 0.1, patience: 0.5, punish: 0.6 },
@@ -74,21 +74,6 @@ export class Memory {
     return clamp((share - chance) / (1 - chance), 0, 1) * (total / (total + 2));
   }
 
-  /** The strongest habit, for the debug label. */
-  summary(): string {
-    let best = '';
-    let top = 0.3;
-    for (const g of ['response', 'attack'] as const) {
-      for (const k of GROUPS[g]) {
-        const v = this.habit(g, k as never);
-        if (v > top && k !== 'none') {
-          top = v;
-          best = g === 'response' ? `you ${k}` : `you use ${k}`;
-        }
-      }
-    }
-    return best;
-  }
 }
 
 const REACH_PAD = RADIUS - 6;
@@ -389,6 +374,9 @@ export class Brain {
         // Step into the swing, since you are stepping out of it.
         out.mx = Math.cos(toP);
         out.my = Math.sin(toP);
+      } else if (isTold(m) && phaseOf(m) === 'windup' && d > 50) {
+        out.mx = Math.cos(toP); // you have time to step away, so it keeps coming
+        out.my = Math.sin(toP);
       }
       return out;
     }
@@ -453,7 +441,7 @@ export class Brain {
     if (!isMelee(w) || this.kited < 0.3) return true;
     const a = MELEE[w][kind];
     const closing = this.leaving(p, angleTo(this.me, p)) - this.me.speed * 0.35;
-    return d + closing * (a.windup + a.active * 0.5) < reachOf(w, kind);
+    return d + closing * (windupOf(w, kind, !!p.assist, this.me.rollCd > 0) + a.active * 0.5) < reachOf(w, kind);
   }
 
   /** Straight at you, arms out. If you keep backing away, it waits out of reach and then lurches, too set on you to flinch. */
@@ -680,7 +668,7 @@ export class Brain {
       // A little to one side, so a straight stab misses.
       out.roll = Math.atan2(p.y + p.vy * 0.2 - m.y, p.x + p.vx * 0.2 - m.x) + this.spin * clamp(28 / d, 0, 0.4);
       this.lungeUntil = now + 0.65;
-      if (this.beast) this.pounceUntil = now + 0.55;
+      if (this.beast) this.pounceUntil = now + 0.85;
       this.stalled = 0;
       this.lastPlan = 'dash in';
       return out;
@@ -715,7 +703,8 @@ export class Brain {
     let lead = 0;
     if (feint === false && p.state !== 'stun') {
       const speed = Math.hypot(p.vx, p.vy);
-      const windup = MELEE[weaponOf(m) as 'sword']?.[kind].windup ?? 0;
+      const w = weaponOf(m);
+      const windup = isMelee(w) ? windupOf(w, kind, !!p.assist, m.rollCd > 0) : 0;
       if (speed > 20) {
         lead = wrap(Math.atan2(p.y + p.vy * windup * 0.6 - m.y, p.x + p.vx * windup * 0.6 - m.x) - out.aim);
       } else lead = 0.25 * (mem.habit('rollDir', 'right') - mem.habit('rollDir', 'left'));
@@ -906,6 +895,57 @@ export class Squad {
     const behind = Math.abs(wrap(angleTo(p, b.me) - p.facing)) > 1.7;
     return b.style.aggression - b.style.patience * 0.4 + (behind && busy ? 1.5 : 0) - dist(b.me, p) / 250 + (b === this.front ? 0.3 : 0);
   }
+}
+
+/** A place that kills whoever stands in it, either always (`left` is 0) or in so many seconds. */
+export interface Peril extends Vec { r: number; left: number }
+/** How far they stay away from the edge of one. Less for a hole, which is already there, so that they fit between two of them. */
+const berth = (p: Peril, tight = false) => (tight ? 3 : p.left > 0 ? RADIUS + 14 : 24);
+const TURNS = [0, 0.2, -0.2, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2, 1.6, -1.6, 2, -2];
+
+/** Out of the way of whatever is about to hit the ground, and around the holes it leaves. Comes before everything else they do. */
+export function shun(world: World, f: Fighter, i: Intent, perils: Peril[], pace: number): Intent {
+  const near = perils.filter((p) => dist(p, f) < p.r + 420);
+  if (!near.length) return i;
+  const pits = near.filter((p) => p.left <= 0);
+  const at = (a: number, d: number) => ({ x: f.x + Math.cos(a) * d, y: f.y + Math.sin(a) * d });
+  const hit = (q: Vec, all: Peril[], tight = false) => all.some((p) => dist(p, q) < p.r + berth(p, tight));
+  /** Whether they can go that far without falling into something on the way. Where they stand right now doesn't count. */
+  const open = (a: number, d: number, all = pits, tight = false) => {
+    for (let k = 20; k < d + 20; k += 20) {
+      const q = at(a, Math.min(k, d));
+      if (all.some((p) => dist(p, q) < p.r + berth(p, tight) && dist(p, q) < dist(p, f))) return false;
+    }
+    return true;
+  };
+  const clear = (a: number, d: number) => !world.env || world.env.clear(f, at(a, d));
+  if (hit(f, near)) {
+    let best: { a: number; d: number; cost: number } | null = null;
+    // Between two craters there may only be room for a narrow way out, and whoever leans on a wall has no clear way anywhere.
+    for (let k = 0; k < (best ? 24 : 48); k++) {
+      const tight = k >= 24;
+      const a = (k / 24) * Math.PI * 2;
+      for (let d = 15; d <= 300; d += 15) {
+        if (hit(at(a, d), near, tight)) continue;
+        // Whoever is running already keeps going that way if it makes little difference.
+        const cost = d - (f.vx * Math.cos(a) + f.vy * Math.sin(a)) * 0.12;
+        if ((!best || cost < best.cost) && open(a, d, pits, tight) && (tight || clear(a, d))) best = { a, d, cost };
+        break;
+      }
+    }
+    if (best) {
+      const { a, d } = best;
+      f.speed = Math.max(f.speed, pace);
+      const dash = f.rollCd <= 0 && f.state === 'idle' && d > 45 && open(a, 160) && clear(a, 160) && !hit(at(a, 160), near);
+      return Object.assign(i, { mx: Math.cos(a), my: Math.sin(a), attack: null, hold: false, block: false, roll: dash ? a : null });
+    }
+  }
+  if (i.roll !== null && !open(i.roll, 165, near)) i.roll = null;
+  const go = Math.hypot(i.mx, i.my);
+  if (go < 0.05) return i;
+  const a = Math.atan2(i.my, i.mx);
+  const way = TURNS.map((t) => a + t).find((q) => open(q, 45, near));
+  return Object.assign(i, way === a ? {} : way === undefined ? { mx: 0, my: 0 } : { mx: Math.cos(way) * go, my: Math.sin(way) * go });
 }
 
 /** Whoever threw a grenade stays out of its reach until it has gone off, whatever else they were about to do. */

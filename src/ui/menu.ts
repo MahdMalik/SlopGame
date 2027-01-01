@@ -114,13 +114,21 @@ function pickPlayer(config: Config) {
   const items = h('input', { type: 'checkbox', checked: true, disabled: true });
   const spawner = h('input', { type: 'checkbox', disabled: true });
   const cheats = h('input', { type: 'checkbox', onchange: () => { items.disabled = spawner.disabled = !cheats.checked; } });
+  let begun = false; // a double click must not start two games
   const begin = async (playerId: string) => {
+    if (begun) return;
+    begun = true;
     const save: Save = {
       id: newId(), name: name.value.trim() || config.name, config: { ...structuredClone(config), contestants: withWritings(config.contestants, await list('characters')) }, playerId,
       seed: Math.floor(Math.random() * 2 ** 31), seenIntro: false, now: null, dayStart: null,
       cheats: cheats.checked, startItems: cheats.checked && items.checked, spawner: cheats.checked && spawner.checked, updatedAt: 0,
     };
-    await put('saves', save);
+    try {
+      await put('saves', save);
+    } catch (e) {
+      begun = false;
+      return window.alert(`Couldn't save: ${(e as Error)?.message ?? 'storage failed'}`);
+    }
     startGame(save);
   };
   page('Who are you?',

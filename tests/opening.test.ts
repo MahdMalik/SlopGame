@@ -5,7 +5,9 @@ import { fromFile, toFile } from '../src/data/transfer.ts';
 import { SPECTATOR, newCharacter, newConfig, newOutsider } from '../src/data/types.ts';
 import type { Config, Save, SavedCharacter } from '../src/data/types.ts';
 import { openingLength, plainOpening, readOpening } from '../src/minds/opening.ts';
-import { readSetup, writeLetter, writeSetup } from '../src/minds/letter.ts';
+import { applySetup, readSetup, writeLetter, writeSetup } from '../src/minds/letter.ts';
+import type { Writing } from '../src/minds/letter.ts';
+import { VERSION } from '../src/minds/stats.ts';
 import { freshSociety } from '../src/minds/society.ts';
 
 const person = (name: string): SavedCharacter => ({ ...newCharacter(), name, description: `${name} likes tea.`, updatedAt: 1 });
@@ -65,10 +67,28 @@ test('what Claude wrote stays with a character for the next game', () => {
   const w = next.contestants[1].writing!;
   const some = writeSetup(society(next, me), next, me, undefined, [], true, { [jonas]: w });
   assert.match(some, /exactly these characters: c3\./);
-  assert.match(some, /WHO IS WRITTEN ALREADY[^]*c2 Jonas[^]*What is THAT/);
-  const rest = writeSetup(society(next, me), next, me, undefined, ['forest'], true, { [jonas]: w, [ivy]: w });
+  assert.match(some, /WHO NEEDS A FEW MORE NUMBERS[^]*c2 Jonas[^]*What is THAT[^]*MISSING: [^\n]*"nerve"[^\n]*"thinks" about c1, c3/);
+  assert.doesNotMatch(some, /MISSING: [^\n]*"(iq|morality)"/, 'what is there already stays');
+  const thought = { trust: 45, attachment: 0, sharp: 50, skill: 50, good: 50, violent: 50, align: 50 };
+  const whole = (others: string[]): Writing => ({ ...w, version: VERSION, curiosity: 1, independence: 1, tolerance: 1, mixes: 1, nerve: 1, patience: 1, cope: 1, unfazed: false, breaks: 'run', seat: 'beg', goals: { survive: 'major', save: 'none', own: 'none' }, aim: '', thinks: Object.fromEntries(others.map((id) => [id, thought])) });
+  const known = { [jonas]: whole([me, ivy]), [ivy]: whole([me, jonas]) };
+  assert.match(writeSetup(society(next, me), next, me, undefined, [], true, { [jonas]: known[jonas] }), /WHO IS WRITTEN ALREADY[^]*c2 Jonas[^]*What is THAT/);
+  const rest = writeSetup(society(next, me), next, me, undefined, ['forest'], true, known);
   assert.match(rest, /THE OPENING SCENE[^]*c2, c3 are done already/);
   assert.doesNotMatch(rest, /"characters":|"curiosity"|WHEN SOMEBODY'S MIND|undefined|false/);
+  // Whoever only lacks something gets just that, in the game and in the collection.
+  const patch = JSON.stringify({ setup: true, characters: { c2: { nerve: 77, mixes: 5, patience: 6, iq: 60, goals: { survive: 'major', save: 'none', own: 'minor' }, aim: 'Find tea.', thinks: { c1: [45, 0, 50, 50, 55, 35, 50], c3: [80, 60, 70, 50, 55, 35, 90] } } } });
+  const state = society(next, me);
+  const more = readSetup(patch, state, next, me, { [jonas]: w });
+  assert.deepEqual([more.people[jonas].nerve, more.people[jonas].iq, more.people[jonas].lines.creature], [77, 120, 'What is THAT?']);
+  const corrected = { ...kept, writing: { ...kept.writing!, moral: 12 } }; // changed by hand while the game was open
+  const [later] = remember(more.people, next.contestants, [corrected], false);
+  assert.deepEqual([later.writing!.moral, later.writing!.nerve, later.writing!.thinks[ivy].align, later.writing!.full], [12, 77, 90, true]);
+  assert.deepEqual(fromFile('character', toFile('character', later)).writing!.thinks, later.writing!.thinks);
+  applySetup(state, more);
+  const m = state.minds.find((x) => x.id === jonas)!;
+  assert.deepEqual([m.nerve, m.aim, m.bonds[ivy].trust, m.bonds[ivy].relation, m.views[ivy].align], [77, 'Find tea.', 80, 'friendly', 90]);
+
   const only = readSetup(JSON.stringify({ setup: true, notes: [{ title: 'N', text: 'Rain.', place: 'forest' }] }), society(next, me), next, me);
   assert.deepEqual([Object.keys(only.people), only.notes.length], [[], 1]);
 

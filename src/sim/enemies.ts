@@ -30,19 +30,21 @@ export const KINDS: Record<EnemyKind, Kind> = {
   direwolf: { name: 'tundra wolf', hp: 90, speed: 312, power: 1.8, weapons: ['fists'], styles: ['hunter'], pockets: [0.4, { jerky: 1 }] },
   knight: { name: 'knight', hp: 165, speed: 150, power: 1.15, weapons: ['sword', 'sword', 'spear', 'spear', 'dagger'], styles: ['turtle', 'duelist', 'punisher', 'aggressive'], pockets: [0.35, { medkit: 2, bread: 2, beartrap: 1 }] },
   octopus: { name: 'octopus', hp: 100, speed: 128, weapons: ['tentacle'], styles: ['grabber'], pockets: [0.3, { cure: 1, soda: 1, mine: 1 }] },
+  crow: { name: 'Crow Mauler', hp: 460, speed: 262, power: 1.15, weapons: ['thorn'], styles: ['aggressive', 'duelist', 'trickster'] },
   antlion: { name: 'ant lion', hp: 60, speed: 0, weapons: ['fists'], styles: ['shambler'] },
   // Other people in the battle royale. The society decides what they do.
   contestant: { name: 'contestant', hp: 100, speed: 235, weapons: ['fists'], styles: STYLE_NAMES },
   mastermind: { name: 'mastermind', hp: 240, speed: 215, power: 1.25, weapons: ['sword', 'spear'], styles: ['duelist', 'trickster', 'aggressive', 'punisher'] },
 };
 
+const CROW_TEAM = 3; // everybody is prey
 const ANTLION_TEAM = 2; // it eats anything, not just you
 const HOST_TEAM = 1;
 const CONTESTANT_TEAM = 1000;
 export const TOUGH = 0.16; // contestants shouldn't fall to every wolf they meet
 
 /** Buried until something walks by, then it rises and spits. */
-export class Antlion {
+class Antlion {
   me: Fighter;
   up = 0; // 0 is buried, 1 is fully out
   prey: Fighter | null = null;
@@ -76,7 +78,7 @@ export class Antlion {
 
 /** Everything somebody leaves behind when they fall: what they held, and now and then something from their pockets. */
 export function leaves(e: Awake, rng: () => number = Math.random): { arms: Slot[]; item: LootId | null } {
-  const arms = e.me.slots.filter((s) => s.id !== 'fists' && s.id !== 'tentacle' && (!isGun(s.id) || s.ammo > 0)).map((s) => ({ ...s }));
+  const arms = e.me.slots.filter((s) => s.id !== 'fists' && s.id !== 'tentacle' && s.id !== 'thorn' && (!isGun(s.id) || s.ammo > 0)).map((s) => ({ ...s }));
   // Gunners only drop the gun if it still works. The spare dagger is theirs only once that is empty.
   const gun = arms.find((s) => isGun(s.id));
   const [chance, items] = KINDS[e.spawn.kind].pockets ?? [0, {}];
@@ -100,7 +102,7 @@ export function wake(world: World, spawn: Spawn, rng: () => number = Math.random
   const side = factionOf(spawn.kind);
   const big = spawn.chief ? 2.4 : 1;
   const me = world.add({
-    name: spawn.chief && side ? FACTIONS[side].chief : k.name, team: side ? teamOf(side) : lion ? ANTLION_TEAM : HOST_TEAM, x: spawn.x, y: spawn.y, hp: k.hp * big, speed: k.speed, species: spawn.kind,
+    name: spawn.chief && side ? FACTIONS[side].chief : k.name, team: side ? teamOf(side) : lion ? ANTLION_TEAM : spawn.kind === 'crow' ? CROW_TEAM : HOST_TEAM, x: spawn.x, y: spawn.y, hp: k.hp * big, speed: k.speed, species: spawn.kind,
     power: (k.power ?? 1) * (spawn.chief ? 1.3 : 1), infectious: k.infectious, fixed: lion,
     // Gunners keep a dagger for when somebody gets close or the ammo runs out.
     slots: [{ id: isGun(w) ? 'dagger' : w, ammo: 0 }],
@@ -110,6 +112,7 @@ export function wake(world: World, spawn: Spawn, rng: () => number = Math.random
   if (lion) return { spawn, me, brain: null, antlion: new Antlion(me) };
   const brain = new Brain(me, pick(k.styles), rng);
   me.big = !!spawn.chief;
+  if (spawn.kind === 'crow') me.stout = true;
   brain.los = false; // until it has looked
   if (spawn.kind === 'contestant') {
     me.team = CONTESTANT_TEAM + me.id; // everyone for themselves

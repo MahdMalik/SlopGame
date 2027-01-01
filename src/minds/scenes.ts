@@ -28,7 +28,7 @@ export function sceneOf(id: SceneId, nerve: number, why?: Bond): Talk {
   }
   if (id === 'you_attacked' || id === 'attacking_you') {
     const mine = id === 'you_attacked'; // the player started it
-    const close = !!why && (why.attachment >= 40 || why.relation === 'ally');
+    const close = !!why && (why.attachment >= 40 || (why.relation === 'friendly' && why.attachment >= 25));
     const says = mine
       ? close ? 'After everything? Why are you doing this?!' : timid ? 'Please, stop! What do you want from me?!' : 'You want to fight? Fine.'
       : why && why.guilt > 60 ? 'Don\'t say a word. I know what you did.' : close ? 'I\'m sorry. I really am. Only so many of us walk out of here.' : timid ? 'S-stay still! It\'s you or me!' : 'Nothing personal. You were just closest.';

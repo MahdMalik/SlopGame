@@ -1,5 +1,5 @@
 // The morning screen. The first time Claude writes everybody's personality, and after that a plan for each day.
-import { applyReply, applySetup, codeOf, readReply, readSetup, unset, waiting, writeLetter, writeSetup } from '../minds/letter.ts';
+import { applyReply, applySetup, codeOf, overdue, readReply, readSetup, unset, waiting, writeLetter, writeSetup } from '../minds/letter.ts';
 import type { Setup, SetupReply, Writing } from '../minds/letter.ts';
 import type { Camp, EventPlace, SocietyState } from '../minds/mind.ts';
 import type { Config } from '../data/types.ts';
@@ -16,6 +16,7 @@ interface Letter {
   used: (change: (state: SocietyState) => void) => void;
   close: () => void;
   skipSetup?: boolean;
+  again?: boolean; // read today's reply once more, although everybody has a plan
   anew?: boolean; // don't use what earlier games left for anybody
   /** Called with what Claude wrote for people, to keep it with them for other games. */
   keep: (people: Record<string, Setup>) => void;
@@ -31,7 +32,7 @@ export function letterView(l: Letter): HTMLElement {
   const quiet = h('label', { class: 'check' }, never, 'Don\'t ask every morning (you can still open this from the pause menu)');
   /** The next screen, with whatever went wrong in the last reply. */
   const after = (problems: string[], missed: string[], still: string) => {
-    const next = letterView(l);
+    const next = letterView({ ...l, again: false });
     if (problems.length || missed.length) {
       next.querySelector('.letter')!.append(h('div', { class: 'dim' }, h('p', {}, 'Used, but some parts were skipped:'),
         h('ul', {}, ...problems.slice(0, 8).map((p) => h('li', {}, p)), missed.length > 0 && h('li', {}, `${still}: ${missed.join(', ')}. Copy the new prompt to finish them, or skip to use the built-in version for them.`))));
@@ -46,13 +47,14 @@ export function letterView(l: Letter): HTMLElement {
     return w && !l.anew && (w.full || !l.player) ? [[m.id, w]] : [];
   }));
   const missing = all.filter((m) => !known[m.id]);
+  const late = Object.keys(overdue(state, config, all, known)); // written before the game knew everything it does now, or without these people around
   const first = !!opening && all.length === sane; // the opening is only written together with everybody
   const settle = (reply: SetupReply) => {
     applySetup(state, reply);
     l.used((s) => applySetup(s, reply));
   };
   const old = (): SetupReply => ({ people: known, notes: [], intro: null, problems: [] });
-  if (all.length && (l.skipSetup || (!missing.length && !first))) {
+  if (all.length && (l.skipSetup || (!missing.length && !late.length && !first))) {
     if (Object.keys(known).length) settle(old());
   } else if (all.length) {
     const raw = all;
@@ -60,10 +62,10 @@ export function letterView(l: Letter): HTMLElement {
     const view: HTMLElement = exchangeView({
       title: 'Meet the contestants',
       intro: `This happens once per game. ${missing.length ? `Claude writes how ${missing.map((m) => nameOf(m.id)).join(', ')} talk and act under pressure${l.player && !state.lore ? ', and the notes that lie around the map' : ''}.${first ? ' It also writes the scene the game opens with, where they all meet.' : ''} Your characters remember it for other games.`
-        : `Everybody here has been written for before, so Claude only writes the scene where they all meet${l.player && !state.lore ? ' and the notes that lie around the map' : ''}.`}${missing.length && missing.length < raw.length ? ` Already written in earlier games: ${raw.length - missing.length}.` : ''} The daily prompts after this are shorter.${done ? ` ${done} of ${sane} done.` : ''}`,
+        : `Everybody here has been written for before.${first || (l.player && !state.lore) ? ` Claude only writes ${[first && 'the scene where they all meet', l.player && !state.lore && 'the notes that lie around the map'].filter(Boolean).join(' and ')}.` : ''}`}${late.length ? ` For ${late.map(nameOf).join(', ')} it only adds the numbers that are still missing, and what they think of each other.` : ''}${missing.length && missing.length < raw.length ? ` Already written in earlier games: ${raw.length - missing.length}.` : ''} The daily prompts after this are shorter.${done ? ` ${done} of ${sane} done.` : ''}`,
       prompt: writeSetup(state, config, l.player, raw, l.places, first, known), sample: '{"setup":true\u2026',
       use: (text) => {
-        const r = readSetup(text, state, config, l.player);
+        const r = readSetup(text, state, config, l.player, known);
         settle({ ...r, people: { ...known, ...r.people } });
         l.keep(r.people);
         if (r.intro) opening?.found(r.intro);
@@ -88,15 +90,16 @@ export function letterView(l: Letter): HTMLElement {
       h('div', { class: 'actions' }, button('Begin', opening.play, 'primary'))));
   }
 
-  const people = waiting(state, day);
+  const people = l.again ? state.minds.filter((m) => !m.mad) : waiting(state, day);
   if (!people.length) {
-    return h('div', { class: 'overlay scroll' }, h('div', { class: 'letter' }, h('h1', {}, `Day ${day}`), h('p', {}, sane ? 'Claude has planned everyone\'s day.' : 'There is nobody left to plan for.'),
-      h('div', { class: 'actions' }, button('Start the day', l.close, 'primary'))));
+    const view: HTMLElement = h('div', { class: 'overlay scroll' }, h('div', { class: 'letter' }, h('h1', {}, `Day ${day}`), h('p', {}, sane ? 'Claude has planned everyone\'s day.' : 'There is nobody left to plan for.'),
+      h('div', { class: 'actions' }, button('Start the day', l.close, 'primary'), sane > 0 && button('Read today\'s reply again', () => view.replaceWith(letterView({ ...l, again: true }))))));
+    return view;
   }
   const done = sane - people.length;
   return exchangeView({
     title: `Morning of day ${day}`,
-    intro: `Claude can decide how ${people.map((m) => nameOf(m.id)).join(', ')} will spend the day.${done ? ` ${done} of ${sane} done.` : ''}`,
+    intro: l.again ? `Paste or load the reply for day ${day} once more, for example because parts of it were skipped. Everybody starts their plan over, and events that already happened don't come back.` : `Claude can decide how ${people.map((m) => nameOf(m.id)).join(', ')} will spend the day.${done ? ` ${done} of ${sane} done.` : ''}`,
     prompt: writeLetter(state, config, l.player, day, people, l.places), sample: '{"day":\u2026',
     use: (text) => {
       if (/"setup"\s*:\s*true/.test(text)) { // the personalities once more, for example because something was skipped the first time

@@ -3,8 +3,8 @@ import { portraitOf } from '../data/portraits.ts';
 import { SPECTATOR, clockText } from '../data/types.ts';
 import type { Config } from '../data/types.ts';
 import { KIND_NAMES, readEpilogue, withWorld } from '../minds/ending.ts';
-import type { Ending } from '../minds/ending.ts';
-import { button, h } from './dom.ts';
+import type { Ending, LastOne } from '../minds/ending.ts';
+import { button, dialogue, h } from './dom.ts';
 import { exchangeView } from './exchange.ts';
 
 interface View {
@@ -34,6 +34,20 @@ export function endingView(v: View): HTMLElement {
       document.querySelector('.overlay.scroll')?.replaceWith(endingView(v));
     }))],
   }));
+  /** Plays one of their scenes, a line at a time. */
+  const watch = (s: LastOne) => {
+    let i = -1;
+    const stage = h('div', { class: 'talk', onclick: () => next() });
+    const next = () => {
+      const l = s.lines[++i];
+      if (!l) return stage.replaceWith(endingView(v));
+      const more = button(i === s.lines.length - 1 ? 'The end' : 'Continue', () => {}); // the click bubbles up
+      stage.replaceChildren(dialogue(config.contestants.find((c) => c.id === l.who) ?? null, h('p', { class: 'says' }, l.text), more));
+      more.focus();
+    };
+    box.replaceWith(stage);
+    next();
+  };
   const draw = () => {
     const all = ending.log.filter((e) => (!hidden.checked || !e.seen) && (minor.checked || (e.kind !== 'fight' && e.kind !== 'plot')));
     const days = [...new Set(all.map((e) => e.day))].sort((a, b) => a - b);
@@ -47,6 +61,7 @@ export function endingView(v: View): HTMLElement {
     h('p', {}, `${ending.title}. ${ending.text}`),
     ending.whole && h('p', { class: 'whole' }, ending.whole),
     h('div', { class: 'actions' }, ending.prompt && button(written ? 'Ask Claude for another epilogue' : 'Let Claude write the epilogue', ask, written ? '' : 'primary'), ...v.buttons()),
+    ...(ending.scenes?.length ? [h('h2', {}, 'They got what they came for'), h('div', { class: 'actions' }, ...ending.scenes.map((s) => button(`${s.title} (${s.who.map((id) => config.contestants.find((c) => c.id === id)?.name ?? '').join(', ')})`, () => watch(s), 'primary')))] : []),
     h('h2', {}, 'Everyone'),
     h('div', { class: 'fates' }, ...config.contestants.map((c) => {
       const alive = ending.alive.includes(c.id);

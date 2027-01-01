@@ -57,7 +57,7 @@ export interface Config {
   updatedAt: number;
 }
 
-export interface PlayerState {
+interface PlayerState {
   x: number;
   y: number;
   hp: number;
@@ -106,6 +106,7 @@ export interface Story {
   ship: boolean;
   craters: Vec[];
   ruins: string[]; // ids of destroyed buildings
+  entered: boolean; // you have been on the roof of the tower
   studied: boolean; // somebody read the note about the tower
   marked: { id: string; kind: EnemyKind; x: number; y: number } | null; // the creature that carries the beacon
   beacon: string | null; // the contestant who has it
@@ -114,12 +115,13 @@ export interface Story {
   stuff: Stuff[]; // things creatures dropped
   laid: Laid[]; // mines and traps
   crowned: boolean; // you have been told that you are the last one
+  scene: { kind: 'abyss' | 'plane'; day: number; text: string } | null; // the last scene, as Claude wrote it
 }
 export interface Stuff extends Vec { item: LootId; zone: string }
-export interface Laid extends Vec { kind: 'mine' | 'beartrap'; zone: string; owner: string | null }
+interface Laid extends Vec { kind: 'mine' | 'beartrap'; zone: string; owner: string | null }
 export const MAX_STUFF = 80;
 export const freshStory = (): Story => ({ fallen: [], gate: false, hasKey: false, keyAt: null, opened: null, ship: false, craters: [], ruins: [],
-  studied: false, marked: null, beacon: null, plane: { parts: [], work: 0, state: 'broken', seen: false }, carrying: [], stuff: [], laid: [], crowned: false });
+  entered: false, studied: false, marked: null, beacon: null, plane: { parts: [], work: 0, state: 'broken', seen: false }, carrying: [], stuff: [], laid: [], crowned: false, scene: null });
 
 /** Fills in what older saves lack. If you had already been downtown, its wall stays down so you can't be trapped behind it. */
 export function completed(s: Snapshot, sealed: Set<number>): Snapshot & { vitals: Vitals; bag: Bag; story: Story } {

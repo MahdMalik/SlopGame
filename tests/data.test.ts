@@ -148,3 +148,9 @@ test('special place music survives a file round trip', () => {
   assert.equal(item.world.music.dungeon!.name, 'deep.mp3');
   assert.equal(Object.keys(tracks).length, 1);
 });
+
+test('a save made with almost no health left can be imported again', () => {
+  const s = sampleSave();
+  s.now!.player.hp = 0.4;
+  assert.equal(fromFile('save', toFile('save', s)).now!.player.hp, 1);
+});

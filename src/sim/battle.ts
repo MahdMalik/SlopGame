@@ -54,8 +54,10 @@ export function share(hunters: Hunter[], people: Fighter[], sees: (a: Fighter, b
     // While it is after somebody, it only turns to people it can see or feel.
     const next = ranked.find(({ f }) => !chasing || f === h.prey || h.anger(f) > 1 || sees(me, f))?.f;
     if (!next || next === h.prey) continue;
-    if (chasing) load.set(h.prey!.id, load.get(h.prey!.id)! - 1);
-    if (chasing) load.set(next.id, (load.get(next.id) ?? 0) + 1);
+    if (chasing) {
+      load.set(h.prey!.id, load.get(h.prey!.id)! - 1);
+      load.set(next.id, (load.get(next.id) ?? 0) + 1);
+    }
     changed.set(h.brain, next);
   }
   return changed;

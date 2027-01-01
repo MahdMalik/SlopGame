@@ -1,25 +1,30 @@
 // Combat rules, with no rendering. The player and the AI drive fighters through the same Intent.
-import { BLASTS, BOW, CHIP, GRASP, GUNS, MELEE, SPIT, THROW, TRAP, isGun, isMelee } from './weapons.ts';
+import { BLASTS, BOW, CHIP, GRASP, GUNS, MELEE, SPIT, THROW, TRAP, isGun, isMelee, windupOf } from './weapons.ts';
 import type { AttackKind, GearId, MeleeAttack, WeaponId } from './weapons.ts';
-import { clamp, dist, pointSegDist, segDist } from './geometry.ts';
+import { clamp, dist, pointSegDist, segDist, wrap } from './geometry.ts';
 import type { Seg, Vec } from './geometry.ts';
 
 export const RADIUS = 16;
-export const PARRY_WINDOW = 0.15;
-export const ASSIST_WINDOW = 0.25; // yours. Everybody else has to be quicker
+const PARRY_WINDOW = 0.15;
+const ASSIST_WINDOW = 0.25; // yours. Everybody else has to be quicker
 export const METER_MAX = 100;
 export const INFECTION_TIME = 200; // seconds from a zombie hit to turning. Shorter than a day, because every morning starts it over
-export const WATER_SPEED = [1, 0.75, 0.45]; // dry, wading, swimming
+const WATER_SPEED = [1, 0.75, 0.45]; // dry, wading, swimming
+const TOLD_NEAR = 260; // attacks from this close to the player are announced (see TELL)
+const TOLD_TURN = 4; // radians per second an announced attack still follows its target
+const TOLD_SET = 0.15; // and this long before it lands, it stops following
+const COMMIT = 0.35; // this far into an announced wind-up, hitting them no longer stops it. Block, parry or get out of the way
 const TAP = 0.2; // releasing block sooner than this counts as a parry attempt
-export const ROLL_TIME = 0.28; // a "roll" is a dash: you can swing and shoot on the way
+const ROLL_TIME = 0.28; // a "roll" is a dash: you can swing and shoot on the way
 const ROLL_SPEED = 540;
+const FOE_ROLL_SPEED = 440; // enemies near the player, so that you can see them coming
 const ROLL_COOLDOWN = 0.45;
 const STUN = { hit: 0.16, clash: 0.4, rebound: 0.14, whiff: 0.32, parried: 0.85, broken: 1.2, grabbed: GRASP.time + 0.1, snared: 2.6 };
 const LOCKED = 0.5; // how long a blocked hit keeps the blocker from hitting back. Longer than the next swing takes, so pressure pays off
 const ASSIST_GUARD = 0.6; // your guard takes less wear
 
-export type StunKind = keyof typeof STUN;
-export type State = 'idle' | 'attack' | 'roll' | 'block' | 'draw' | 'stun' | 'dead';
+type StunKind = keyof typeof STUN;
+type State = 'idle' | 'attack' | 'roll' | 'block' | 'draw' | 'stun' | 'dead';
 /** 0 is dry ground, 1 is shallow enough to wade, 2 means swimming. */
 export type Depth = 0 | 1 | 2;
 /** Things that kill without a weapon. */
@@ -68,6 +73,7 @@ export interface Fighter {
   state: State;
   t: number; // time in current state
   kind: AttackKind;
+  windup: number; // of the attack under way. Longer than the weapon needs when it is announced
   hit: Set<number>;
   stun: StunKind;
   stunFor: number;
@@ -93,6 +99,9 @@ export interface Fighter {
   noise: number; // recent noise, decays
   depth: Depth;
   lowered?: boolean; // hangs at their side while they talk. Only for show
+  stout?: boolean; // nothing makes it flinch
+  counted?: boolean; // every hit takes exactly one point of health, whatever it was
+  grace?: number; // until when it can't be hit again
   big?: boolean; // leads the others, and looks like it
   assist?: boolean; // the player: a longer parry, and a guard that holds longer
   let?: number; // seconds of guard left after letting go of the button too early
@@ -125,6 +134,7 @@ export type SimEvent =
   | { type: 'boom'; id: number; x: number; y: number; r: number }
   | { type: 'snap' | 'grab' | 'bite'; id: number; by: number; x: number; y: number }
   | { type: 'attack'; id: number; kind: AttackKind }
+  | { type: 'swing'; id: number; kind: AttackKind } // an announced attack comes down
   | { type: 'shot'; id: number }
   | { type: 'beam'; id: number; seg: Seg }
   | { type: 'empty'; id: number }
@@ -145,8 +155,21 @@ export const parryWindow = (f: Fighter) => (f.assist ? ASSIST_WINDOW : PARRY_WIN
 
 export function attackOf(f: Fighter): MeleeAttack | null {
   const w = weaponOf(f);
-  return isMelee(w) ? MELEE[w][f.kind] : null;
+  if (!isMelee(w)) return null;
+  const a = MELEE[w][f.kind];
+  return f.windup > a.windup ? { ...a, windup: f.windup } : a;
 }
+
+/** Ends a swing or a drawn bow. Has to come before every change of weapon, because the new one may not have that attack at all. */
+export function lower(f: Fighter) {
+  if (f.state === 'attack' || f.state === 'draw') Object.assign(f, { state: 'idle', t: 0 });
+}
+
+/** Whether the attack under way gives the player extra time to react. */
+export const isTold = (f: Fighter) => {
+  const w = weaponOf(f);
+  return f.state === 'attack' && isMelee(w) && f.windup > MELEE[w][f.kind].windup;
+};
 
 export function phaseOf(f: Fighter): 'windup' | 'active' | 'recover' | null {
   if (f.state !== 'attack') return null;
@@ -154,7 +177,7 @@ export function phaseOf(f: Fighter): 'windup' | 'active' | 'recover' | null {
   return f.t < a.windup ? 'windup' : f.t < a.windup + a.active ? 'active' : 'recover';
 }
 
-export function guardSeg(f: Fighter): Seg {
+function guardSeg(f: Fighter): Seg {
   const cx = f.x + Math.cos(f.facing) * 23;
   const cy = f.y + Math.sin(f.facing) * 23;
   const px = -Math.sin(f.facing) * 21;
@@ -221,7 +244,7 @@ export class World {
     const f: Fighter = {
       id: this.nextId++, team: opts.team, name: opts.name, x: opts.x, y: opts.y,
       vx: 0, vy: 0, kx: 0, ky: 0, facing: 0, speed: opts.speed ?? 190, hp, maxHp: hp,
-      slots: opts.slots ?? [{ id: 'fists', ammo: 0 }], slot: 0, state: 'idle', t: 0, kind: 'thrust',
+      slots: opts.slots ?? [{ id: 'fists', ammo: 0 }], slot: 0, state: 'idle', t: 0, kind: 'thrust', windup: 0,
       hit: new Set(), stun: 'hit', stunFor: 0, rollDir: 0, rollCd: 0, dash: 0, gunCd: 0, attackLock: 0,
       meter: 0, meterRest: 0, buffered: null, bufferT: 0, guardT: 0, guardSpent: false,
       species: opts.species ?? 'person', power: opts.power ?? 1, infectious: opts.infectious ?? false, infected: null,
@@ -244,6 +267,7 @@ export class World {
    * and at most one gun (slot 1). Fists are what you have when slot 0 is empty. A second copy of the same gun just adds its ammo.
    */
   give(f: Fighter, id: WeaponId, ammo = isGun(id) ? GUNS[id].ammo : 0): Slot | null {
+    lower(f);
     const at = isGun(id) ? 1 : 0;
     const old = f.slots[at] ?? null;
     f.slot = at;
@@ -338,6 +362,10 @@ export class World {
       f.rollCd = ROLL_COOLDOWN;
     }
     const atk = f.state === 'attack' ? attackOf(f) : null;
+    if (atk && isTold(f)) {
+      if (f.t < atk.windup - TOLD_SET) f.facing = wrap(f.facing + clamp(wrap(i.aim - f.facing), -TOLD_TURN * dt, TOLD_TURN * dt));
+      if (f.t >= atk.windup && f.t - dt < atk.windup) this.events.push({ type: 'swing', id: f.id, kind: f.kind });
+    }
     if (atk && f.t >= atk.windup + atk.active + atk.recover) this.enter(f, 'idle');
 
     if (f.state === 'idle' || f.state === 'block' || f.state === 'draw') {
@@ -375,13 +403,15 @@ export class World {
     f.guardT = holding ? f.guardT + dt : 0;
     if (!i.block) f.guardSpent = false;
 
-    const slow = { idle: 1, block: 0.45, draw: 0.45, attack: 0.35, stun: 0, roll: 0, dead: 0 }[f.state];
+    const pounce = f.armored && isTold(f) && f.t < f.windup; // an animal runs into its bite
+    const slow = { idle: 1, block: 0.45, draw: 0.45, attack: pounce ? 1 : 0.35, stun: 0, roll: 0, dead: 0 }[f.state];
     const len = Math.max(1, Math.hypot(i.mx, i.my));
     f.vx = (i.mx / len) * f.speed * slow;
     f.vy = (i.my / len) * f.speed * slow;
     if (f.dash > 0) {
-      f.vx = Math.cos(f.rollDir) * ROLL_SPEED;
-      f.vy = Math.sin(f.rollDir) * ROLL_SPEED;
+      const speed = this.tells(f) ? FOE_ROLL_SPEED : ROLL_SPEED;
+      f.vx = Math.cos(f.rollDir) * speed;
+      f.vy = Math.sin(f.rollDir) * speed;
     }
     if (f.fixed) {
       f.kx = f.ky = f.vx = f.vy = 0;
@@ -407,6 +437,11 @@ export class World {
     }
   }
 
+  /** Whether the player is close enough to be hit by this one, and so gets a warning. */
+  private tells(f: Fighter) {
+    return !f.assist && this.fighters.some((b) => b.assist && solid(b) && dist(b, f) < TOLD_NEAR && this.foes(f, f.team, b));
+  }
+
   /** Starts an attack if one was asked for. */
   private begin(f: Fighter, i: Intent, w: WeaponId) {
     if (f.attackLock > 0) return;
@@ -417,6 +452,7 @@ export class World {
     if (!f.buffered) return;
     if (isMelee(w)) {
       f.kind = f.buffered;
+      f.windup = windupOf(w, f.kind, this.tells(f), f.dash > 0 || f.rollCd > 0);
       f.hit.clear();
       this.enter(f, 'attack');
       f.noise += 1;
@@ -462,8 +498,13 @@ export class World {
     if (f.tough < 1 && !PEOPLE.includes(this.get(by)?.species ?? '')) damage *= f.tough;
     else if (!PEOPLE.includes(f.species) && (this.get(by)?.tough ?? 1) < 1) damage *= MIGHT;
     damage *= this.edge?.(by, f.id) ?? 1;
+    if (f.counted && damage > 0) {
+      if ((f.grace ?? 0) > this.time) return;
+      f.grace = this.time + 0.8;
+      damage = 1;
+    }
     f.hp -= damage;
-    if (f.armored) {
+    if (f.armored || f.stout || (isTold(f) && f.t < f.windup && f.t > f.windup * COMMIT)) {
       knockback *= 0.2;
       stagger = false;
     }
@@ -495,6 +536,7 @@ export class World {
         const a = act[i];
         const b = act[j];
         if (!this.foes(a, a.team, b) || !this.foes(b, b.team, a) || a.state !== 'attack' || b.state !== 'attack') continue;
+        if (a.hit.has(b.id) || b.hit.has(a.id)) continue; // one of them got through already
         const sa = weaponSeg(a);
         const sb = weaponSeg(b);
         if (segDist(sa, sb) > 6) continue;

@@ -89,6 +89,9 @@ export class Nav {
   weight(j: number) { return this.cost[j]; }
   unsafe(j: number) { return this.danger(this.at(j)); }
 
+  /** Whether the first few steps already lead through a hole. */
+  risky(a: Vec, b: Vec) { return [0.34, 0.67, 1].some((k) => this.danger({ x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k })); }
+
   /** Cells next to a point that can be walked to in a straight line. */
   around(p: Vec): number[] {
     const cx = Math.round((p.x - this.x0) / CELL);
@@ -138,7 +141,7 @@ export class Search {
     this.to = { x: to.x, y: to.y };
     this.goals = new Set(nav.around(to));
     for (const i of nav.around(from)) {
-      this.g.set(i, dist(from, nav.at(i)));
+      this.g.set(i, dist(from, nav.at(i)) * (nav.risky(from, nav.at(i)) ? 30 : 1));
       this.push(this.guess(i) + this.g.get(i)!, i);
     }
   }

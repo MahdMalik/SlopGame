@@ -1,6 +1,6 @@
 // All combat tuning lives here. Times are seconds, distances are pixels from the body centre.
-export type MeleeId = 'fists' | 'dagger' | 'sword' | 'spear' | 'tentacle';
-export type GunId = 'pistol' | 'shotgun' | 'rifle';
+type MeleeId = 'fists' | 'dagger' | 'sword' | 'spear' | 'tentacle' | 'thorn';
+type GunId = 'pistol' | 'shotgun' | 'rifle';
 export type WeaponId = MeleeId | 'bow' | GunId;
 export type AttackKind = 'thrust' | 'slash';
 
@@ -14,7 +14,7 @@ export interface MeleeAttack {
   knockback: number;
 }
 
-export interface Gun {
+interface Gun {
   damage: number;
   pellets: number;
   spread: number;
@@ -46,6 +46,11 @@ export const MELEE: Record<MeleeId, Record<AttackKind, MeleeAttack>> = {
     thrust: { windup: 0.42, active: 0.16, recover: 0.5, range: 185, arc: 0, damage: 5, knockback: 0 },
     slash: { windup: 0.26, active: 0.16, recover: 0.34, range: 96, arc: 2.4, damage: 13, knockback: 380 },
   },
+  // The Crow Mauler's arm.
+  thorn: {
+    thrust: { windup: 0.24, active: 0.12, recover: 0.26, range: 128, arc: 0, damage: 24, knockback: 300 },
+    slash: { windup: 0.26, active: 0.16, recover: 0.28, range: 104, arc: 2.7, damage: 28, knockback: 420 },
+  },
 };
 
 /** Being pulled in by a tentacle. Hurting whatever holds you lets you go. */
@@ -58,6 +63,14 @@ export const GEAR_NAMES: Record<GearId, string> = { grenade: 'grenade', mine: 'm
 export const THROW = { range: 400, flight: 0.6, fuse: 1.35 };
 export const BLASTS = { grenade: { r: 135, damage: 80 }, mine: { r: 105, damage: 70 } };
 export const TRAP = { damage: 24, arm: 0.7 };
+
+/**
+ * Attacks that could reach the player announce themselves: this is the shortest wind-up they get, so there is time to
+ * block, parry or step away. Fists and daggers stay quick, except during and right after a dash, which always gets the long one.
+ */
+export const TELL = { quick: 0.2, full: 0.45 };
+export const windupOf = (w: MeleeId, kind: AttackKind, told: boolean, dashed = false) =>
+  Math.max(MELEE[w][kind].windup, told ? (dashed || (w !== 'fists' && w !== 'dagger') ? TELL.full : TELL.quick) : 0);
 
 export const CHIP = 0.3; // share of the damage that gets through a bare-handed block
 

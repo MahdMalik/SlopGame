@@ -34,7 +34,7 @@ export interface Portal {
   locked?: string; // why it can't be used
 }
 
-export type EnemyKind = 'mutant' | 'modern' | 'zombie' | 'mummy' | 'wolf' | 'direwolf' | 'knight' | 'octopus' | 'antlion' | 'contestant' | 'mastermind';
+export type EnemyKind = 'mutant' | 'modern' | 'zombie' | 'mummy' | 'wolf' | 'direwolf' | 'knight' | 'octopus' | 'antlion' | 'crow' | 'contestant' | 'mastermind';
 export interface Spawn { id: string; x: number; y: number; kind: EnemyKind; chief?: boolean }
 /** What the plane is missing. */
 export type PartId = 'propeller' | 'fuel' | 'battery';
@@ -44,7 +44,7 @@ export type LootId = WeaponId | 'cure' | 'medkit' | FoodId | 'soda' | 'canteen' 
 export interface Loot { id: string; x: number; y: number; item: LootId }
 /** A corridor or cave room: anywhere within r of the line can be walked on. */
 export interface Walk { x1: number; y1: number; x2: number; y2: number; r: number }
-export interface Tree { x: number; y: number; r: number; v: number }
+interface Tree { x: number; y: number; r: number; v: number }
 
 export interface Zone {
   id: string;

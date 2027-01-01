@@ -5,7 +5,7 @@ export const ACTIONS = {
   thrust: 'Thrust, shoot, draw bow', slash: 'Slash', block: 'Block and parry', roll: 'Dash',
   pickup: 'Pick up, trade or enter', talk: 'Talk to somebody', weapon: 'Use weapon', gun: 'Use gun', swap: 'Swap weapon and gun',
   cure: 'Take a cure', medkit: 'Use a medkit', eat: 'Eat', drink: 'Drink', torch: 'Hold or put away the torch',
-  grenade: 'Throw a grenade', mine: 'Lay a mine', trap: 'Set a bear trap', map: 'Map',
+  grenade: 'Throw a grenade', mine: 'Lay a mine', trap: 'Set a bear trap', map: 'Map', party: 'How your group is doing',
   aimUp: 'Aim up', aimLeft: 'Aim left', aimDown: 'Aim down', aimRight: 'Aim right',
   spawner: 'Enemy spawner on or off (cheat)', heal: 'Full heal (cheat)', fast: 'Super speed on or off (cheat)', skip: 'Skip to the next morning (cheat)',
 } as const;
@@ -13,8 +13,8 @@ export type Action = keyof typeof ACTIONS;
 export const ACTION_NAMES = Object.keys(ACTIONS) as Action[];
 
 /** Two keys per action. An empty string means unbound. */
-export type Pair = [string, string];
-export interface Settings {
+type Pair = [string, string];
+interface Settings {
   aim: 'mouse' | 'keys';
   keys: Record<Action, Pair>;
 }
@@ -26,7 +26,7 @@ export const defaults = (): Settings => ({
     thrust: ['Mouse0', 'KeyF'], slash: ['Mouse2', 'KeyR'], block: ['ShiftLeft', 'ShiftRight'], roll: ['Space', ''],
     pickup: ['KeyE', ''], talk: ['KeyB', ''], weapon: ['Digit1', ''], gun: ['Digit2', ''], swap: ['KeyQ', ''],
     cure: ['KeyC', ''], medkit: ['Digit3', ''], eat: ['KeyX', ''], drink: ['KeyZ', ''], torch: ['KeyV', ''],
-    grenade: ['Digit4', ''], mine: ['Digit5', ''], trap: ['Digit6', ''], map: ['KeyM', ''],
+    grenade: ['Digit4', ''], mine: ['Digit5', ''], trap: ['Digit6', ''], map: ['KeyM', ''], party: ['KeyP', ''],
     aimUp: ['ArrowUp', ''], aimLeft: ['ArrowLeft', ''], aimDown: ['ArrowDown', ''], aimRight: ['ArrowRight', ''],
     spawner: ['KeyT', ''], heal: ['KeyH', ''], fast: ['KeyG', ''], skip: ['KeyN', ''],
   },

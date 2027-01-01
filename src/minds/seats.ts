@@ -11,11 +11,11 @@ const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v
 export function fondness(m: Mind, id: string): number {
   const b = m.bonds[id];
   if (!b) return 0;
-  return b.attachment + b.trust * 0.5 - b.guilt * 0.5 - b.aggression * 0.4 + { ally: 40, friendly: 15, neutral: 0, hostile: -80 }[b.relation];
+  return b.attachment + b.trust * 0.5 - b.guilt * 0.5 - b.aggression * 0.4 + { friendly: 25, neutral: 0, hostile: -80 }[b.relation];
 }
 
 /** How likely they are to fight for a seat, from 0 to 80. Being fond of whoever is on board holds them back. */
-export function greed(m: Mind, nerve: number, aboard: string[]): number {
+function greed(m: Mind, nerve: number, aboard: string[]): number {
   if (m.hp < 45) return 0;
   const dear = Math.max(0, ...aboard.map((id) => m.bonds[id]?.attachment ?? 0));
   return clamp((60 - m.moral) * 0.9 + (nerve - 50) * 0.6 + (50 - m.hero) * 0.5 - dear * 0.5 + 8 + { grab: 35, beg: -5, accept: -25, none: 0 }[m.seat ?? 'none'], 0, 80);

@@ -48,7 +48,7 @@ export interface Surroundings {
   wear: number; // what this place takes from your mind every second, just by being in it
 }
 
-export type Lack = 'hunger' | 'thirst' | 'cold' | 'mind';
+type Lack = 'hunger' | 'thirst' | 'cold' | 'mind';
 
 const towards = (v: number, goal: number, by: number) => (v > goal ? Math.max(goal, v - by) : Math.min(goal, v + by));
 

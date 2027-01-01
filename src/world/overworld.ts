@@ -3,7 +3,6 @@ import type { Vec } from '../sim/geometry.ts';
 import { Rng } from './rng.ts';
 import { HexMap, hexNorm } from './hex.ts';
 import type { Hex } from './hex.ts';
-import { BIOMES } from './biomes.ts';
 import type { BiomeId, WorldOptions } from './biomes.ts';
 import { Builder, blobPoints, blobRadius, inBlob } from './zone.ts';
 import { PART_IDS } from './zone.ts';
@@ -22,7 +21,7 @@ export interface Building {
   floors: number;
   basement: boolean;
 }
-export interface Sinkhole { x: number; y: number; r: number; core: number }
+interface Sinkhole { x: number; y: number; r: number; core: number }
 
 export interface Overworld extends Zone {
   hexes: HexMap;
@@ -917,4 +916,3 @@ export function holesAt(over: Overworld, day: number, minutes: number) {
     .map((h) => ({ x: h.x, y: h.y, r: over.hexes.inner * (0.12 + 0.155 * age) }));
 }
 
-export const biomeName = (id: BiomeId) => BIOMES[id];

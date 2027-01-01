@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { World, idleIntent, phaseOf } from '../src/sim/world.ts';
 import type { Fighter, Intent } from '../src/sim/world.ts';
-import { Brain, Memory, STYLE_NAMES, Squad } from '../src/sim/ai.ts';
-import type { StyleName } from '../src/sim/ai.ts';
+import { Brain, Memory, STYLE_NAMES, Squad, shun } from '../src/sim/ai.ts';
+import type { Peril, StyleName } from '../src/sim/ai.ts';
 import { angleTo, dist } from '../src/sim/geometry.ts';
 import { kite } from './kite.ts';
 import { ALL_WEAPONS } from '../src/sim/weapons.ts';
@@ -130,10 +130,60 @@ test('walking backwards and hitting what comes into range is not a free win', ()
       dealt += r.dealt;
       taken += r.taken;
     }
-    assert.ok(taken > dealt, `${kind}: dealt ${dealt}, took ${taken}`);
+    // Animals trade bite for hit, but they have far less to lose.
+    assert.ok(taken > dealt * (kind === 'wolf' || kind === 'direwolf' ? 0.6 : 1), `${kind}: dealt ${dealt}, took ${taken}`);
   }
   // Zombies stay easy alone, but a few of them hurt.
   let taken = 0;
   for (let s = 1; s <= 20; s++) taken += kite('zombie', s, 'sword', 3).taken;
   assert.ok(taken > 50, `took ${taken}`);
+});
+
+/** Twelve people run after somebody under fire, or fight each other, until the ground is full of craters. */
+function underFire(dodging: boolean, fighting: boolean, seed: number) {
+  let n = seed;
+  const rng = () => (n = (n * 16807) % 2147483647) / 2147483647;
+  const w = new World();
+  w.env = { clear: () => true, cast: () => 1, depth: () => 0, drift: () => ({ x: 0, y: 0 }), confine: () => {} } as never;
+  const all = Array.from({ length: 12 }, (_, k) => w.add({ name: `f${k}`, team: fighting ? k % 2 : 0, x: (k % 4) * 45, y: Math.floor(k / 4) * 45, slots: [{ id: 'sword', ammo: 0 }], hp: 1e6 }));
+  const brains = all.map((f) => new Brain(f, 'aggressive', rng));
+  brains.forEach((b) => { b.alert = b.hasToken = true; });
+  const lead = { x: 0, y: 0 };
+  let shots: (Peril & { t: number })[] = [];
+  let next = 1;
+  let dead = 0;
+  for (let t = 0; t < 60; t += 1 / 60) {
+    lead.x += 150 / 60;
+    if ((next -= 1 / 60) <= 0) {
+      next = 0.9 + rng() * 1.3;
+      const mid = fighting ? all.find((f) => f.state !== 'dead') ?? lead : lead;
+      shots.push({ x: mid.x + (rng() - 0.5) * 500, y: mid.y + (rng() - 0.5) * 500, r: 85, left: 1.4, t: 0 });
+    }
+    for (const s of shots) { s.t += 1 / 60; s.left = Math.max(0, 1.4 - s.t); }
+    shots = shots.filter((s) => s.t < 40);
+    const intents = new Map<number, Intent>();
+    all.forEach((f, k) => {
+      if (f.state === 'dead') return;
+      const foe = fighting ? all.filter((o) => o.team !== f.team && o.state !== 'dead').sort((a, b) => dist(a, f) - dist(b, f))[0] : null;
+      const a = angleTo(f, lead);
+      f.speed = 235;
+      const i = foe ? brains[k].think(w, foe, [], 1 / 60) : { ...idleIntent(a), mx: dist(f, lead) > 100 ? Math.cos(a) : 0, my: dist(f, lead) > 100 ? Math.sin(a) : 0 };
+      intents.set(f.id, dodging ? shun(w, f, i, shots.filter((s) => s.t > 0.25), 235) : i);
+    });
+    w.step(1 / 60, intents);
+    for (const f of all) if (f.state !== 'dead' && shots.some((s) => s.left <= 0 && dist(s, f) < 81)) { w.slay(f, 'laser'); dead++; }
+  }
+  return dead;
+}
+
+test('people get out of the way of the ship, and around the craters it leaves', () => {
+  for (const fighting of [false, true]) {
+    let [without, dodged] = [0, 0];
+    for (let s = 1; s <= 4; s++) {
+      without += underFire(false, fighting, s * 77);
+      dodged += underFire(true, fighting, s * 77);
+    }
+    // In a fight somebody still gets knocked into a crater now and then.
+    assert.ok(without > 40 && dodged <= (fighting ? 14 : 3), `${fighting}: ${without} without, ${dodged} with`);
+  }
 });

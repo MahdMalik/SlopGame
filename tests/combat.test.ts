@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MELEE, totalTime } from '../src/sim/weapons.ts';
+import { MELEE, TELL, totalTime } from '../src/sim/weapons.ts';
 import type { WeaponId } from '../src/sim/weapons.ts';
 import { World, idleIntent } from '../src/sim/world.ts';
 import type { Fighter, Intent, SimEvent } from '../src/sim/world.ts';
@@ -131,4 +131,78 @@ test('a parry leaves you free to strike even with block still held', () => {
   }));
   assert.ok(a.hp < 100);
   assert.equal(b.hp, 100);
+});
+
+test('attacks near the player are announced, long enough to answer', () => {
+  for (const weapon of ['sword', 'spear', 'dagger'] as const) {
+    const { b, run } = duel(50, weapon, 'sword');
+    b.assist = true;
+    let hitAt = 0;
+    run(1, (t) => {
+      if (!hitAt && b.hp < 100) hitAt = t;
+      return { a: { attack: once(t) ? 'thrust' : null } };
+    });
+    assert.ok(hitAt >= (weapon === 'dagger' ? TELL.quick : TELL.full), `${weapon} landed after ${hitAt}`);
+    // Seeing it and only then raising the guard is enough.
+    if (weapon === 'dagger') continue;
+    const late = duel(50, weapon, 'sword');
+    late.b.assist = true;
+    const log = late.run(0.7, (t) => ({ a: { attack: once(t) ? 'thrust' : null }, b: { block: t > 0.35 } }));
+    assert.equal(late.b.hp, 100);
+    assert.ok(types(log).includes('parried'));
+  }
+});
+
+test('your own attacks, and those between others, are as quick as the weapon', () => {
+  const mine = duel(50, 'sword');
+  mine.a.assist = true;
+  mine.run(0.3, (t) => ({ a: { attack: once(t) ? 'thrust' : null } }));
+  assert.ok(mine.b.hp < 100);
+  const others = duel(50, 'sword');
+  others.run(0.3, (t) => ({ a: { attack: once(t) ? 'thrust' : null } }));
+  assert.ok(others.b.hp < 100);
+});
+
+test('an attack out of a dash at the player is announced in full, whatever they hold', () => {
+  const { b, run } = duel(150, 'dagger', 'sword');
+  b.assist = true;
+  let landed = 0;
+  const log = run(1.2, (t) => {
+    if (!landed && b.hp < 100) landed = t;
+    return { a: { roll: once(t) ? 0 : null, attack: t > 0.05 && !landed ? 'thrust' : null } };
+  });
+  assert.ok(types(log).includes('roll'));
+  assert.ok(landed > 0.05 + TELL.full && landed < 0.28 + TELL.full, `it starts during the dash and landed after ${landed}`);
+});
+
+test('enemies near the player dash a little slower, and nobody else does', () => {
+  const far = (player: boolean) => {
+    const { a, b, run } = duel(240);
+    b.assist = player;
+    const x = a.x;
+    run(0.4, (t) => ({ a: { roll: once(t) ? 0 : null } }));
+    return a.x - x;
+  };
+  assert.ok(far(true) < far(false) * 0.87);
+});
+
+test('an announced attack can be stopped early on, but not at the last moment', () => {
+  for (const [at, stops] of [[0, true], [0.2, false]] as const) {
+    const { b, run } = duel(60, 'sword', 'dagger');
+    b.assist = true;
+    run(0.8, (t) => ({ a: { attack: once(t) ? 'thrust' : null }, b: { attack: once(t, at) ? 'thrust' : null } }));
+    assert.equal(b.hp === 100, stops, `hit back after ${at}`);
+  }
+});
+
+test('taking up another weapon ends the swing or the shot that was under way', () => {
+  for (const [from, to] of [['sword', 'pistol'], ['bow', 'sword']] as const) {
+    const { a, w: world, run } = duel(300, from, 'dagger');
+    run(0.05, () => ({ a: { attack: 'slash', hold: true } }));
+    assert.notEqual(a.state, 'idle');
+    world.give(a, to);
+    assert.equal(a.state, 'idle');
+    run(0.5, () => ({}));
+    assert.equal(world.arrows.length, 0);
+  }
 });

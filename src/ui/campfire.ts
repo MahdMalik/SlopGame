@@ -17,12 +17,17 @@ const GROUND = 0.5; // where the trees end and the ground begins, as a share of 
 const FIRE = 0.62;
 
 /** Where somebody sits: along both sides of the fire, further back towards the middle, and always with their feet on the ground. */
-export function seatOf(i: number, n: number): { x: number; y: number; size: number; depth: number } {
+function seatOf(i: number, n: number): { x: number; y: number; size: number; depth: number } {
   const left = Math.ceil(n / 2);
   const [side, k, count] = i < left ? [-1, i, left] : [1, n - 1 - i, n - left];
   // k counts from the outside in. The gap in the middle keeps everybody clear of the flames.
   const back = count === 1 ? 0.35 : k / (count - 1);
   const depth = 1 - back;
+  // A big group needs two rows, and whoever sits behind looks out between those in front.
+  if (n > 8) {
+    const near = 1 - (k % 2);
+    return { x: 50 + side * (11 + depth * (n > 14 ? 35 : 34)), y: (GROUND + 0.03 + near * 0.14 + depth * 0.05) * 100, size: (n > 14 ? 0.62 : 0.72) + near * 0.14, depth: near };
+  }
   return { x: 50 + side * (15 + depth * (n > 6 ? 27 : 21)), y: (GROUND + 0.05 + depth * 0.14) * 100, size: (0.78 + depth * 0.27) * (n > 6 ? 0.88 : 1), depth };
 }
 

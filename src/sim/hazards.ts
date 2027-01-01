@@ -12,8 +12,8 @@ const LOUD = 0.35;
 const ICICLE_DAMAGE = 25;
 const DEAD_GRACE = 120; // a strip at the border, so the ground dying under you isn't instantly fatal
 
-export interface Strike { kind: 'tentacle' | 'icicle'; x: number; y: number; t: number; warn: number; r: number; done: boolean }
-export interface Angler { x: number; y: number; lunge: number | null }
+interface Strike { kind: 'tentacle' | 'icicle'; x: number; y: number; t: number; warn: number; r: number; done: boolean }
+interface Angler { x: number; y: number; lunge: number | null }
 
 /** The parts of the current zone that can hurt you. */
 export interface Dangers {

@@ -1,15 +1,15 @@
 // Looking after each other: what somebody lacks, what helps against it, and whether a leader bothers.
 import type { FoodId } from '../sim/survival.ts';
-import { FOODS } from '../sim/survival.ts';
+import { FOODS, MEDKIT, SODA } from '../sim/survival.ts';
 import type { LootId } from '../world/zone.ts';
 import { clamp } from '../sim/geometry.ts';
 import type { Mind, Step } from './mind.ts';
 
 /** What can be done for somebody, most urgent first. */
 export type Want = 'cure' | 'medkit' | 'cool' | 'warmth' | 'water' | 'food' | 'mind';
-export const FATES = ['hunger', 'thirst', 'cold', 'heat', 'infection'] as const;
+export const FATES = ['hunger', 'thirst', 'cold', 'heat', 'infection', 'crow', 'trap'] as const;
 export type Fate = (typeof FATES)[number];
-export const FATE_TEXT: Record<Fate, string> = { hunger: 'starved to death', thirst: 'died of thirst', cold: 'froze to death', heat: 'died of the heat', infection: 'died of the infection' };
+export const FATE_TEXT: Record<Fate, string> = { hunger: 'starved to death', thirst: 'died of thirst', cold: 'froze to death', heat: 'died of the heat', infection: 'died of the infection', crow: 'was torn apart by something with claws and thorns', trap: 'was killed by a machine' };
 export const WANT_TEXT: Record<Want, string> = { cure: 'a cure', medkit: 'a medkit', water: 'something to drink', cool: 'to cool down', warmth: 'to warm up', food: 'something to eat', mind: 'somebody to calm them down' };
 export const STATE_TEXT: Record<Want, string> = { cure: 'infected', medkit: 'badly hurt', water: 'thirsty', cool: 'overheating', warmth: 'freezing', food: 'hungry', mind: 'losing it' };
 
@@ -40,6 +40,24 @@ export function pack(m: Mind, item: LootId) {
   else if (item === 'canteen') m.drinks += 2;
   else if (item === 'cure') m.cures++;
   else if (item === 'medkit') m.medkits++;
+}
+
+/** Whether they have something against it that they can spare. */
+export function spares(m: Mind, want: Want): boolean {
+  return want === 'food' ? m.foods > 0 && m.food > 20 : want === 'water' || want === 'cool' ? m.drinks > 0 && m.water > 20 : want === 'medkit' ? m.medkits > 0 : want === 'cure' && m.cures > 0 && m.infected === null;
+}
+/** Hands over one of it, and says what that does for whoever gets it. */
+export function handOver(m: Mind, want: Want): number {
+  if (want === 'food') m.foods--;
+  else if (want === 'water' || want === 'cool') m.drinks--;
+  else if (want === 'medkit') m.medkits--;
+  else if (want === 'cure') m.cures--;
+  return { food: FOODS.bread, water: SODA, cool: SODA, medkit: MEDKIT, cure: 0, mind: 14, warmth: 0 }[want];
+}
+/** Whether somebody gives up something of their own for another person. Only those who don't like them keep it, and the cold-hearted. */
+export function willing(m: Mind, id: string, dire: boolean): boolean {
+  const b = m.bonds[id];
+  return b?.relation !== 'hostile' && !busy({ ...m, plan: [] }, id, dire, false);
 }
 
 const BUSY: Partial<Record<Step['do'], number>> = { hunt: 34, board: 30, repair: 24, salvage: 20, progress: 20, descend: 24, approach: 8 };

@@ -3,8 +3,9 @@ import type { Character } from '../data/types.ts';
 import { Rng } from '../world/rng.ts';
 import { ALL_WEAPONS } from '../sim/weapons.ts';
 import type { WeaponId } from '../sim/weapons.ts';
-import { IQ, LINES, decay, missing, nudge } from './mind.ts';
-import type { Body, Break, Mind, Step, Talk, Wreck } from './mind.ts';
+import { IQ, LINES, burden, decay, erosion, missing, nudge, reins } from './mind.ts';
+import type { Body, Break, Mind, SocietyState, Step, Talk, Wreck } from './mind.ts';
+import type { Goals } from './party.ts';
 
 const TIMID = /scared|afraid|shy|coward|nervous|timid|anxious|hide|quiet|gentle|calm|peace/i;
 const FIERCE = /fight|box|brave|loud|angry|violent|cruel|kill|ruthless|win|dangerous|psycho|evil|aggress|hate/i;
@@ -46,14 +47,14 @@ const HANDS: [RegExp, WeaponId[]][] = [
   [/spear|fisher|harpoon|lance/i, ['spear']],
 ];
 /** The weapons somebody like this would pick, best first. */
-export function tasteOf(c: Character, seed: number): WeaponId[] {
+function tasteOf(c: Character, seed: number): WeaponId[] {
   const rng = new Rng(seed, `taste:${c.id}`);
   const liked = HANDS.flatMap(([r, list]) => (r.test(c.description) ? list : []));
   if (liked[0] === 'fists') return ['fists'];
   return [...new Set([...liked, ...rng.shuffle([...ALL_WEAPONS]), 'fists' as const])];
 }
 
-export interface Nature { moral: number; iq: number; curiosity: number; nerve: number; snap: number; hero: number; breaks: Break; independence: number; tolerance: number; unfazed: boolean }
+interface Nature { moral: number; iq: number; curiosity: number; nerve: number; snap: number; hero: number; breaks: Break; independence: number; tolerance: number; mixes: number; patience: number; cope: number; goals: Goals; unfazed: boolean }
 /** A rough reading of somebody's description, the same every time. */
 export function natureOf(c: Character, seed: number): Nature {
   const rng = new Rng(seed, `nature:${c.id}`);
@@ -72,7 +73,12 @@ export function natureOf(c: Character, seed: number): Nature {
   const roll = rng.next() * (rampage + run + end);
   const independence = fit(new Rng(seed, `alone:${c.id}`).range(25, 60) + 32 * has(SOLO) - 18 * has(CLINGY) - 10 * has(TIMID) + 8 * has(COLD));
   const tolerance = fit(new Rng(seed, `tolerance:${c.id}`).range(15, 42) + 45 * has(CRUEL) + 14 * has(COLD) - 10 * has(KIND) - 45 * has(RIGHTEOUS));
-  return { ...nature, independence, tolerance, unfazed: has(STRANGE) > 0, breaks: roll < rampage ? 'rampage' : roll < rampage + run ? 'run' : 'end' };
+  const mixes = fit(new Rng(seed, `mixes:${c.id}`).range(25, 60) + 30 * has(CRUEL) + 15 * has(COLD) + 10 * has(CLEVER) - 35 * has(RIGHTEOUS) - 8 * has(TIMID));
+  const patience = fit(new Rng(seed, `patience:${c.id}`).range(30, 65) + 14 * has(KIND) - 16 * has(COLD) - 14 * has(CRUEL) - 12 * has(SOLO));
+  const cope = fit(new Rng(seed, `cope:${c.id}`).range(30, 60) + 14 * has(FIERCE) + 14 * has(COLD) + 12 * has(CRUEL) + 14 * has(STRANGE) - 20 * has(TIMID));
+  // Without Claude nobody has anything in mind here but the game itself.
+  const goals: Goals = { survive: has(KIND) && !has(TIMID) && nature.nerve >= 55 ? 'minor' : 'major', save: nature.moral >= 72 && nature.hero >= 45 ? 'major' : nature.moral >= 55 ? 'minor' : 'none', own: 'none' };
+  return { ...nature, independence, tolerance, mixes, patience, cope, goals, unfazed: has(STRANGE) > 0, breaks: roll < rampage ? 'rampage' : roll < rampage + run ? 'run' : 'end' };
 }
 
 const TIMID_LINES: Partial<Mind['lines']> = {
@@ -91,7 +97,7 @@ export function smallTalk(m: Mind, player: string, day = 1, pick: (list: string[
   const relation = m.bonds[player]?.relation ?? 'neutral';
   const lost = day <= 2;
   const opening = {
-    ally: 'Good, you\'re still standing. What do you need?', friendly: 'Oh, it\'s you. Everything alright?',
+    friendly: m.withPlayer || m.party === player ? 'Good, you\'re still standing. What do you need?' : 'Oh, it\'s you. Everything alright?',
     neutral: lost ? pick(['Wait. Are you real? Do you know where we are?', 'Hey. Stop there. Did you wake up here too?', 'That\'s close enough. I don\'t know you, and I don\'t know this place.']) : 'That\'s close enough. What do you want?', hostile: 'You\'ve got some nerve talking to me.',
   }[relation];
   // Two things to talk about a day. A murder is always one of them.
@@ -190,9 +196,12 @@ export function opener(m: Mind, about: Step['about'], day = 1, key: { has: boole
   };
 }
 
-/** A full day without Claude: bars drift, then a plan and something to say. */
-export function instinct(m: Mind, who: Character, seed: number, day: number, player: string, bodies: Body[], alive: number | null = null, heat = 1) {
-  const nature = natureOf(who, seed);
+const rng0 = (seed: number, key: string, lo: number, hi: number) => new Rng(seed, key).range(lo, hi);
+
+/** A full day without Claude: bars drift, then a plan and something to say. `wants` says whom they would like to have with them. */
+export function instinct(m: Mind, who: Character, seed: number, day: number, player: string, bodies: Body[], alive: number | null = null, heat = 1, wants: (id: string) => boolean = () => true, omens: SocietyState['omens'] = []) {
+  const read = natureOf(who, seed);
+  const nature = { ...read, nerve: m.nerve ?? read.nerve };
   const rng = new Rng(seed, `day:${day}:${m.id}`);
   if (!m.asked) m.curiosity = nature.curiosity;
   if (!m.rated) m.iq = nature.iq;
@@ -202,14 +211,17 @@ export function instinct(m: Mind, who: Character, seed: number, day: number, pla
   // The nights take a bite out of everybody's morals, and it gets bigger.
   if (m.planned === 0 && !m.set && day === 1) m.moral = nature.moral;
   m.dusk = m.moral;
-  const [least, most] = decay(day);
+  const weight = burden({ ...m, cope: m.cope ?? read.cope }, { omens });
+  const [least, most] = decay(day, weight);
+  m.deep = Math.max(0, m.deep - erosion(day) * weight * rng0(seed, `deep:${day}:${m.id}`, 0.8, 1.2));
   m.moral = Math.max(0, m.moral - least - (most - least) * (0.25 + 0.5 * (1 - nature.moral / 100)));
   m.gained = 0;
-  const cold = Math.max(0, 50 - m.moral) / 50; // 0 to 1: how little is left holding them back
+  const cold = Math.max(0, 50 - reins(m)) / 50; // 0 to 1: how little is left holding them back
   if (m.planned === 0 && !m.set) m.breaks = nature.breaks;
-  for (const b of Object.values(m.bonds)) {
+  const close = m.party ?? (m.withPlayer ? player : null);
+  for (const [id, b] of Object.entries(m.bonds)) {
     // The longer this goes on, the closer some of them get to snapping.
-    if (day > 2) nudge(b, { aggression: (nature.snap / 100) * (b.relation === 'ally' ? 3 : 9) + (m.mind < 40 ? 5 : 0) + cold * 7, trust: -cold * 5, attachment: b.relation === 'ally' ? 4 : 0 });
+    if (day > 2) nudge(b, { aggression: (nature.snap / 100) * (b.relation === 'friendly' ? 3 : 9) + (m.mind < 40 ? 5 : 0) + cold * 7, trust: -cold * 5, attachment: id === close && b.relation === 'friendly' ? 4 : 0 });
   }
   const others = Object.entries(m.bonds);
   // Some days they'd save the world, and some days they can barely get up.
@@ -222,14 +234,16 @@ export function instinct(m: Mind, who: Character, seed: number, day: number, pla
   plan.push(step('gather', { what: 'lowest', count: 2, until: 960 }));
   const enemy = others.filter(([, b]) => b.relation === 'hostile').sort((a, b) => b[1].guilt + b[1].aggression - a[1].guilt - a[1].aggression)[0];
   // A suspicion alone is something to ask about first. That happens when they meet.
-  if (enemy && nature.nerve > 40 && (enemy[1].aggression >= 60 || nature.snap >= 50 || m.mind < 30 || m.moral < 20)) plan.push(step('hunt', { who: enemy[0], why: enemy[1].guilt > 60 ? 'justice' : 'grudge', until: 1140 }));
-  else if (day > 1 && nature.snap > 38 - heat * 8 - cold * 40 && others.length && rng.chance(Math.min(0.9, 0.22 * heat * (1 + cold)))) plan.push(step('hunt', { who: rng.pick(others.some(([, b]) => b.relation !== 'ally') && m.moral > 20 ? others.filter(([, b]) => b.relation !== 'ally') : others)[0], why: 'game', until: 1140 }));
+  if (enemy && nature.nerve > 40 && (enemy[1].aggression >= 60 || nature.snap >= 50 || m.mind < 30 || reins(m) < 20)) plan.push(step('hunt', { who: enemy[0], why: enemy[1].guilt > 60 ? 'justice' : 'grudge', until: 1140 }));
+  else if (day > 1 && nature.snap > 38 - heat * 8 - cold * 40 && others.length && rng.chance(Math.min(0.9, 0.22 * heat * (1 + cold)))) plan.push(step('hunt', { who: rng.pick(others.some(([, b]) => b.relation !== 'friendly') && reins(m) > 20 ? others.filter(([, b]) => b.relation !== 'friendly') : others)[0], why: 'game', until: 1140 }));
   const calm = others.filter(([, b]) => b.relation !== 'hostile');
   if (calm.length && rng.chance(0.75)) {
     const suspect = [...calm].sort((a, b) => b[1].guilt - a[1].guilt)[0];
     const [id, bond] = m.cases.length && suspect[1].guilt > 10 ? suspect : rng.pick(calm);
     const about = m.cases.length && bond.guilt > 10 ? 'murder' : m.food < 45 && !m.foods ? 'item' : bond.trust > 50 || rng.chance(0.35) ? 'ally' : 'pester';
-    plan.push(step('approach', { who: id, about, until: 1200 }));
+    // They only go out of their way for somebody they would really want around.
+    const pals = about === 'ally' ? calm.map(([x]) => x).filter(wants) : [];
+    plan.push(step('approach', about !== 'ally' || pals.includes(id) ? { who: id, about, until: 1200 } : pals.length ? { who: rng.pick(pals), about, until: 1200 } : { who: id, about: 'pester', until: 1200 }));
   }
   if (m.wreck && rng.next() * 100 < restless(m, nature, day)) plan.push(...escape(m.wreck));
   if ((nature.nerve > 45 && rng.chance(0.4)) || (m.holder && rng.chance(0.7))) plan.push(step('progress', { until: 1200 }));

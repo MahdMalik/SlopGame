@@ -5,11 +5,11 @@ import type { Awake } from '../sim/enemies.ts';
 import { clamp } from '../sim/geometry.ts';
 import type { Seg } from '../sim/geometry.ts';
 import type { Hazards } from '../sim/hazards.ts';
-import { BOW, GUNS, THROW, isMelee } from '../sim/weapons.ts';
+import { BOW, GUNS, THROW, isGun, isMelee } from '../sim/weapons.ts';
 import type { WeaponId } from '../sim/weapons.ts';
 import type { LootId } from '../world/zone.ts';
 import type { Blast } from '../world/doom.ts';
-import { METER_MAX, RADIUS, attackOf, parryWindow, phaseOf, weaponOf, weaponSeg } from '../sim/world.ts';
+import { METER_MAX, RADIUS, attackOf, parryWindow, isTold, phaseOf, weaponOf, weaponSeg } from '../sim/world.ts';
 import type { Arrow, Fighter, Gadget } from '../sim/world.ts';
 
 type Pen = Phaser.GameObjects.Graphics;
@@ -20,7 +20,7 @@ const STYLE_COLORS: Record<StyleName, number> = {
 };
 const SKIN: Record<string, number> = { zombie: 0x7d9a62, mummy: 0xd8c9a0, wolf: 0x6f747c, direwolf: 0xe6edf2, knight: 0x7b858e, octopus: 0x57305f };
 
-export function drawWeapon(g: Pen, id: WeaponId, s: Seg, draw: number, hot = false) {
+function drawWeapon(g: Pen, id: WeaponId, s: Seg, draw: number, hot = false) {
   const ang = Math.atan2(s.y2 - s.y1, s.x2 - s.x1);
   const c = Math.cos(ang);
   const n = Math.sin(ang);
@@ -32,6 +32,14 @@ export function drawWeapon(g: Pen, id: WeaponId, s: Seg, draw: number, hot = fal
     g.fillStyle(hot ? 0xffffff : 0xd9a57c).fillCircle(s.x2, s.y2, 6).lineStyle(1.5, 0x120e0c).strokeCircle(s.x2, s.y2, 6);
   } else if (id === 'tentacle') {
     drawTentacle(g, s, 0, hot);
+  } else if (id === 'thorn') {
+    line(13, 0x2e2019, 0, 1);
+    line(9, hot ? 0xf4ead7 : 0x4a3327, 0, 1);
+    for (let i = 1; i < 8; i++) {
+      const [x, y] = [s.x1 + c * len * i * 0.13, s.y1 + n * len * i * 0.13];
+      const side = i % 2 ? 1 : -1;
+      g.lineStyle(3, hot ? 0xffffff : 0x6b4a36).lineBetween(x, y, x - n * 13 * side + c * 7, y + c * 13 * side + n * 7);
+    }
   } else if (isMelee(id)) {
     const grip = { dagger: 0.3, sword: 0.2, spear: 0.78 }[id];
     line(id === 'spear' ? 4 : 5, 0x7a4e2a, 0, grip);
@@ -111,12 +119,12 @@ export function drawMark(g: Pen, x: number, y: number, time: number) {
   g.fillStyle(0xffd56b).fillTriangle(x - 9, y - 56 - k * 5, x + 9, y - 56 - k * 5, x, y - 42 - k * 5);
 }
 
-export function drawCure(g: Pen, x: number, y: number) {
+function drawCure(g: Pen, x: number, y: number) {
   g.fillStyle(0xdfe9ee).fillRect(x - 5, y - 14, 10, 6).fillStyle(0x6fcf7c).fillRoundedRect(x - 9, y - 9, 18, 20, 5);
   g.fillStyle(0xffffff).fillRect(x - 2, y - 5, 4, 12).fillRect(x - 6, y - 1, 12, 4);
 }
 
-export function drawMedkit(g: Pen, x: number, y: number) {
+function drawMedkit(g: Pen, x: number, y: number) {
   g.lineStyle(3, 0x8f2a22).strokeRoundedRect(x - 6, y - 14, 12, 8, 3);
   g.fillStyle(0xf2efe6).fillRoundedRect(x - 14, y - 10, 28, 20, 4).fillStyle(0xc8473a).fillRect(x - 2.5, y - 7, 5, 14).fillRect(x - 7, y - 2.5, 14, 5);
 }
@@ -192,6 +200,14 @@ export function drawFighter(g: Pen, f: Fighter, time: number) {
     const p = clamp((f.t - a.windup) / a.active, 0, 1);
     g.fillStyle(0xffffff, 0.22).slice(f.x, f.y, a.range, f.facing - a.arc / 2, f.facing + a.arc * (p - 0.5), false).fillPath();
   }
+  if (phase === 'windup' && a && isTold(f)) {
+    // Shows where it is going to land, and fills up until it does.
+    const p = clamp(f.t / a.windup, 0, 1);
+    const half = f.kind === 'slash' ? a.arc / 2 : 0.13;
+    const color = p > 0.75 ? 0xffffff : 0xff5a43;
+    g.fillStyle(0xff5a43, 0.13).slice(f.x, f.y, a.range, f.facing - half, f.facing + half, false).fillPath();
+    g.fillStyle(color, 0.28).slice(f.x, f.y, a.range * p, f.facing - half, f.facing + half, false).fillPath();
+  }
   if (f.state === 'block') g.lineStyle(9, f.guardT <= parryWindow(f) && weaponOf(f) !== 'fists' ? 0xffe28a : 0x7fb4d6, 0.45).lineBetween(seg.x1, seg.y1, seg.x2, seg.y2);
   if (arms) { if (phase) drawTentacle(g, seg, time, phase === 'active'); } else if (!beast) drawWeapon(g, weaponOf(f), seg, f.state === 'draw' ? clamp(f.t / BOW.drawTime, 0, 1) : 0, phase === 'active');
   else if (phase === 'active') {
@@ -215,6 +231,21 @@ export function drawRipples(g: Pen, f: Fighter, time: number) {
   if (f.depth === 2) g.fillStyle(0x1f5f86, 0.62).fillEllipse(f.x, f.y + 13, 42, 24);
 }
 
+/** Scraped into the ground with something sharp, by somebody who hoped that anybody would come. */
+export function drawHelp(g: Pen, x: number, y: number) {
+  const strokes = [[0, 0, 0, 30], [16, 0, 16, 30], [0, 15, 16, 14], [28, 0, 28, 30], [28, 0, 44, 1], [28, 15, 40, 14], [28, 30, 44, 29], [56, 0, 56, 30], [56, 30, 71, 29], [83, 0, 83, 30], [83, 0, 97, 2], [97, 2, 97, 14], [97, 14, 83, 16]];
+  for (const [a, b, c, d] of strokes) {
+    g.lineStyle(7, 0x1a120c, 0.55).lineBetween(x - 48 + a, y - 15 + b, x - 48 + c, y - 15 + d);
+    g.lineStyle(3, 0xe9dcc0, 0.75).lineBetween(x - 47 + a, y - 16 + b, x - 47 + c, y - 16 + d);
+  }
+}
+
+/** The ropes around somebody who can't go anywhere. */
+export function drawRopes(g: Pen, x: number, y: number) {
+  g.fillStyle(0x4a3120).fillRect(x - 5, y - 46, 10, 74);
+  for (const k of [-8, 4, 16]) g.lineStyle(5, 0xb99a6b).lineBetween(x - 24, y + k, x + 24, y + k + 5);
+}
+
 export function drawEnemy(under: Pen, over: Pen, e: Awake, time: number) {
   const f = e.me;
   const { x, y, facing } = f;
@@ -225,6 +256,7 @@ export function drawEnemy(under: Pen, over: Pen, e: Awake, time: number) {
   if (person) {
     under.fillStyle(0x000000, 0.3).fillEllipse(x, y + 22, 40, 13);
     if (e.brain) drawFighter(over, f, time);
+    aimLine(over, e);
     bars(over, f);
     return;
   }
@@ -250,6 +282,15 @@ export function drawEnemy(under: Pen, over: Pen, e: Awake, time: number) {
     }
     under.fillStyle(hurt ? 0xffffff : 0x2a1230).fillCircle(x, y, RADIUS + 3).fillStyle(color).fillCircle(x - c * 3, y - s * 3, RADIUS - 4);
     for (const k of [-0.5, 0.5]) under.fillStyle(0xffe28a).fillCircle(x + Math.cos(facing + k) * 11, y + Math.sin(facing + k) * 11, 4.2).fillStyle(0x14110f).fillRect(x + Math.cos(facing + k) * 11 - 3, y + Math.sin(facing + k) * 11 - 1, 6, 2);
+  } else if (f.species === 'crow') {
+    // A long skirt that drags behind, a pale scarred back, and the black head with its beak.
+    const sway = Math.sin(time * 5) * 4;
+    under.fillStyle(0x000000, 0.3).fillEllipse(x, y + 18, 52, 18);
+    under.fillStyle(0x4b4a4c).fillTriangle(x - s * 17 - c * 4, y + c * 17 - s * 4, x + s * 17 - c * 4, y - c * 17 - s * 4, x - c * 42 - s * sway, y - s * 42 + c * sway);
+    under.fillStyle(hurt ? 0xffffff : 0xd9d2c4).fillEllipse(x, y, 40, 40).lineStyle(2, 0x120e0c).strokeEllipse(x, y, 40, 40);
+    for (const k of [-9, 0, 8]) under.lineStyle(2, 0x9c6a5e).lineBetween(x - c * 13 - s * k, y - s * 13 + c * k, x - c * 4 - s * (k + 5), y - s * 4 + c * (k + 5));
+    over.fillStyle(0x0c0c0f).fillCircle(x + c * 6, y + s * 6, 12).fillTriangle(x + c * 10 - s * 8, y + s * 10 + c * 8, x + c * 10 + s * 8, y + s * 10 - c * 8, x + c * 42, y + s * 42);
+    for (const k of [-0.7, 0.7]) over.fillStyle(0xe8e2d0).fillCircle(x + c * 6 + Math.cos(facing + k) * 9, y + s * 6 + Math.sin(facing + k) * 9, 2.4);
   } else {
     under.fillStyle(color).fillCircle(x, y, RADIUS).lineStyle(2, 0x120e0c).strokeCircle(x, y, RADIUS);
     if (f.species === 'zombie' || f.species === 'mummy') {
@@ -264,10 +305,14 @@ export function drawEnemy(under: Pen, over: Pen, e: Awake, time: number) {
   drawRipples(under, f, time);
   drawFighter(over, f, time);
   bars(over, f);
-  if (e.brain!.aiming !== null) {
-    const len = GUNS[weaponOf(f) as 'pistol']?.range ?? 0;
-    over.lineStyle(1.5, 0xff5a43, 0.6).lineBetween(x, y, x + Math.cos(e.brain!.aiming) * len, y + Math.sin(e.brain!.aiming) * len);
-  }
+  aimLine(over, e);
+}
+
+/** Somebody is about to shoot along this line. */
+function aimLine(g: Pen, { me: f, brain }: Awake) {
+  const w = weaponOf(f);
+  if (!brain || brain.aiming === null || f.state === 'dead' || !isGun(w)) return;
+  g.lineStyle(1.5, 0xff5a43, 0.6).lineBetween(f.x, f.y, f.x + Math.cos(brain.aiming) * GUNS[w].range, f.y + Math.sin(brain.aiming) * GUNS[w].range);
 }
 
 function bars(g: Pen, f: Fighter) {

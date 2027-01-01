@@ -1,17 +1,12 @@
-// Scenes the player can walk in on: where they happen, and the ones the game makes up when Claude hasn't written any.
+// Scenes that happen around the player: how everybody is placed, and the ones the game makes up when Claude hasn't written any.
 import type { Vec } from '../sim/geometry.ts';
 import { BIOMES } from '../world/biomes.ts';
-import type { BiomeId } from '../world/biomes.ts';
 import type { Overworld } from '../world/overworld.ts';
 import type { Rng } from '../world/rng.ts';
 import type { EventNode, EventPlace, GameEvent, Mind, Result } from './mind.ts';
 import { EVENT_PLACES, schedule } from './mind.ts';
 
 const NEAR = 650; // how close to a building counts as being there
-
-/** What Claude gets told each place is. */
-export const placeName = (p: EventPlace) => (p in BIOMES ? BIOMES[p as BiomeId].toLowerCase()
-  : `outside ${{ tower: 'the tower', castle: 'the castle', pyramid: 'the pyramid', bar: 'a bar', shack: 'a forest shack', office: 'an office building', home: 'an ordinary modern house', hut: 'a wooden hut', house: 'an old stone house' }[p as string]}`);
 
 /** The places on this map that can be reached today. */
 export function placesOf(over: Overworld, gate: boolean): EventPlace[] {
@@ -32,17 +27,10 @@ export function isAt(over: Overworld, place: EventPlace, p: Vec): boolean {
   return [...over.buildings.values()].some((b) => b.kind === place && Math.hypot(Math.max(0, Math.abs(p.x - b.x) - b.w / 2), Math.max(0, Math.abs(p.y - b.y) - b.h / 2)) < NEAR);
 }
 
-/** The nearest spot where a scene at this place could happen, out of those that `ok` allows. */
-export function nearestPlace(over: Overworld, place: EventPlace, p: Vec, ok: (q: Vec, hex: number) => boolean): Vec | null {
-  const spots = place in BIOMES ? over.hexes.hexes.filter((q) => q.biome === place).map((q) => ({ x: q.x, y: q.y, hex: q.index }))
-    : [...over.buildings.values()].filter((b) => b.kind === place).map((b) => ({ x: b.x, y: b.y, hex: over.hexes.at(b.x, b.y)?.index ?? -1 }));
-  const s = spots.filter((q) => ok(q, q.hex)).sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0];
-  return s ? { x: s.x, y: s.y } : null;
-}
-
 const node = (lines: [string | null, string][], options: EventNode['options'] = [], then: Result[] = []): EventNode => ({ lines: lines.map(([who, says]) => ({ who, says })), options, then });
 const bond = (who: string, to: string, effect: Result['effect']): Result => ({ do: 'bond', who, to, effect });
 const fight = (who: string, to: string): Result => ({ do: 'fight', who, to, effect: {} });
+const kill = (who: string): Result => ({ do: 'kill', who, to: null, effect: {} });
 const ambush = (who: string): Result => ({ do: 'ambush', who, to: null, effect: {} });
 type Plot = Pick<GameEvent, 'title' | 'memory' | 'scene'>;
 
@@ -66,7 +54,7 @@ const PLOTS: { cast: number; grim?: true; write: (ids: string[], names: string[]
         { say: 'Step out of hiding.', to: 'seen' }, { say: 'Stay hidden.', to: 'hide' },
       ]),
       seen: node([[b, 'How long have you been standing there?!'], [a, 'Long enough, from the look of it.']], [], [bond(a, me, { trust: -12, aggression: 8 }), bond(b, me, { trust: -12, aggression: 8 }), { do: 'ally', who: a, to: b, effect: {} }]),
-      hide: node([[null, 'They shake hands and leave in different directions.']], [], [{ do: 'ally', who: a, to: b, effect: {} }]),
+      hide: node([[null, 'They shake hands and leave in different directions.']], [], [bond(a, b, { trust: 12, attachment: 8 }), bond(b, a, { trust: 12, attachment: 8 })]),
     },
   }) },
   { cast: 3, write: ([a, b, c], [A, B, C]) => ({
@@ -110,7 +98,7 @@ const PLOTS: { cast: number; grim?: true; write: (ids: string[], names: string[]
   }) },
   { cast: 2, grim: true, write: ([a, b], [A, B], me, luck) => {
     const right = ['name', 'gun', 'dead'][Math.floor(luck * 3)];
-    const calm = (id: string) => node([[a, '\u2026Put yours down first.'], [b, 'Together. On three.'], [null, 'Neither of them counts. But both weapons come down.']], [], [bond(a, me, { trust: 14, attachment: 8 }), bond(b, me, { trust: 14, attachment: 8 }), bond(a, b, { aggression: -20 }), bond(b, a, { aggression: -20 })].filter(() => id));
+    const calm = node([[a, '\u2026Put yours down first.'], [b, 'Together. On three.'], [null, 'Neither of them counts. But both weapons come down.']], [], [bond(a, me, { trust: 14, attachment: 8 }), bond(b, me, { trust: 14, attachment: 8 }), bond(a, b, { aggression: -20 }), bond(b, a, { aggression: -20 })]);
     const burst = node([[b, 'Did you hear that? They\'re in on it!'], [a, 'That\'s it. That\'s IT!']], [], [bond(a, me, { trust: -8 }), fight(a, b)]);
     return {
       title: 'One wrong word', memory: `${A} and ${B} had weapons at each other's throats. Somebody had one chance to talk them down.`,
@@ -118,7 +106,7 @@ const PLOTS: { cast: number; grim?: true; write: (ids: string[], names: string[]
         start: { ...node([[null, `${A} and ${B} are a step apart, and neither of them blinks.`], [a, 'I heard you last night. I heard what you said about me.'], [b, 'You heard nothing. Lower it. Lower it, or I swear\u2026'], [null, 'There is time to say one thing.']], [
           { say: `${A}. Look at me, not at them.`, to: 'name' }, { say: 'Whoever moves first, I\'m on the other one\'s side.', to: 'gun' }, { say: 'If one of you dies here, he wins.', to: 'dead' },
         ]), drawn: [a, b] },
-        name: right === 'name' ? calm(a) : burst, gun: right === 'gun' ? calm(a) : burst, dead: right === 'dead' ? calm(a) : burst,
+        name: right === 'name' ? calm : burst, gun: right === 'gun' ? calm : burst, dead: right === 'dead' ? calm : burst,
       },
     };
   } },
@@ -144,7 +132,7 @@ const PLOTS: { cast: number; grim?: true; write: (ids: string[], names: string[]
   }) },
 ];
 
-type GroupPlot = { least: number; other?: true; grim?: true; write: (group: string[], names: (id: string) => string, me: string, other: string) => Plot };
+type GroupPlot = { least: number; other?: true; grim?: true; late?: true; write: (group: string[], names: (id: string) => string, me: string, other: string) => Plot };
 const all = (group: string[], to: string, effect: Result['effect']) => group.filter((id) => id !== to).map((id) => bond(id, to, effect));
 /** Everybody who hasn't had a line yet adds one, so that nobody only stands around. */
 const chorus = (group: string[], used: number, lines: string[]): [string, string][] => group.slice(used).map((id, i) => [id, lines[i % lines.length]]);
@@ -261,35 +249,54 @@ const GROUP_PLOTS: GroupPlot[] = [
       run: node([[a, 'Wait! WAIT FOR ME!']], [], [bond(a, me, { trust: -12, attachment: -4 }), ambush(a)]),
     },
   }) },
+  { least: 2, grim: true, late: true, write: ([a, b, ...rest], names, me) => ({
+    title: 'The ground gives way', memory: `The ground broke open under ${names(a)} and ${names(b)}.`,
+    scene: {
+      start: node([[null, `There is a sound like ice breaking. Then there is a crack in the ground, as deep as a house, and ${names(a)} and ${names(b)} are hanging from its edge.`], [a, 'Help! HELP! I can\'t hold on!'], [b, 'I\'m slipping! Please!'], ...chorus(rest, 0, ['It\'s still breaking! Get back!', 'I can\'t reach them!', 'Do something!'])], [
+        { say: `[Grab ${names(a)}]`, to: 'a' }, { say: `[Grab ${names(b)}]`, to: 'b' }, { say: '[Try to hold both of them]', to: 'both' },
+      ]),
+      a: node([[a, 'I\'ve got you. I\'ve got you. Pull!'], [null, `When you look up again, ${names(b)} isn't there anymore.`], [a, '...They looked right at you. You know that, don\'t you?']], [], [bond(a, me, { trust: 18, attachment: 18 }), ...all(rest, me, { trust: -2 }), kill(b)]),
+      b: node([[null, `You pull, and ${names(b)} comes up over the edge. Behind them a hand lets go.`], [b, `${names(a)}? ...${names(a)}!`]], [], [bond(b, me, { trust: 18, attachment: 18 }), ...all(rest, me, { trust: -2 }), kill(a)]),
+      both: node([[null, 'For a moment you have both of them. Then the edge breaks under your knees.'], [b, 'You can\'t. Look at me. You can\'t hold us both.'], [null, `${names(b)} lets go before you can answer.`]], [], [bond(a, me, { trust: 14, attachment: 14 }), ...all(rest, me, { trust: 8, attachment: 6 }), kill(b)]),
+    },
+  }) },
 ];
 
+/** How many scenes a day has, at least and at most. The fewer people are left, the player included, the quieter it gets. */
+export const eventsFor = (alive: number): [number, number] => (alive >= 7 ? [4, 5] : alive === 6 ? [4, 4] : alive === 5 ? [3, 3] : alive === 4 ? [2, 2] : [1, 1]);
+
 /** A day's worth of scenes without Claude. `group` is everybody who travels with the player. */
-export function plotsFor(rng: Rng, everybody: Mind[], names: (id: string) => string, player: string, places: EventPlace[], day: number, group: string[] = []): GameEvent[] {
+export function plotsFor(rng: Rng, everybody: Mind[], names: (id: string) => string, player: string, day: number, group: string[] = []): GameEvent[] {
   const minds = group.length ? everybody.filter((m) => !group.includes(m.id)) : everybody;
   const out: GameEvent[] = [];
-  if (!places.length) return out;
   // It gets worse: nothing deadly on the first day, and more of it every day after that, mostly later in the day.
   const grim = day < 2 ? 0 : day < 3 ? 1 : day < 5 ? 2 : 3;
-  const plots = [...rng.shuffle(PLOTS.filter((p) => p.grim)).slice(0, grim), ...rng.shuffle(PLOTS.filter((p) => !p.grim)).slice(0, 4 - grim)];
+  const [least, most] = eventsFor(everybody.length + 1);
+  const mean = least === 1 && grim ? Number(rng.chance(grim / 4)) : Math.min(grim, least - 1);
+  const plots = [...rng.shuffle(PLOTS.filter((p) => p.grim && p.cast <= minds.length)).slice(0, mean), ...rng.shuffle(PLOTS.filter((p) => !p.grim && p.cast <= minds.length))]; // more than needed, because not every one of them fits everybody
   if (group.length) {
     // With a group, everything that happens today happens to all of them.
-    const many = rng.int(4, 5);
+    const many = rng.int(least, most);
     plots.length = 0;
-    const fits = rng.shuffle(GROUP_PLOTS.filter((p) => group.length >= p.least && (!p.other || minds.length) && (!p.grim || day > 1)));
+    const fits = rng.shuffle(GROUP_PLOTS.filter((p) => group.length >= p.least && (!p.other || minds.length) && (!p.grim || day > 1) && (!p.late || day >= 5)))
+      .sort((x, y) => Number(!!y.late) - Number(!!x.late)); // late in the week, one of them costs somebody their life
     // Different people each time, and nobody who would rather attack than talk, as far as there is a choice.
     const calm = rng.shuffle([...minds]).sort((x, y) => Number(x.bonds[player]?.relation === 'hostile') - Number(y.bonds[player]?.relation === 'hostile'));
     for (let i = 0; i < many; i++) {
-      const within = !minds.length || rng.chance(WITHIN);
-      const at = Math.max(0, fits.findIndex((p) => !p.other === within));
+      const fatal = i === many - 1 && !!fits[0]?.late;
+      const within = fatal || !minds.length || rng.chance(WITHIN);
+      const at = Math.max(0, fits.findIndex((p) => !p.other === within && !!p.late === fatal));
       const [p] = fits.splice(at, 1);
       if (!p) break;
       const order = rng.shuffle([...group]);
       const other = p.other ? calm[i % calm.length].id : '';
       const hour = 570 + Math.round((i * 780) / many) + rng.int(0, 60);
-      out.push({ ...p.write(order, names, player, other), place: null, from: p.grim ? Math.max(day < 5 ? 840 : 660, hour) : hour, until: 1440, cast: [...order, ...(other ? [other] : [])], group: [...group] });
+      out.push({ ...p.write(order, names, player, other), from: p.grim ? Math.max(day < 5 ? 840 : 660, hour) : hour, cast: [...order, ...(other ? [other] : [])], group: [...group] });
     }
   }
+  const alone: { e: GameEvent; grim: boolean }[] = [];
   for (const p of plots) {
+    if (alone.length >= least) break;
     // People who can't stand each other settle scores, and everyone else does the talking.
     let cast = rng.shuffle([...minds]).slice(0, p.cast).map((m) => m.id);
     const luck = rng.next();
@@ -300,21 +307,31 @@ export function plotsFor(rng: Rng, everybody: Mind[], names: (id: string) => str
       cast = foe;
     }
     if (cast.length < p.cast) continue;
-    out.push({ ...p.write(cast, cast.map(names), player, luck), place: rng.pick(places), from: p.grim ? (day < 3 ? 1020 : day < 5 ? 840 : 660) : 0, until: 1440, cast, ...(p.grim ? { finds: true } : {}) });
+    alone.push({ e: { ...p.write(cast, cast.map(names), player, luck), from: 0, cast }, grim: !!p.grim });
   }
+  // Spread over the day, with the worst of it at the end.
+  alone.sort((a, b) => Number(a.grim) - Number(b.grim)).forEach(({ e, grim: bad }, i, { length }) => {
+    const hour = 570 + Math.round((i * 780) / length) + rng.int(0, 60);
+    out.push({ ...e, from: bad ? Math.max(day < 3 ? 1020 : day < 5 ? 840 : 660, hour) : hour });
+  });
   return schedule(out);
 }
 
 /** Where everyone stands: in a small ring, somewhere open that the player can see. Null when there is no room. */
 export function stageAt(from: Vec, n: number, open: (p: Vec) => boolean, clear: (a: Vec, b: Vec) => boolean, turn: number): { middle: Vec; spots: Vec[] } | null {
-  const ring = Math.max(62, n * 15); // room for everybody
+  // Room for everybody. A crowd stands in two circles, or it wouldn't fit on the screen.
+  const inner = n > 10 ? Math.round(n * 0.35) : 0;
+  const outer = n - inner;
+  const ring = Math.max(62, inner ? 150 : 0, outer * (inner ? 12 : 15));
   for (const far of [190, 230, 160, 280].map((d) => d + ring - 62)) {
     for (let k = 0; k < 16; k++) {
       const a = turn + (k * Math.PI) / 8;
       const middle = { x: from.x + Math.cos(a) * far, y: from.y + Math.sin(a) * far };
       const spots = n === 1 ? [middle] : Array.from({ length: n }, (_, i) => {
-        const b = a + Math.PI / 2 + (i * Math.PI * 2) / n;
-        return { x: middle.x + Math.cos(b) * ring, y: middle.y + Math.sin(b) * ring };
+        const back = i >= inner; // whoever comes first has the most to say, and stands in front
+        const b = a + Math.PI / 2 + ((back ? i - inner : i) * Math.PI * 2) / (back ? outer : inner);
+        const r = back ? ring : ring / 2;
+        return { x: middle.x + Math.cos(b) * r, y: middle.y + Math.sin(b) * r };
       });
       if (open(middle) && clear(from, middle) && spots.every((s) => open(s) && clear(middle, s))) return { middle, spots };
     }

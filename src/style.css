@@ -109,6 +109,11 @@ textarea { resize: vertical; }
 .needs .food i { background: #c79a4a; }
 .needs .thirst i { background: #4f9fd8; }
 .needs .mind i { background: #b58ad6; }
+.needs .hp i { background: #c8473a; }
+.needs .deep i { background: #7a6ad0; }
+.party { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; width: min(1000px, 100vw - 48px); text-align: left; }
+.party section { display: grid; gap: 6px; align-content: start; padding: 12px; background: #000a; border: 1px solid var(--line); }
+.party .sick { color: var(--danger); font-size: 13px; }
 .needs .low { outline: 1px solid var(--danger); animation: low 0.9s infinite alternate; }
 @keyframes low { to { outline-color: transparent; } }
 .sides { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 16px; }
@@ -222,3 +227,20 @@ canvas.dream { filter: saturate(0.45) hue-rotate(35deg) brightness(0.85) contras
 .chip .x { position: absolute; top: 2px; right: 2px; padding: 0 8px; background: none; border: 0; color: var(--dim); font-size: 20px; }
 .chip .x:hover { color: var(--danger); }
 @media (max-width: 800px) { .casting { grid-template-columns: minmax(0, 1fr); } .shelf { position: static; } .shelf .cast { max-height: 300px; } }
+
+.stats { display: grid; gap: 2px; }
+.stat { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 300px); gap: 4px 20px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.stat > div:first-child { display: grid; gap: 2px; }
+.stat > :nth-child(3) { grid-column: 1 / -1; }
+.stat textarea, .stat select { width: 100%; }
+.stat .unset { justify-self: end; }
+.slider { display: grid; grid-template-columns: minmax(0, 1fr) 72px; gap: 10px; align-items: center; }
+.slider input { width: 100%; min-width: 0; }
+.dynamics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 24px 40px; }
+.choosers { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; margin: 16px 0; }
+.chooser { display: flex; gap: 10px; align-items: center; }
+.chooser img { width: 64px; height: 64px; object-fit: cover; border-radius: 6px; }
+@media (max-width: 560px) { .stat { grid-template-columns: 1fr; } .stat .unset { justify-self: start; } }
+.trap figure { top: 50%; --size: 1.5; }
+.trap .fuse { height: 10px; margin: 10px 0; background: #2a1d1a; border-radius: 5px; overflow: hidden; }
+.trap .fuse div { height: 100%; background: #d8541f; }

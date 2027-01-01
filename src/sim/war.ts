@@ -7,7 +7,7 @@ import type { Vec } from './geometry.ts';
 import type { Camp } from '../world/bases.ts';
 import type { Overworld } from '../world/overworld.ts';
 
-export const FULL = 14; // how many a base holds, not counting its leader
+const FULL = 14; // how many a base holds, not counting its leader
 const PACE = 165; // pixels per second on the march
 export const QUIET_DAYS = 2; // until then nobody sets foot in the grasslands on purpose
 const STRAY = 0.08; // how often a patrol looks around there afterwards
@@ -20,7 +20,7 @@ const MAX_BANDS = 60;
 const MAX_NEWS = 30;
 
 export interface Hold { id: string; owner: FactionId | null; men: number; chief: boolean }
-export type Job = 'guard' | 'patrol' | 'raid' | 'hunt' | 'home';
+type Job = 'guard' | 'patrol' | 'raid' | 'hunt' | 'home';
 export interface Band {
   id: number; faction: FactionId; home: string; men: number; x: number; y: number;
   job: Job;
@@ -29,8 +29,8 @@ export interface Band {
   wait: number; // seconds it stays where it is
   legs: number; // places a patrol still visits
 }
-export interface News { day: number; at: number; text: string }
-export interface WarState { holds: Hold[]; bands: Band[]; n: number; wait: number; news: News[]; out: FactionId[] }
+interface News { day: number; at: number; text: string }
+interface WarState { holds: Hold[]; bands: Band[]; n: number; wait: number; news: News[]; out: FactionId[] }
 
 export function freshWar(over: Overworld): WarState {
   return { holds: over.camps.map((c) => ({ id: c.id, owner: c.faction, men: 11, chief: true })), bands: [], n: 1, wait: 40, news: [], out: [] };
@@ -65,7 +65,7 @@ export function readWar(v: unknown, over: Overworld): WarState {
   };
 }
 
-export interface Route { done: boolean; path: Vec[]; run(n: number): number }
+interface Route { done: boolean; path: Vec[]; run(n: number): number }
 export interface Ground {
   route(from: Vec, to: Vec): Route;
   /** Which side of the wall of light a spot is on. Null means nobody can be there anymore. */

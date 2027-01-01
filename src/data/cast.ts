@@ -1,5 +1,6 @@
 // The characters you keep, separate from any config: putting them into one, and picking a random cast.
-import type { Setup } from '../minds/letter.ts';
+import type { Setup, Writing } from '../minds/letter.ts';
+import { VERSION, filled } from '../minds/stats.ts';
 import type { Character, Config, SavedCharacter } from './types.ts';
 
 /** A copy to put somewhere else. It keeps its id, so the game can tell who is already in. */
@@ -35,20 +36,34 @@ const same = (a: Character, b: Character) => a.name.trim().toLowerCase() === b.n
 const original = (c: Character, pool: SavedCharacter[]) => pool.find((p) => p.id === c.id && same(p, c)) ?? pool.find((p) => same(p, c));
 
 /** The cast for a new game, with whatever Claude wrote for each of them before. */
-export const withWritings = (cast: Character[], pool: SavedCharacter[]): Character[] => cast.map((c) => {
-  const writing = original(c, pool)?.writing;
-  return { ...copyOf(c), ...(writing ? { writing: structuredClone(writing) } : {}) };
-});
+export function withWritings(cast: Character[], pool: SavedCharacter[]): Character[] {
+  const ids = new Map(cast.flatMap((c) => { const o = original(c, pool); return o ? [[o.id, c.id] as const] : []; }));
+  return cast.map((c) => {
+    const writing = original(c, pool)?.writing;
+    return { ...copyOf(c), ...(writing ? { writing: renamed(writing, ids) } : {}) };
+  });
+}
+
+/** Opinions are kept under the id of whoever they are about. A copy in a config can have another id than the one in the collection. */
+function renamed<T extends Setup>(w: T, ids: Map<string, string>): T {
+  const out = structuredClone(w);
+  out.thinks = Object.fromEntries(Object.entries(out.thinks ?? {}).map(([id, t]) => [ids.get(id) ?? id, t]));
+  return out;
+}
 
 /** What has to be stored so that the characters remember what was just written for them. Somebody who isn't in the collection yet joins it. */
-export function remember(people: Record<string, Setup>, cast: Character[], pool: SavedCharacter[], full: boolean): SavedCharacter[] {
+export function remember(people: Record<string, Setup | Writing>, cast: Character[], pool: SavedCharacter[], full: boolean): SavedCharacter[] {
+  const ids = new Map(cast.flatMap((c) => { const o = original(c, pool); return o ? [[c.id, o.id] as const] : []; }));
   return cast.flatMap((c) => {
     const w = people[c.id];
     if (!w || !Object.keys(w.scenes).length) return [];
     const kept = original(c, pool);
+    const mine = renamed(w, ids);
+    // They only got what was missing. Whatever has been changed by hand since the game began stays.
+    if ('version' in mine && kept?.writing) return [{ ...kept, writing: filled(kept.writing, mine, Object.keys(mine.thinks)) }];
     if (kept?.writing?.full && !full) return []; // a game somebody only watched needs less
     if (!kept && pool.some((p) => p.id === c.id)) return []; // they have been rewritten since
-    return [{ ...(kept ?? { ...copyOf(c), updatedAt: 0 }), writing: { ...structuredClone(w), full } }];
+    return [{ ...(kept ?? { ...copyOf(c), updatedAt: 0 }), writing: { full, version: VERSION, ...mine } }];
   });
 }
 

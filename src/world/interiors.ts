@@ -329,7 +329,7 @@ function study(f: Floor, b: Building): Zone {
 
 /** The ordinary house and the bar. Nothing ever happens here, which is the point. */
 function haven(f: Floor, b: Building): Zone {
-  const { w, h } = f.look;
+  const { w } = f.look;
   if (b.kind === 'bar') {
     f.b.rect(w / 2, 96, 420, 40, true);
     f.b.paint({ k: 'counter', x: w / 2, y: 96, w: 420, h: 40, z: 5 });
@@ -486,6 +486,15 @@ function tunnels(seed: number, over: Overworld): Zone {
     }
   }
   if (!b.spawns.length) b.spawns.push({ id: `tunnels.${n++}`, ...joints[0], kind: 'mummy' });
+  // Somewhere off the paths, a hole that goes much deeper. Rolled separately, so that the tunnels stay what they were.
+  const own = new Rng(seed, 'lair');
+  const at = own.pick(walks);
+  const way = own.range(0, Math.PI * 2);
+  const hole = { x: at.x1 + Math.cos(way) * 330, y: at.y1 + Math.sin(way) * 330 };
+  walks.push(...crooked(own, { x: at.x1, y: at.y1 }, hole, TUNNEL_R, 30), { x1: hole.x, y1: hole.y, x2: hole.x + 1, y2: hole.y, r: 84 });
+  for (const k of [0, 1, 2, 3]) b.paint({ k: 'bones', x: hole.x + Math.cos(way + k * 1.7) * 62, y: hole.y + Math.sin(way + k * 1.7) * 62, w: 40, h: 30, z: 5, v: own.next() });
+  b.paint({ k: 'icehole', ...hole, w: 62, h: 46, z: 4 });
+  b.portals.push({ id: 'lair', ...hole, label: 'Climb down into the deep hole', zone: 'lair', at: 'up' });
   over.tunnelDoors.forEach((d, i) => {
     walks.push({ x1: doors[i].x, y1: doors[i].y, x2: doors[i].x + 1, y2: doors[i].y, r: 64 });
     b.portals.push({ id: d.id, ...doors[i], label: 'Climb the ladder', zone: 'over', at: d.id });
@@ -591,9 +600,26 @@ function depths(seed: number, layer: number): Zone {
   return walkZone(b, walks, id, last ? 'The depths, final layer' : `The depths, layer ${layer}`, { dark: last ? 0.5 : 0.72, floor: '#0b080d', abyss });
 }
 
+/** A round room deep below the tunnels, full of what is left of his visitors. */
+function lair(seed: number): Zone {
+  const b = new Builder();
+  const rng = new Rng(seed, 'lair:room');
+  const walks: Walk[] = [{ x1: 0, y1: 0, x2: 0, y2: -420, r: 46 }, { x1: 0, y1: 0, x2: 1, y2: 0, r: 90 }, { x1: -130, y1: -760, x2: 130, y2: -760, r: 350 }];
+  for (let i = 0; i < 70; i++) {
+    const [a, d] = [rng.range(0, Math.PI * 2), 360 * Math.sqrt(rng.range(0.25, 1))];
+    b.paint({ k: 'bones', x: Math.cos(a) * d * 1.25, y: -760 + Math.sin(a) * d * 0.85, w: 44, h: 34, z: 5, rot: rng.range(-0.5, 0.5), v: rng.next() });
+  }
+  b.paint({ k: 'ladder', x: 0, y: 0, w: 40, h: 56, z: 4 });
+  b.portals.push({ id: 'up', x: 0, y: 0, label: 'Climb back up', zone: 'tunnels', at: 'lair' });
+  b.spawns.push({ id: 'crow:lair', x: 0, y: -900, kind: 'crow' });
+  b.loot.push({ id: 'lair.1', x: -300, y: -900, item: 'medkit' }, { id: 'lair.2', x: 300, y: -900, item: 'cure' }, { id: 'lair.3', x: 0, y: -1040, item: 'rifle' });
+  return walkZone(b, walks, 'lair', 'The room of skulls', { dark: 0.66, floor: '#150d0c' });
+}
+
 /** Which special place a zone belongs to, for its music. */
 export function placeOf(over: Overworld, id: string): PlaceId | null {
   if (id === 'tunnels') return 'tunnels';
+  if (id === 'lair') return 'dungeon';
   const [kind, which, floor] = id.split(':');
   if (kind === 'cave') return 'caverns';
   if (kind === 'depths') return 'depths';
@@ -607,6 +633,7 @@ export function makeZone(seed: number, over: Overworld, id: string): Zone | null
   if (id === 'over') return over;
   if (id === 'void') return new Builder().finish('void', '', { outdoor: true });
   if (id === 'tunnels') return over.tunnelDoors.length ? tunnels(seed, over) : null;
+  if (id === 'lair') return over.tunnelDoors.length ? lair(seed) : null;
   const [kind, which, floor] = id.split(':');
   if (kind === 'cave') return over.hexes.hexes[Number(which)]?.biome === 'tundra' ? cave(seed, over, Number(which)) : null;
   const camp = kind === 'base' ? over.camps.find((c) => c.id === id) : undefined;
